@@ -391,8 +391,55 @@ fn native_nonstream_preserves_unknown_members_and_marks_incomplete() {
     assert_eq!(projected["model"], "alias");
     assert_eq!(projected["content"][0]["vendor"]["future"], true);
     assert_eq!(projected["vendor_status"], "future");
-    assert_eq!(units[0].terminal, Some(NativeTerminalOutcome::Incomplete));
+    assert_eq!(units[0].terminal, Some(NativeTerminalOutcome::OutputBudget));
     assert_eq!(projector.usage().input_tokens, Some(0));
+}
+
+#[test]
+fn native_output_budget_terminals_keep_their_budget_meaning() {
+    let mut responses = projector(IngressProtocol::Responses, true);
+    let responses_wire = sse(
+        Some("response.incomplete"),
+        &json!({"type":"response.incomplete","response":{"id":"resp","model":"physical",
+            "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
+            "output":[],"usage":{"input_tokens":1,"output_tokens":2}}}),
+    );
+    let units = responses.feed(&responses_wire, true).unwrap();
+    assert_eq!(
+        units.last().unwrap().terminal,
+        Some(NativeTerminalOutcome::OutputBudget)
+    );
+
+    let mut messages = projector(IngressProtocol::Messages, true);
+    let messages_wire = [
+        sse(
+            Some("message_delta"),
+            &json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}),
+        ),
+        sse(Some("message_stop"), &json!({"type":"message_stop"})),
+    ]
+    .concat();
+    let units = messages.feed(&messages_wire, true).unwrap();
+    assert_eq!(
+        units.last().unwrap().terminal,
+        Some(NativeTerminalOutcome::OutputBudget)
+    );
+
+    let mut chat = projector(IngressProtocol::ChatCompletions, true);
+    let chat_wire = [
+        sse(
+            None,
+            &json!({"id":"chat","model":"physical","choices":[{"index":0,"delta":{},
+                "finish_reason":"length"}]}),
+        ),
+        b"data: [DONE]\n\n".to_vec(),
+    ]
+    .concat();
+    let units = chat.feed(&chat_wire, true).unwrap();
+    assert_eq!(
+        units.last().unwrap().terminal,
+        Some(NativeTerminalOutcome::OutputBudget)
+    );
 }
 
 #[test]

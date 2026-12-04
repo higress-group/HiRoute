@@ -56,6 +56,9 @@ pub enum RawAttemptFailure {
         phase: AttemptTimeoutPhase,
     },
     Disconnect,
+    OutputBudget {
+        status: u16,
+    },
     Http {
         status: u16,
         kind: Option<ProviderFailureKind>,
@@ -84,6 +87,7 @@ pub enum AttemptFailureClass {
     ContextLength,
     MessagesSystemRole,
     ReasoningHistory,
+    OutputBudget,
     Credential,
     Quota,
     BindingOverload,
@@ -151,6 +155,7 @@ impl AttemptFailure {
             ) => Some(FailureStateScope::Binding),
             AttemptFailureClass::ContextLength
             | AttemptFailureClass::MessagesSystemRole
+            | AttemptFailureClass::OutputBudget
             | AttemptFailureClass::Protocol
             | AttemptFailureClass::ReasoningHistory
             | AttemptFailureClass::PermanentClient
@@ -187,6 +192,11 @@ pub fn classify_failure(
         RawAttemptFailure::Connect => simple(AttemptFailureClass::Transient),
         RawAttemptFailure::Timeout { phase } => simple(AttemptFailureClass::Timeout(*phase)),
         RawAttemptFailure::Disconnect => simple(AttemptFailureClass::Disconnect),
+        RawAttemptFailure::OutputBudget { status } => AttemptFailure {
+            class: AttemptFailureClass::OutputBudget,
+            status: Some(*status),
+            retry_after: None,
+        },
         RawAttemptFailure::Protocol => simple(AttemptFailureClass::Protocol),
         RawAttemptFailure::Http {
             status,
@@ -409,6 +419,20 @@ mod tests {
             timeout.class,
             AttemptFailureClass::Timeout(AttemptTimeoutPhase::FirstByte)
         );
+    }
+
+    #[test]
+    fn output_budget_can_relay_without_quarantining_binding_or_key() {
+        let failure = classify_failure(
+            &RawAttemptFailure::OutputBudget { status: 200 },
+            ConnectorErrorProfile::exact(),
+        );
+        assert_eq!(failure.class, AttemptFailureClass::OutputBudget);
+        assert_eq!(failure.status, Some(200));
+        assert!(failure.is_precommit_relayable());
+        assert!(!failure.permits_next_key());
+        assert!(!failure.disables_credential());
+        assert_eq!(failure.state_scope(), None);
     }
 
     #[test]

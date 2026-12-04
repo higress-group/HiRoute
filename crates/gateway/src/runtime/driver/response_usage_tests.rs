@@ -271,3 +271,56 @@ async fn converted_nonstream_without_required_usage_remains_a_protocol_failure()
         assert!(facts.usage.is_none());
     }
 }
+
+#[tokio::test]
+async fn output_budget_terminal_returns_a_closed_client_error_and_preserves_usage() {
+    for ingress in [
+        IngressProtocol::Responses,
+        IngressProtocol::Messages,
+        IngressProtocol::ChatCompletions,
+    ] {
+        let mut state = attempt_state(ingress).await;
+        let mut response = chat_response(true);
+        response["choices"][0]["finish_reason"] = json!("length");
+        let bytes = serde_json::to_vec(&response).unwrap();
+        let input =
+            ChargedBytes::copy_from_opaque(&state.budget, MemoryRole::ResponsePrefix, &bytes)
+                .unwrap();
+        assert!(
+            classify_precommit(&mut state, PrecommitEvent::Body(input))
+                .unwrap()
+                .classified
+                .is_none()
+        );
+        let classified = classify_precommit(&mut state, PrecommitEvent::EndStream)
+            .unwrap()
+            .classified
+            .unwrap();
+        assert_eq!(
+            classified.facts.error_class.as_ref().unwrap().as_str(),
+            "output_budget_exhausted",
+            "{ingress:?}"
+        );
+        assert_eq!(classified.facts.retryability, RetryabilityFact::Retryable);
+        assert_eq!(
+            classified.readiness.response_status,
+            StatusCode::BAD_REQUEST,
+            "{ingress:?}"
+        );
+        let body = classified.readiness.terminal_body.as_ref().unwrap().bytes();
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap()["error"]["code"],
+            "output_token_budget_exceeded",
+            "{ingress:?}"
+        );
+        if ingress == IngressProtocol::ChatCompletions {
+            let usage = classified.readiness.projector.as_ref().unwrap().usage();
+            assert_eq!(usage.input_tokens, Some(32));
+            assert_eq!(usage.output_tokens, Some(45));
+        } else {
+            let usage = classified.facts.usage.unwrap();
+            assert_eq!(usage.input, UsageDimension::reported(32));
+            assert_eq!(usage.output, UsageDimension::reported(45));
+        }
+    }
+}
