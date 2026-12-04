@@ -377,6 +377,9 @@ fn request_reasoning_levels(plan: &CompiledAgentPlanV1) -> Vec<Value> {
                     UpstreamProtocol::Responses => &["reasoning", "effort"],
                     UpstreamProtocol::ChatCompletions => &["reasoning_effort"],
                     UpstreamProtocol::Messages => &["output_config", "effort"],
+                    UpstreamProtocol::GeminiGenerateContent => {
+                        &["generationConfig", "thinkingConfig", "thinkingLevel"]
+                    }
                 };
                 r.render.fields().iter().find_map(|field| {
                     if !field

@@ -30,7 +30,7 @@ pub(crate) use template::{
     PreparedReplayTemplate, ReplacementEncoding, RequestedReplacement,
     prepare_replay_json_template, project_candidate_request_template_with_history,
 };
-use tools::{insert_chat_tools, insert_messages_tools, insert_responses_tools};
+use tools::{insert_chat_tools, insert_gemini_tools, insert_messages_tools, insert_responses_tools};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedNativeRequest {
@@ -95,6 +95,9 @@ pub fn project_candidate_request(
             IngressProtocol::Messages => {
                 serialize_messages(request, profile, reasoning, None, None)?
             }
+            IngressProtocol::GeminiGenerateContent => {
+                serialize_gemini(request, profile, reasoning, None)?
+            }
         }
     };
     let (mut body, function_encoding_projection, _) = native::project(
@@ -118,9 +121,15 @@ pub fn project_candidate_request(
             .with_requested_output(request.requested_max_output_tokens),
         reasoning,
     )?;
+    let path = super::gemini::wire_request_path(
+        profile.capability.upstream_protocol,
+        &profile.connector.request_path,
+        &profile.capability.native_model,
+        request.stream,
+    )?;
     Ok(PreparedNativeRequest {
         protocol: profile.capability.upstream_protocol,
-        path: profile.connector.request_path.clone(),
+        path,
         body,
         bytes,
         context,
@@ -859,6 +868,112 @@ fn serialize_messages(
     }
     body.insert("messages".into(), Value::Array(messages));
     insert_messages_tools(&mut body, request, replay)?;
+    render_reasoning(&mut body, reasoning, profile)?;
+    Ok(Value::Object(body))
+}
+
+/// Resolves the exact function name of one canonical tool call identity from
+/// the request's own history. Gemini `functionResponse` parts carry no
+/// transport call ID, so the name is the only correlation evidence; inventing
+/// or dropping it would corrupt the roundtrip.
+fn gemini_function_name_for_result<'a>(
+    request: &'a ModelRequestIRV1,
+    logical_id: &str,
+) -> Result<&'a str, ProtocolAdapterError> {
+    let mut matches = request
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolCall {
+                logical_id: call_id,
+                name,
+                ..
+            } if call_id == logical_id => Some(name.as_str()),
+            _ => None,
+        });
+    let Some(name) = matches.next() else {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini functionResponse has no matching functionCall in the canonical history".into(),
+        ));
+    };
+    if matches.next().is_some() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini functionResponse correlation is ambiguous across repeated call identities".into(),
+        ));
+    }
+    Ok(name)
+}
+
+pub(super) fn serialize_gemini(
+    request: &ModelRequestIRV1,
+    profile: &CandidateProtocolProfile,
+    reasoning: &ReasoningProfileCapability,
+    omit_reasoning_prefix: Option<usize>,
+) -> Result<Value, ProtocolAdapterError> {
+    // Model identity is path authority and streaming selects the endpoint
+    // action; neither enters the Gemini body.
+    let mut body = Map::new();
+    let max_output = candidate_max_output(request, profile)
+        .ok_or(ContextProjectionError::UnknownLimit("Gemini maxOutputTokens"))?;
+    body.insert(
+        "generationConfig".into(),
+        json!({"maxOutputTokens": max_output}),
+    );
+    if !request.instructions.is_empty() {
+        body.insert(
+            "systemInstruction".into(),
+            json!({"parts": [{"text": instruction_text(&request.instructions, false)?}]}),
+        );
+    }
+    let mut contents = Vec::new();
+    for (message_index, message) in request.messages.iter().enumerate() {
+        if message.name.is_some() {
+            return Err(ProtocolAdapterError::ClientUnrepresentable(
+                "Gemini cannot preserve message names".into(),
+            ));
+        }
+        let mut parts = Vec::new();
+        for part in &message.content {
+            if let ContentPart::ToolResult {
+                logical_id,
+                output,
+                status,
+                ..
+            } = part
+            {
+                let name = gemini_function_name_for_result(request, logical_id)?;
+                parts.push(super::gemini::render_tool_result_gemini(
+                    name, output, *status,
+                )?);
+                continue;
+            }
+            if matches!(part, ContentPart::ProviderState { .. })
+                && omit_reasoning_prefix.is_some_and(|end| message_index < end)
+            {
+                continue;
+            }
+            parts.extend(super::gemini::render_part_gemini(part)?);
+        }
+        if !parts.is_empty() {
+            contents.push(json!({
+                "role": super::gemini::role_label_gemini(&message.role)?,
+                "parts": parts,
+            }));
+        }
+    }
+    if contents.is_empty() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini generateContent requires at least one content".into(),
+        ));
+    }
+    if !request.provider_state.is_empty() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini has no request-level provider-state field".into(),
+        ));
+    }
+    body.insert("contents".into(), Value::Array(contents));
+    insert_gemini_tools(&mut body, request)?;
     render_reasoning(&mut body, reasoning, profile)?;
     Ok(Value::Object(body))
 }

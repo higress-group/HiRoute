@@ -282,6 +282,7 @@ impl LocalControlAdapter {
                 UpstreamProtocol::Messages => "adapter.anthropic-messages.v1",
                 UpstreamProtocol::ChatCompletions if grouped => "adapter.openai-chat.v1",
                 UpstreamProtocol::ChatCompletions => "adapter.openai-chat-completions.v1",
+                UpstreamProtocol::GeminiGenerateContent => "adapter.gemini-generate-content.v1",
             }
             .into(),
             protocol_profile_revision: 1,

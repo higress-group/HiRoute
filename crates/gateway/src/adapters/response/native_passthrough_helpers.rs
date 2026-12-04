@@ -87,6 +87,8 @@ pub(super) fn responses_semantic_event(event: &str) -> bool {
 
 pub(super) fn unowned_extension(protocol: IngressProtocol, event: &str) -> bool {
     match protocol {
+        // Gemini SSE carries no event typing; any typed event is unowned evidence.
+        IngressProtocol::GeminiGenerateContent => return true,
         IngressProtocol::Responses => {
             !matches!(
                 event,

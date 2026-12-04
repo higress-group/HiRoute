@@ -44,6 +44,10 @@ pub(crate) fn request_loss(
                             !matches!(state.kind.as_str(), "thinking" | "redacted_thinking")
                         }
                         IngressProtocol::ChatCompletions => state.kind != "reasoning_content",
+                        IngressProtocol::GeminiGenerateContent => {
+                            state.kind
+                                != crate::server::core_runtime::adapters::gemini::GEMINI_THOUGHT_STATE_KIND
+                        }
                     }
                 })
                 .count()
@@ -62,11 +66,17 @@ pub(crate) fn response_loss(response: &ModelResponseIRV1, target: IngressProtoco
                 "thinking_signature" | "redacted_thinking"
             ),
             IngressProtocol::ChatCompletions => true,
+            IngressProtocol::GeminiGenerateContent => {
+                state.kind
+                    != crate::server::core_runtime::adapters::gemini::GEMINI_THOUGHT_STATE_KIND
+            }
         })
         .count();
     state
-        + if target == IngressProtocol::Messages
-            && response.source_protocol != IngressProtocol::Messages
+        + if (target == IngressProtocol::Messages
+            && response.source_protocol != IngressProtocol::Messages)
+            || (target == IngressProtocol::GeminiGenerateContent
+                && response.source_protocol != IngressProtocol::GeminiGenerateContent)
         {
             response
                 .blocks

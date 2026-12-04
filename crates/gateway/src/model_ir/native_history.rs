@@ -33,6 +33,7 @@ impl ModelRequestIRV1 {
         self.native_body.as_ref()?.get(match self.ingress_protocol {
             IngressProtocol::Responses => "input",
             IngressProtocol::ChatCompletions | IngressProtocol::Messages => "messages",
+            IngressProtocol::GeminiGenerateContent => "contents",
         })
     }
 

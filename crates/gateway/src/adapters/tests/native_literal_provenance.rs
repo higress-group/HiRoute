@@ -443,6 +443,7 @@ fn native_literal_direct_schema_defaults_keep_reserved_object_shapes() {
                     &projected.body["tools"][0]["function"]["parameters"]
                 }
                 IngressProtocol::Messages => &projected.body["tools"][0]["input_schema"],
+                IngressProtocol::GeminiGenerateContent => unreachable!(),
             };
             assert_eq!(actual, &schema);
         }
@@ -580,7 +581,9 @@ fn native_literal_direct_messages_format_keeps_reserved_schema_defaults() {
                 IngressProtocol::ChatCompletions => {
                     &projected.body["response_format"]["json_schema"]["schema"]
                 }
-                IngressProtocol::Messages => unreachable!(),
+                IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => {
+                    unreachable!()
+                }
             };
             assert_eq!(actual, &schema);
             assert_eq!(
@@ -608,7 +611,9 @@ fn native_literal_backed_messages_format_keeps_json_encoding_across_protocols() 
                 IngressProtocol::ChatCompletions => {
                     &wire["response_format"]["json_schema"]["schema"]
                 }
-                IngressProtocol::Messages => unreachable!(),
+                IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => {
+                    unreachable!()
+                }
             };
             assert_eq!(actual, &schema);
         }

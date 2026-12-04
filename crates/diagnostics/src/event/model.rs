@@ -358,6 +358,7 @@ pub enum IngressProtocol {
     OpenAiChat,
     OpenAiResponses,
     AnthropicMessages,
+    GoogleGeminiGenerateContent,
     Unknown,
 }
 

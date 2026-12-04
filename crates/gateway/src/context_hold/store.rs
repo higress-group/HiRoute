@@ -179,6 +179,7 @@ fn ingress_label(ingress: IngressProtocol) -> &'static [u8] {
         IngressProtocol::Responses => b"responses",
         IngressProtocol::ChatCompletions => b"chat_completions",
         IngressProtocol::Messages => b"messages",
+        IngressProtocol::GeminiGenerateContent => b"gemini_generate_content",
     }
 }
 

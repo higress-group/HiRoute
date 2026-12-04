@@ -21,6 +21,9 @@ impl IncrementalClientSseRenderer {
                     state.kind.as_str(),
                     "thinking_signature" | "redacted_thinking"
                 ),
+                IngressProtocol::GeminiGenerateContent => {
+                    state.kind == crate::server::core_runtime::adapters::gemini::GEMINI_THOUGHT_STATE_KIND
+                }
                 IngressProtocol::ChatCompletions => false,
             },
             ModelEvent::ContentBlockStarted {

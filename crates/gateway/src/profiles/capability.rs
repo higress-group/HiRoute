@@ -357,6 +357,7 @@ fn protocol_label(protocol: IngressProtocol) -> &'static str {
         IngressProtocol::Responses => "responses",
         IngressProtocol::ChatCompletions => "chat_completions",
         IngressProtocol::Messages => "messages",
+        IngressProtocol::GeminiGenerateContent => "gemini_generate_content",
     }
 }
 

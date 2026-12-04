@@ -178,6 +178,7 @@ pub fn derive_native_agent_observation_session_id(
         hiroute_domain::IngressProtocolV1::Responses => "responses",
         hiroute_domain::IngressProtocolV1::ChatCompletions => "chat_completions",
         hiroute_domain::IngressProtocolV1::Messages => "messages",
+        hiroute_domain::IngressProtocolV1::GeminiGenerateContent => "gemini_generate_content",
         hiroute_domain::IngressProtocolV1::Unknown => {
             return Err(NativeAgentObservationSessionError::UnsupportedIngress);
         }
@@ -549,6 +550,7 @@ impl GatewayObservation {
             IngressProtocol::Responses => "responses",
             IngressProtocol::ChatCompletions => "chat_completions",
             IngressProtocol::Messages => "messages",
+            IngressProtocol::GeminiGenerateContent => "gemini_generate_content",
         };
         let workspace_id = receipt.workspace_id.to_string();
         let conversation_id = identity.observation_identity().map_or_else(

@@ -73,10 +73,13 @@ impl PreparedCandidateExecution {
             || digest != execution.profile_digest
             || (execution.connector_runtime != hiroute_domain::ConnectorRuntimeKind::CpaBridge
                 && profile.native_target.is_none()
-                && execution
-                    .operational_target
-                    .for_protocol_path(&profile.connector.request_path)
-                    .is_none())
+                && crate::server::core_runtime::adapters::gemini::authority_request_path(
+                    profile.capability.upstream_protocol,
+                    &profile.connector.request_path,
+                    &execution.native_transport_model,
+                )
+                .and_then(|path| execution.operational_target.for_protocol_path(&path))
+                .is_none())
             || !execution
                 .operational_target
                 .validate_for(execution.connector_runtime, &execution.logical_endpoint)

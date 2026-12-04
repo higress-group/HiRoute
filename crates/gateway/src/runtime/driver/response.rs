@@ -741,6 +741,17 @@ fn sanitized_provider_kind(
             "api_error" => Some(ProviderFailureKind::Transient),
             _ => None,
         },
+        IngressProtocol::GeminiGenerateContent => match code.as_str() {
+            "UNAUTHENTICATED" | "PERMISSION_DENIED" => Some(ProviderFailureKind::Credential),
+            "RESOURCE_EXHAUSTED" => Some(ProviderFailureKind::BindingOverload),
+            "INVALID_ARGUMENT" | "NOT_FOUND" | "FAILED_PRECONDITION" => {
+                Some(ProviderFailureKind::PermanentClient)
+            }
+            "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" => {
+                Some(ProviderFailureKind::Transient)
+            }
+            _ => None,
+        },
     }
 }
 

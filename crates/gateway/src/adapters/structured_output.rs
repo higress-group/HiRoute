@@ -55,5 +55,20 @@ pub(super) fn project_messages_format(
             body["response_format"] = json!({"type":"json_schema","json_schema":format});
         }
         IngressProtocol::Messages => unreachable!("native Messages preserves its original format"),
+        IngressProtocol::GeminiGenerateContent => {
+            format.remove("strict");
+            format.remove("name");
+            format.remove("description");
+            let schema = format
+                .remove("schema")
+                .unwrap_or(Value::Object(format));
+            let config = body
+                .as_object_mut()
+                .expect("serialize output body is an object")
+                .entry("generationConfig")
+                .or_insert_with(|| json!({}));
+            config["responseMimeType"] = json!("application/json");
+            config["responseSchema"] = schema;
+        }
     }
 }

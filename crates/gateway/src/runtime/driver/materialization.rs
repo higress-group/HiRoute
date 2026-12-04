@@ -375,7 +375,12 @@ pub(super) async fn materialize_attempt(
                         runtime_epoch: lease_target.runtime_epoch(),
                         target_epoch: lease_target.target_epoch(),
                         protocol_profile_digest: expected_profile_digest,
-                        request_path: &profile.connector.request_path,
+                        request_path: &crate::server::core_runtime::adapters::gemini::authority_request_path(
+                            profile.capability.upstream_protocol,
+                            &profile.connector.request_path,
+                            &execution.native_transport_model,
+                        )
+                        .ok_or_else(|| Arc::from(MATERIALIZATION_PROTOCOL_FAILED))?,
                         authentication,
                     },
                     &scope,

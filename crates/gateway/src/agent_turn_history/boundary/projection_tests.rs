@@ -47,6 +47,7 @@ fn wire(protocol: IngressProtocol, reasoning: Option<&str>) -> serde_json::Value
                 {"role":"assistant","content":parts},{"role":"user","content":"B"}
             ]})
         }
+        IngressProtocol::GeminiGenerateContent => unreachable!(),
         IngressProtocol::ChatCompletions => {
             let mut assistant = json!({"role":"assistant","content":"READY"});
             if let Some(text) = reasoning {

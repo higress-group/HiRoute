@@ -514,5 +514,9 @@ fn toggle_fields(
             GatewayNativeReasoningValueV1::Bool(enabled),
             protocol,
         )],
+        // Gemini thinking controls are model-family-dependent (2.5 thinkingBudget
+        // vs 3.x thinkingLevel); no generic toggle value is correct for both, so
+        // the toggle renders nothing until metadata-owned conventions qualify it.
+        UpstreamProtocol::GeminiGenerateContent => vec![],
     }
 }

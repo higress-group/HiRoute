@@ -58,7 +58,7 @@ fn fingerprints(
             ]},
             {"role":"tool","tool_call_id":"call","content":"receipt"}
         ]}),
-        IngressProtocol::Messages => unreachable!(),
+        IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => unreachable!(),
     };
     // The production helper scans/parses raw ingress, compacts semantic fields,
     // decodes the protocol, then externalizes Model IR. In the large-prefix

@@ -529,10 +529,20 @@ impl GatewayPublicationSnapshotV3 {
                         || (candidate.connector_runtime != ConnectorRuntimeKind::CpaBridge
                             && profile.native_target.as_ref().map_or_else(
                                 || {
-                                    candidate
-                                        .operational_target
-                                        .for_protocol_path(&profile.connector.request_path)
-                                        .is_none()
+                                    if profile.capability.upstream_protocol
+                                        == hiroute_domain::UpstreamProtocol::GeminiGenerateContent
+                                    {
+                                        crate::server::core_runtime::adapters::gemini::expand_gemini_authority_path(
+                                            &profile.connector.request_path,
+                                            &candidate.native_transport_model,
+                                        )
+                                    } else {
+                                        Some(profile.connector.request_path.clone())
+                                    }
+                                    .and_then(|path| {
+                                        candidate.operational_target.for_protocol_path(&path)
+                                    })
+                                    .is_none()
                                 },
                                 |target| {
                                     !target.validate_for(profile)
@@ -554,6 +564,9 @@ impl GatewayPublicationSnapshotV3 {
                             hiroute_domain::UpstreamProtocol::ChatCompletions
                         }
                         IngressProtocol::Messages => hiroute_domain::UpstreamProtocol::Messages,
+                        IngressProtocol::GeminiGenerateContent => {
+                            hiroute_domain::UpstreamProtocol::GeminiGenerateContent
+                        }
                     };
                     !profile_ingress.contains(&expected)
                 }) {
