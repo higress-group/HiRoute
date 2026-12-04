@@ -394,6 +394,10 @@ fn stock_request_path(protocol: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "/v1/responses",
         UpstreamProtocol::ChatCompletions => "/v1/chat/completions",
         UpstreamProtocol::Messages => "/v1/messages",
+        // No Gemini CPA-bridged subscription integration exists; if one is ever
+        // registered, its pinned path is the same closed template shape the
+        // catalog uses, expanded per candidate downstream.
+        UpstreamProtocol::GeminiGenerateContent => "/v1beta/models/{model}:generateContent",
     }
 }
 

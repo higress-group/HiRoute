@@ -30,5 +30,6 @@ pub(super) fn map_target_error(error: ModelConnectionTargetError) -> ComputeMana
         ModelConnectionTargetError::UnsafeProtocolHeader => {
             ComputeManagementControlError::UnsafeModelConnectionProtocolHeader
         }
+        ModelConnectionTargetError::UnsupportedProtocol => ComputeManagementControlError::Invalid
     }
 }

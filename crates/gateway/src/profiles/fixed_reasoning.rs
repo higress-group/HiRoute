@@ -108,13 +108,21 @@ impl CandidateProtocolProfile {
         if effort.is_none() && thinking.is_none() {
             return Ok(self.clone());
         }
-        if thinking.is_some() && self.capability.upstream_protocol != IngressProtocol::Messages {
+        if thinking.is_some()
+            && !matches!(
+                self.capability.upstream_protocol,
+                IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent
+            )
+        {
             return Err(CapabilityError::ReasoningProfileMismatch);
         }
         let effort_path: &[&str] = match self.capability.upstream_protocol {
             IngressProtocol::Responses => &["reasoning", "effort"],
             IngressProtocol::ChatCompletions => &["reasoning_effort"],
             IngressProtocol::Messages => &["output_config", "effort"],
+            IngressProtocol::GeminiGenerateContent => {
+                &["generationConfig", "thinkingConfig", "thinkingLevel"]
+            }
         };
         let mut matching = self.capability.reasoning_profiles.iter().filter(|profile| {
             effort.is_none_or(|effort| {
@@ -215,6 +223,31 @@ fn requested_control(
                 return Err(CapabilityError::ReasoningProfileMismatch);
             }
             (output.and_then(|output| output.get("effort")), thinking)
+        }
+        IngressProtocol::GeminiGenerateContent => {
+            let object = native
+                .as_object()
+                .ok_or(CapabilityError::ReasoningProfileMismatch)?;
+            if object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "includeThoughts" | "thinkingBudget" | "thinkingLevel"
+                )
+            }) {
+                return Err(CapabilityError::ReasoningProfileMismatch);
+            }
+            if object
+                .get("includeThoughts")
+                .is_some_and(|value| !value.is_boolean())
+                || object
+                    .get("thinkingBudget")
+                    .is_some_and(|value| !value.is_u64())
+            {
+                return Err(CapabilityError::ReasoningProfileMismatch);
+            }
+            let effort = object.get("thinkingLevel");
+            let thinking = (!object.is_empty()).then_some(object);
+            (effort, thinking)
         }
     };
     let effort = effort

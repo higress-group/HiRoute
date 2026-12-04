@@ -125,6 +125,12 @@ fn render_stream_validated(
             IngressProtocol::Responses => render_responses_stream(served_model_alias, response)?,
             IngressProtocol::ChatCompletions => render_chat_stream(served_model_alias, response)?,
             IngressProtocol::Messages => render_messages_stream(served_model_alias, response)?,
+            IngressProtocol::GeminiGenerateContent => {
+                return Err(crate::server::core_runtime::model_ir::ModelIrError::InvalidResponseLifecycle(
+                    "Gemini ingress rendering is not yet implemented".into(),
+                )
+                .into())
+            }
         }
     };
     let mut bytes = Vec::new();
@@ -156,6 +162,12 @@ fn render_nonstream_validated(
             IngressProtocol::Responses => render_responses_json(served_model_alias, response)?,
             IngressProtocol::ChatCompletions => render_chat_json(served_model_alias, response)?,
             IngressProtocol::Messages => render_messages_json(served_model_alias, response)?,
+            IngressProtocol::GeminiGenerateContent => {
+                return Err(crate::server::core_runtime::model_ir::ModelIrError::InvalidResponseLifecycle(
+                    "Gemini ingress rendering is not yet implemented".into(),
+                )
+                .into())
+            }
         };
         (200, body)
     };
@@ -773,12 +785,20 @@ fn finish_label_messages(reason: Option<&FinishReason>) -> &'static str {
 }
 
 fn render_error(protocol: IngressProtocol, _alias: &str, error: &ModelError) -> Value {
+    if protocol == IngressProtocol::GeminiGenerateContent {
+        return json!({"error":{
+            "code": error.status.unwrap_or(500),
+            "message": error.message,
+            "status": error.code,
+        }});
+    }
     let error = json!({"type":error.code.clone().unwrap_or_else(|| "provider_error".into()),"code":error.code,"message":error.message});
     match protocol {
         IngressProtocol::Responses | IngressProtocol::ChatCompletions => {
             json!({"error":error})
         }
         IngressProtocol::Messages => json!({"type":"error","error":error}),
+        IngressProtocol::GeminiGenerateContent => unreachable!("handled above"),
     }
 }
 

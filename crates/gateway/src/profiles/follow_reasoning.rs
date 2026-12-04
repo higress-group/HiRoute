@@ -48,6 +48,26 @@ impl RequestedNativeReasoning {
                     object(document.get("thinking"))?,
                 )
             }
+            IngressProtocol::GeminiGenerateContent => {
+                let thinking = object(document.get("generationConfig"))?
+                    .map(|config| {
+                        config
+                            .get("thinkingConfig")
+                            .filter(|value| !value.is_null())
+                            .map(|value| {
+                                value
+                                    .as_object()
+                                    .ok_or(CapabilityError::ReasoningProfileMismatch)
+                            })
+                            .transpose()
+                    })
+                    .transpose()?
+                    .flatten();
+                (
+                    thinking.and_then(|config| config.get("thinkingLevel")),
+                    thinking,
+                )
+            }
         };
         let string = |value: Option<&Value>| {
             value
@@ -102,6 +122,27 @@ impl RequestedNativeReasoning {
                     value.insert("output_config".into(), serde_json::json!({"effort":effort}));
                 }
                 Some(Value::Object(value))
+            }
+            IngressProtocol::GeminiGenerateContent => {
+                let mut thinking = serde_json::Map::new();
+                if let Some(effort) = &self.effort {
+                    thinking.insert(
+                        "thinkingLevel".into(),
+                        Value::String(effort.clone()),
+                    );
+                }
+                if let Some(tokens) = self.budget_tokens {
+                    thinking.insert("thinkingBudget".into(), tokens.into());
+                }
+                if self.thinking_type.as_deref() == Some("enabled") {
+                    thinking.insert("includeThoughts".into(), Value::Bool(true));
+                }
+                if thinking.is_empty() {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "generationConfig": {"thinkingConfig": Value::Object(thinking)},
+                }))
             }
         }
     }
@@ -160,6 +201,9 @@ impl CandidateProtocolProfile {
             IngressProtocol::Responses => &["reasoning", "effort"],
             IngressProtocol::ChatCompletions => &["reasoning_effort"],
             IngressProtocol::Messages => &["output_config", "effort"],
+            IngressProtocol::GeminiGenerateContent => {
+                &["generationConfig", "thinkingConfig", "thinkingLevel"]
+            }
         };
         let matches_string = |path: &[&str], value: &str| {
             if profile.control_kind == super::ReasoningControlKind::Toggle {

@@ -16,9 +16,15 @@ pub(crate) fn for_request(
             }
             return Ok(target.operational_target.clone());
         }
+        let authority_path = crate::server::core_runtime::adapters::gemini::authority_request_path(
+            profile.capability.upstream_protocol,
+            &profile.connector.request_path,
+            &execution.native_transport_model,
+        )
+        .ok_or_else(|| Arc::from("protocol_failed"))?;
         execution
             .operational_target
-            .for_protocol_path(&profile.connector.request_path)
+            .for_protocol_path(&authority_path)
             .ok_or_else(|| Arc::from("protocol_failed"))
     } else {
         Ok(execution.operational_target.clone())

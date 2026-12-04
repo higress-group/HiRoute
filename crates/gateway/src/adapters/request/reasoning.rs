@@ -52,6 +52,17 @@ pub(super) fn render_reasoning(
                 }
             }
             IngressProtocol::ChatCompletions => unreachable!(),
+            IngressProtocol::GeminiGenerateContent => {
+                insert_exact_field(
+                    body,
+                    &[
+                        "generationConfig".into(),
+                        "thinkingConfig".into(),
+                        "thinkingBudget".into(),
+                    ],
+                    json!(if enabled { -1 } else { 0 }),
+                )?;
+            }
         }
         return complete_messages_thinking(body, profile);
     }

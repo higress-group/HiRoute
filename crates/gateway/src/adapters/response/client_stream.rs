@@ -163,6 +163,10 @@ impl IncrementalClientSseRenderer {
             IngressProtocol::Responses => self.push_responses(&event.event),
             IngressProtocol::ChatCompletions => self.push_chat(&event.event),
             IngressProtocol::Messages => self.push_messages(&event.event),
+            IngressProtocol::GeminiGenerateContent => Err(crate::server::core_runtime::model_ir::ModelIrError::InvalidResponseLifecycle(
+                "Gemini ingress rendering is not yet implemented".into(),
+            )
+            .into()),
         }?;
         if self.profile.protocol == IngressProtocol::Messages {
             for event in &mut output {
