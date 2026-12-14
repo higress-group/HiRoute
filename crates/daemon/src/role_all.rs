@@ -6,12 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hiroute_application::ApplicationService;
-use hiroute_application::control::{ClassifierDiagnosticPort, ControlReadError};
-use hiroute_application_api::{
-    CLASSIFIER_DECISION_TEST_LATEST_USER, CLASSIFIER_DECISION_TEST_RESULT_SCHEMA_V1,
-    ClassifierDecisionTestOutcomeV1, ClassifierDecisionTestRequestV1,
-    ClassifierDecisionTestResultV1,
-};
 use hiroute_cpa_bridge::{
     BorrowedCodexAuthSpec, CpaAccountKind, CpaAttemptError, CpaDownstreamCredentialPort,
     CpaProfileBinding, CpaRuntimeSpec, ExactCpaCredentialRequest, MANAGED_CPA_ARTIFACT_VERSION,
@@ -41,8 +35,7 @@ use crate::gateway_ports::{
     GatewayRequestPriceSource, GatewayRunRelationSink, GatewayRuntimeStateStore,
 };
 
-#[path = "role_all/decision_network.rs"]
-mod decision_network;
+use crate::classifier_diagnostic::ProcessClassifierDiagnostic;
 
 #[cfg(test)]
 #[path = "role_all/subscription_startup_tests.rs"]
@@ -163,139 +156,6 @@ pub struct RoleAllHandle {
     cpa: Option<Arc<ManagedCpaRuntimeSet>>,
     _runtime: ProductionControlRuntime,
     upgrade: Arc<hiroute_host_runtime::UpgradeDrain>,
-}
-
-struct GatewayClassifierDiagnostic {
-    runtime: Arc<ProductionGatewayRuntime>,
-}
-
-impl ClassifierDiagnosticPort for GatewayClassifierDiagnostic {
-    fn test_decision_service_v2(
-        &self,
-        service: &hiroute_domain::DecisionServiceRecord,
-        configuration_digest: &hiroute_domain::CanonicalDigest,
-    ) -> Result<hiroute_application_api::DecisionServiceTestResultV2, ControlReadError> {
-        self.test_decision_service_v3(service, configuration_digest)
-            .map(|result| result.check)
-    }
-
-    fn test_decision_service_v3(
-        &self,
-        service: &hiroute_domain::DecisionServiceRecord,
-        configuration_digest: &hiroute_domain::CanonicalDigest,
-    ) -> Result<hiroute_application_api::DecisionServiceTestResultV3, ControlReadError> {
-        decision_network::test(&self.runtime, service, configuration_digest)
-    }
-
-    fn test_classifier_c(
-        &self,
-        request: &hiroute_application_api::HistoricalApplicabilityTestRequestV1,
-        service: &hiroute_domain::DecisionServiceV1,
-    ) -> Result<hiroute_application_api::HistoricalApplicabilityTestResultV1, ControlReadError>
-    {
-        use hiroute_application_api::{
-            CCapabilityStateV1 as S, HISTORICAL_APPLICABILITY_TEST_RESULT_SCHEMA_V1,
-            HistoricalApplicabilityTestResultV1,
-        };
-        let hiroute_domain::DecisionConnectionV1::SystemOne {
-            model, endpoint, ..
-        } = &service.connection
-        else {
-            return Err(ControlReadError::Denied);
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| ControlReadError::Unavailable)?;
-        let started = std::time::Instant::now();
-        let mode = hiroute_domain::ComplexityClassifierModeV1::DecisionService {
-            service: Box::new(service.clone()),
-        };
-        let result = runtime.block_on(self.runtime.test_classifier_c(&mode, &request.protocol));
-        let (state, reason, count) = match result {
-            Ok(o) => (
-                if o.shape_complete {
-                    S::Verified
-                } else {
-                    S::Unsupported
-                },
-                if o.shape_complete {
-                    "complete_shape"
-                } else {
-                    "incomplete_shape"
-                }
-                .into(),
-                o.question_count,
-            ),
-            Err(e) => (
-                if matches!(
-                    e,
-                    hiroute_gateway::server::core_runtime::ClassifierDiagnosticError::InvalidOutput
-                ) {
-                    S::Unsupported
-                } else {
-                    S::TestFailed
-                },
-                e.code().to_owned(),
-                match &request.protocol.decision {
-                    hiroute_domain::DecisionDefinitionV1::Ordinal { .. } => 3,
-                    hiroute_domain::DecisionDefinitionV1::Categorical { options, .. } => {
-                        3 + options.iter().filter(|o| o.refinement.is_some()).count() as u16
-                    }
-                },
-            ),
-        };
-        Ok(HistoricalApplicabilityTestResultV1 {
-            schema: HISTORICAL_APPLICABILITY_TEST_RESULT_SCHEMA_V1.into(),
-            state,
-            reason,
-            question_count: count,
-            service_id: service.id.clone(),
-            service_revision: service.revision,
-            endpoint_digest: hiroute_domain::CanonicalDigest::of(endpoint)
-                .map_err(|_| ControlReadError::Corrupt)?,
-            model: model.clone(),
-            protocol_digest: request.protocol.digest.clone(),
-            shape: request.shape,
-            tested_at_unix_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| ControlReadError::Unavailable)?
-                .as_millis()
-                .try_into()
-                .unwrap_or(u64::MAX),
-            duration_millis: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-        })
-    }
-    fn test_classifier_decision(
-        &self,
-        request: &ClassifierDecisionTestRequestV1,
-    ) -> Result<ClassifierDecisionTestResultV1, ControlReadError> {
-        debug_assert_eq!(
-            CLASSIFIER_DECISION_TEST_LATEST_USER,
-            hiroute_gateway::server::core_runtime::CLASSIFIER_DIAGNOSTIC_LATEST_USER
-        );
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| ControlReadError::Unavailable)?;
-        let result = runtime.block_on(self.runtime.test_classifier_decision(&request.classifier));
-        Ok(match result {
-            Ok(outcome) => ClassifierDecisionTestResultV1 {
-                schema: CLASSIFIER_DECISION_TEST_RESULT_SCHEMA_V1.into(),
-                outcome: ClassifierDecisionTestOutcomeV1::Passed,
-                branch_id: Some(outcome.branch_id),
-                duration_millis: Some(outcome.duration_millis),
-                failure_code: None,
-            },
-            Err(error) => ClassifierDecisionTestResultV1 {
-                schema: CLASSIFIER_DECISION_TEST_RESULT_SCHEMA_V1.into(),
-                outcome: ClassifierDecisionTestOutcomeV1::Failed,
-                branch_id: None,
-                duration_millis: None,
-                failure_code: Some(error.code().into()),
-            },
-        })
-    }
 }
 
 impl RoleAllHandle {
@@ -620,6 +480,7 @@ fn start_role_all_with_runtime(
             .map_err(|error| RoleAllError::Component("Runtime state", error.to_string()))?,
     );
     let ports = ProductionPorts {
+        shared_redis: None,
         native_network: Some(runtime.native_network_registry()),
         publications: Arc::clone(&publications) as _,
         credentials,
@@ -697,9 +558,10 @@ fn start_role_all_with_runtime(
         runtime
             .application_ports()
             .with_role_all_ready()
-            .with_classifier_diagnostic(Arc::new(GatewayClassifierDiagnostic {
-                runtime: gateway_runtime,
-            })),
+            .with_classifier_diagnostic(Arc::new(ProcessClassifierDiagnostic::role_all(
+                gateway_runtime,
+                config.diagnostics.clone(),
+            ))),
     );
     config.diagnostics.stage_begin(StartupStage::ControlBind);
     let control = match start_control_with_agent_grants(

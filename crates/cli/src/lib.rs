@@ -376,9 +376,7 @@ fn execute_control(
 
 fn command_payload(command_id: &str, options: &[String]) -> Result<Value, ErrorCode> {
     match command_id {
-        "system.status" | "system.client-status" | "agents.list" | "sessions.status" => {
-            empty(options)
-        }
+        "system.status" | "system.client-status" | "agents.list" => empty(options),
         "agents.scan" => {
             if options.is_empty() {
                 empty(options)
@@ -407,6 +405,7 @@ fn command_payload(command_id: &str, options: &[String]) -> Result<Value, ErrorC
         "sessions.show" => observation::session_show(options),
         "sessions.timeline" => routing_timeline::payload(options),
         "sessions.receipt" => observation::session_receipt(options),
+        "sessions.status" => observation::session_status(options),
         "value.show" => observation::value_show(options),
         "observation.plan-quality.samples" => observation::plan_quality_samples(options),
         "observation.plan-trust"

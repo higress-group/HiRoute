@@ -1,0 +1,204 @@
+syntax = "proto3";
+package hiroute.control.v1;
+
+// Both unary RPCs require TLS and Authorization: Bearer <projected SA token>.
+service GatewayControl {
+  rpc SyncConfig(SyncConfigRequest) returns (SyncConfigResponse);
+  rpc ReportUsageBatch(ReportUsageBatchRequest) returns (ReportUsageBatchResponse);
+}
+
+message InstanceIdentity {
+  string namespace = 1;
+  string service_account = 2;
+  string pod_name = 3;
+  string pod_uid = 4;
+  // Fresh random identity on EVERY process start, including within one Pod UID.
+  string process_epoch = 5;
+}
+
+message BundleVersion {
+  string workspace_id = 1;
+  string control_epoch = 2;
+  uint64 bundle_revision = 3;
+  // SHA-256 of deterministic BundleManifest bytes with this field empty and
+  // manifest validity and upstream_capture_limits absent. Credential/HMAC
+  // validity stays in the content hash.
+  bytes bundle_sha256 = 4;
+}
+
+message Validity {
+  uint64 issued_at_unix_ms = 1;
+  uint64 expires_at_unix_ms = 2;
+}
+
+// Existing versioned business schemas remain authoritative inside each component.
+message SnapshotComponent {
+  string schema_version = 1;
+  bytes sha256 = 2;
+  bytes payload = 3;
+}
+
+message CredentialLease {
+  string credential_ref = 1;
+  string key_id = 2;
+  uint64 generation = 3;
+  string authorization_header = 4;
+  bytes authorization_value = 5;
+  Validity validity = 6;
+}
+
+message HmacKey {
+  uint64 key_epoch = 1;
+  // Exactly 32 bytes, matching HiRoute's existing workspace HMAC interface.
+  // The all-zero key is invalid. Production keys come from a secure random source.
+  bytes key = 2;
+  Validity validity = 3;
+}
+
+// Explicit membership for a SharedDecision classifier's shared Native source.
+// The published DecisionCredentialBindingV1 supplies the exact destination/consumer.
+message DecisionSourceCredentials {
+  string source_id = 1;
+  // CanonicalDigest spelling, sha256:<64 lowercase hexadecimal characters>.
+  string source_lineage_digest = 2;
+  // Strictly sorted and unique. Every reference names supplied CredentialLease material.
+  repeated string credential_refs = 3;
+}
+
+message BundleManifest {
+  BundleVersion version = 1;
+  Validity validity = 2;
+  // GatewayPublicationSnapshotV3 includes model bindings, Plans and grant authority.
+  SnapshotComponent publication = 3;
+  SnapshotComponent pricing = 4;
+  SnapshotComponent native_network = 5;
+  repeated CredentialLease credentials = 6;
+  HmacKey write_hmac_key = 7;
+  HmacKey previous_read_hmac_key = 8;
+  // Enterprise Worker Delegation is disabled in v1.
+  bool worker_delegation_enabled = 9;
+  // A classifier cannot infer source membership from credential names or execution routes.
+  repeated DecisionSourceCredentials decision_source_credentials = 10;
+  // Optional frozen Key budget bindings; ledger provisioning is management-owned.
+  SnapshotComponent key_spending = 11;
+  // Only an explicit true grants managed content capture for this bundle.
+  optional bool managed_content_capture_enabled = 12;
+  // Independent workspace permission for continuous raw upstream body capture.
+  // Missing or false never grants capture, regardless of managed content policy.
+  optional bool managed_upstream_capture_enabled = 13;
+  // Frozen with the bundle revision; omitted means 256 KiB in each direction.
+  // Excluded from the legacy manifest hash so old Gateways can install this bundle.
+  UpstreamCaptureLimitsV1 upstream_capture_limits = 14;
+}
+
+message UpstreamCaptureLimitsV1 {
+  uint32 request_kib = 1;
+  uint32 response_kib = 2;
+}
+
+message DeletionCursor {
+  string control_epoch = 1;
+  uint64 sequence = 2;
+}
+
+message DeletionBarrier {
+  uint64 sequence = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  uint64 session_generation = 4;
+  string operation_id = 5;
+}
+
+message DeletionPage {
+  DeletionCursor after = 1;
+  repeated DeletionBarrier barriers = 2;
+  DeletionCursor next = 3;
+  bool has_more = 4;
+  // Clear all local mirrors before acknowledging this cursor or accessing Redis.
+  bool reset_required = 5;
+}
+
+message SyncConfigRequest {
+  InstanceIdentity instance = 1;
+  string workspace_id = 2;
+  // Absent until this PROCESS has installed a full, validated in-memory snapshot.
+  BundleVersion confirmed_version = 3;
+  DeletionCursor deletion_cursor = 4;
+  // Only acknowledge barriers after their local mirrors have actually been cleared.
+  DeletionCursor cleared_through = 5;
+  BundleVersion rejected_version = 6;
+  RejectionReason rejection_reason = 7;
+}
+
+enum RejectionReason {
+  REJECTION_REASON_UNSPECIFIED = 0;
+  REJECTION_REASON_INCOMPLETE = 1;
+  REJECTION_REASON_DIGEST_MISMATCH = 2;
+  REJECTION_REASON_EXPIRED = 3;
+  REJECTION_REASON_ROLLBACK = 4;
+  REJECTION_REASON_UNSUPPORTED_SCHEMA = 5;
+}
+
+message UnchangedBundle {
+  BundleVersion version = 1;
+  // May renew only after a fresh successful PG read verifies the active full bundle.
+  Validity validity = 2;
+}
+
+message RecoveryTransition {
+  string previous_control_epoch = 1;
+  string recovery_id = 2;
+  // New epoch is also present on the full manifest. A transition never carries Unchanged.
+  string next_control_epoch = 3;
+}
+
+message SyncConfigResponse {
+  BundleVersion target_version = 1;
+  oneof configuration {
+    BundleManifest full_bundle = 2;
+    UnchangedBundle unchanged = 3;
+  }
+  DeletionPage deletions = 4;
+  RecoveryTransition recovery = 5;
+}
+
+enum UsageStream {
+  USAGE_STREAM_UNSPECIFIED = 0;
+  USAGE_STREAM_EXECUTION_FACT = 1;
+  USAGE_STREAM_RUN_RELATION = 2;
+  USAGE_STREAM_NATIVE_CONTINUATION = 3;
+}
+
+message UsageRecord {
+  string producer_epoch = 1;
+  UsageStream stream = 2;
+  uint64 sequence = 3;
+  string event_id = 4;
+  string request_id = 5;
+  BundleVersion bundle_version = 6;
+  string envelope_schema = 7;
+  // Existing Tier 1 envelope, with no snapshot/credential/HMAC secret material.
+  bytes envelope = 8;
+  bytes envelope_sha256 = 9;
+}
+
+message ReportUsageBatchRequest {
+  InstanceIdentity instance = 1;
+  string control_epoch = 2;
+  string batch_id = 3;
+  repeated UsageRecord records = 4;
+}
+
+message DurableWatermark {
+  string producer_epoch = 1;
+  UsageStream stream = 2;
+  // Inclusive contiguous durable prefix. Never acknowledges an unseen hole.
+  uint64 through_sequence = 3;
+}
+
+message ReportUsageBatchResponse {
+  string control_epoch = 1;
+  string batch_id = 2;
+  // All records covered by these prefixes have committed to PostgreSQL.
+  repeated DurableWatermark committed = 3;
+}

@@ -1,4 +1,5 @@
 //! Resource pressure traverses the real ordered producer/sink, not a mock budget.
+use super::super::{ChannelProducer, ContentAdmission};
 use super::*;
 fn identity(name: &str) -> ObservationProducerIdentity {
     ObservationProducerIdentity {
@@ -11,6 +12,7 @@ fn identity(name: &str) -> ObservationProducerIdentity {
     }
 }
 use crate::replay::{ReplayConfig, ReplayManager};
+use hiroute_diagnostics::{event::ObservationChannel, runtime::DiagnosticsPort};
 use hiroute_gateway_core::runtime::body::BudgetTree;
 use std::time::Duration;
 
@@ -59,6 +61,86 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_time()
         .build()
         .unwrap()
+}
+
+#[test]
+fn content_delivery_keeps_its_request_frozen_bundle_version() {
+    #[derive(Default)]
+    struct VersionSink(Mutex<Vec<ObservationSequenceStamp>>);
+    impl ObservationRecordSink for VersionSink {
+        fn deliver(&self, record: &ObservationRecord) -> Result<ObservationAck, ObservationNack> {
+            lock(&self.0).push(record.stamp().clone());
+            Ok(super::super::feedback::accounted_acknowledgement(record))
+        }
+    }
+    let sink = Arc::new(VersionSink::default());
+    let producer = ByteBoundedObservationProducer::new_content(
+        identity("conversation_content"),
+        ContentQueueLimits::for_capacity(32 * 1024),
+        sink.clone(),
+    )
+    .unwrap();
+    let bundle = Arc::new(super::super::super::wal::WalBundleVersion {
+        workspace_id: "workspace-frozen".into(),
+        control_epoch: "control-frozen".into(),
+        bundle_revision: 19,
+        bundle_sha256: vec![19; 32],
+    });
+    let spool = Arc::new(ContentSpool::default());
+    runtime()
+        .block_on(producer.publish_content_in_bundle(
+            None,
+            ContentAdmission {
+                estimate: 1024,
+                background: false,
+                control: false,
+            },
+            &spool,
+            Some(bundle.clone()),
+            |_| Ok(b"frozen-content".to_vec()),
+        ))
+        .unwrap();
+    producer.flush(Duration::from_secs(2)).unwrap();
+    let records = lock(&sink.0);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].bundle_version.as_ref(), Some(&bundle));
+}
+
+#[test]
+fn foreground_content_control_uses_its_reserved_credit_when_data_is_full() {
+    let sink = Arc::new(BytesSink::default());
+    let limits = ContentQueueLimits::for_capacity(128 * 1024);
+    let producer = ChannelProducer::new(
+        identity("conversation_content"),
+        limits.bytes,
+        sink.clone(),
+        Arc::new(Mutex::new(DiagnosticsPort::default())),
+        ObservationChannel::Content,
+    );
+    let source = producer
+        .reserve_work(limits.bytes - limits.control)
+        .unwrap();
+    let spool = Arc::new(ContentSpool::default());
+    crate::server::core_runtime::observation::content_work::inline(producer.publish_content(
+        None,
+        1024,
+        false,
+        true,
+        &spool,
+        |_, _, _| "control",
+    ))
+    .unwrap();
+    sink.wait();
+    let snapshot = producer.content_resource_snapshot().unwrap();
+    sink.release();
+    assert_eq!(
+        snapshot.record_slots, 1,
+        "control uses an ordinary record slot"
+    );
+    assert_eq!(snapshot.queued_source_bytes, limits.bytes - limits.control);
+    drop(source);
+    producer.flush(Duration::from_secs(2));
+    assert_eq!(*lock(&sink.records), vec![(1, br#""control""#.to_vec())]);
 }
 
 #[test]

@@ -1,0 +1,17 @@
+{
+  "context": "kind-hiroute-example",
+  "namespace": "hiroute-system",
+  "workspace": "enterprise/main",
+  "management": {
+    "selector": "app=hiroute-management",
+    "runtime_config": "/run/config/runtime.json",
+    "authority_volume": "authority"
+  },
+  "minimum_initial_producers": 81,
+  "takeover_approval_max_seconds": 900,
+  "reload": {
+    "interval_ms": 1000,
+    "checkpoint_file": "/state/runtime/wal-authority-checkpoint.json"
+  },
+  "watch_interval_seconds": 30
+}

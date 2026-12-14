@@ -1026,6 +1026,80 @@ Timeline primary explanations SHALL use one low-score-protection and competence-
 Source SPEC comments:
 - https://github.com/higress-group/HiRoute/issues/227#issuecomment-6440846153
 
+### Requirement: Optional enterprise observation preserves original proof and coverage
+
+Enterprise optional content and lifecycle ingestion SHALL retain the existing
+versioned envelopes and per-stream feedback independently of Tier 1 accounting.
+Every receive operation SHALL use fresh authenticated workload identity and a
+trusted management producer assignment. Payload coordinates SHALL NOT create
+workspace, accounting-epoch, Pod or producer authority. Original content identity
+and bytes SHALL be verified against the exact retained bundle's historical HMAC;
+current keys and independent query-cursor keys SHALL NOT replace that proof.
+
+The optional internal Tier 2 service SHALL share management TLS and fresh bound-Pod
+TokenReview while retaining an independent versioned service/descriptor. Frozen
+GatewayControl SHALL retain its two existing RPCs. Omitting explicit management
+and Gateway Tier 2 startup configuration SHALL preserve the previous behavior.
+Management MAY explicitly authorize allowed channels for a holder joined to its
+existing trusted WAL volume registration. Its first temporary stream binding
+SHALL commit with the current T12 process-session check in the same PG transaction.
+The grant's workspace, control epoch, SA and Pod UID must match. A different holder,
+process or stream SHALL NOT overwrite that binding; changes require explicit
+durable revocation and a distinct authorization ID. Exact static tuple assignments
+remain supported without granting dynamic registration. Grant omission SHALL NOT
+be interpreted as global revocation across replicas.
+
+Only a durable committed processed prefix may receive successful feedback.
+Rejected records SHALL NOT publish tentative bodies, metadata or attached loss
+ranges. Identical replay retains its original effect and feedback, subject to
+current deletion and retention fences. Content, catalog, transcript and legacy
+message metadata SHALL publish atomically. Retention deadlines remain derived
+from the original request, and content-only erasure SHALL remove unpublished
+staging as well as published content in the same deletion transaction. Restored
+backups SHALL contain the selected checkpoint's staged data and erasure state;
+old accounting epochs SHALL NOT write into a recovered namespace.
+
+Coverage SHALL distinguish observed records, measured declared loss, unconfirmed
+missing intervals and an unmeasurable volatile tail. Any ratio SHALL identify its
+accounted-prefix denominator. A declared capture gap cannot be hidden by a later
+finish, and unavailable tail evidence SHALL NOT acquire a fabricated sequence or
+loss count. Optional lifecycle reception SHALL NOT create execution, usage,
+settlement or competence evidence. Disabling content capture SHALL neither store
+bodies nor mislabel the policy decision as capture loss. Existing exclusions for
+setup, opaque provider state and encrypted reasoning remain unchanged.
+
+#### Scenario: A restarted producer announces an unassigned stream
+
+- **WHEN** a Gateway under a new process epoch announces streams for an existing
+  holder grant, or another holder replays its previous coordinates
+- **THEN** the old binding remains immutable; the new process needs an explicitly
+  revoked prior authorization and a new management grant. No announcement creates
+  its own volume or channel permission, and stale replicas cannot bypass durable
+  revocation.
+
+#### Scenario: A rejected content record carries a measured loss range
+
+- **WHEN** a record includes a loss declaration but cannot satisfy its request or
+  content prerequisite
+- **THEN** tentative publication and that record's attached declaration are rolled
+  back together, no successful feedback is emitted for it, and later received
+  sequences cannot simultaneously count as measured lost records.
+
+#### Scenario: Content arrives after deletion or after key rotation
+
+- **WHEN** a late optional body uses its original bundle and a deleted request or
+  session, or arrives after the deployment has rotated its write key
+- **THEN** deletion fences reject resurrection; a still-retained permitted body
+  uses its exact original historical proof without renewing an execution lease,
+  and a missing or revoked proof remains unavailable.
+
+#### Scenario: An ephemeral body spool is lost without a measurable tail
+
+- **WHEN** the authenticated original producer discloses unavailable volatile
+  evidence without an exact retained sequence range
+- **THEN** coverage keeps an explicit uncertain tail with no invented loss count
+  or replacement bundle, and ordinary later records do not silently repair it.
+
 ## Implementation references
 
 - [Native identity resolver](../../../crates/gateway/src/context_hold/identity.rs) and

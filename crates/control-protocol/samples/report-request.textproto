@@ -1,0 +1,24 @@
+instance {
+  namespace: "hiroute"
+  service_account: "hiroute-gateway"
+  pod_name: "gateway-0"
+  pod_uid: "sample-pod-uid"
+  process_epoch: "00000000000000000000000000000002"
+}
+control_epoch: "sample-control-epoch"
+batch_id: "sample-batch-1"
+records {
+  producer_epoch: "sample-old-process-epoch"
+  stream: USAGE_STREAM_EXECUTION_FACT
+  sequence: 1
+  event_id: "sample-event-1"
+  request_id: "sample-request-1"
+  bundle_version {
+    workspace_id: "sample-workspace"
+    control_epoch: "sample-control-epoch"
+    bundle_revision: 1
+    bundle_sha256: "00000000000000000000000000000000"
+  }
+  envelope_schema: "wire-sample/execution-fact"
+  envelope: "{}"
+}

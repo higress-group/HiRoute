@@ -1,0 +1,17 @@
+# Supply both qualified HiRoute images via your values overlay or --set-string.
+management:
+  tlsSecret: hiroute-management-tls
+  caConfigMap: hiroute-management-ca
+  rootsSecret: hiroute-management-roots
+gateway:
+  wal:
+    size: 2Gi
+redis:
+  url: rediss://redis.example.internal:6379/0
+  username: hiroute-gateway
+  prefix: "hiroute:enterprise:main:"
+  existingSecret: hiroute-redis-gateway
+  # Uncomment this block to encrypt shared AgentHistory.
+  # contentEncryption:
+  #   enabled: true
+  #   existingSecret: hiroute-redis-content-key

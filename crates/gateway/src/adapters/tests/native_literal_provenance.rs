@@ -15,13 +15,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::new_at(tick)
+    }
+
+    fn new_at(tick: u128) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "hiroute-review-markers-{}-{}",
+            "hiroute-review-markers-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            tick,
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
         let manager = ReplayManager::open(ReplayConfig {
             root: root.clone(),
@@ -739,4 +746,43 @@ fn native_literal_json_validation_optional_scratch_does_not_deny_a_valid_reader(
         serde_json::from_slice::<serde_json::Value>(&wire).unwrap(),
         json!({"metadata":{"ok":true}})
     );
+}
+
+#[test]
+fn parallel_native_literal_fixtures_with_identical_clock_ticks_keep_independent_replay() {
+    let mut fixtures = std::thread::scope(|scope| {
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let handles = (0..16)
+            .map(|_| {
+                let ready = ready.clone();
+                scope.spawn(move || {
+                    ready.wait();
+                    Fixture::new_at(1)
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let roots = fixtures
+        .iter()
+        .map(|fixture| &fixture.root)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        roots.len(),
+        fixtures.len(),
+        "parallel fixture roots must stay unique at one clock tick"
+    );
+    drop(fixtures.pop().unwrap());
+    for fixture in &fixtures {
+        assert!(
+            fixture.root.is_dir(),
+            "one Drop must not delete a sibling fixture"
+        );
+        let request = fixture.parse_owned(br#"{"model":"alias","input":"parallel literal"}"#);
+        let wire = fixture.wire(&request, IngressProtocol::Responses);
+        assert!(wire.to_string().contains("parallel literal"));
+    }
 }

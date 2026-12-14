@@ -1,0 +1,27 @@
+syntax = "proto3";
+package hiroute.loss.v1;
+
+import "hiroute/control/v1/control.proto";
+
+// Optional internal evidence service on the existing authenticated TLS listener.
+// The frozen GatewayControl service retains exactly its two RPCs.
+service GatewayLossReport {
+  rpc ReportLossEvidence(ReportLossEvidenceRequest) returns (ReportLossEvidenceResponse);
+}
+
+message ReportLossEvidenceRequest {
+  hiroute.control.v1.InstanceIdentity instance = 1;
+  string workspace_id = 2;
+  string control_epoch = 3;
+  string batch_id = 4;
+  // Original durable hiroute.gateway.tier1-producers/v1 JSON object.
+  bytes registration = 5;
+  // Original gap WalRecord JSON objects belonging to this registration.
+  repeated bytes declarations = 6;
+}
+
+message ReportLossEvidenceResponse {
+  string control_epoch = 1;
+  string batch_id = 2;
+  // Evidence durability only: no usage watermark or ordinary WAL reclaim authority.
+}

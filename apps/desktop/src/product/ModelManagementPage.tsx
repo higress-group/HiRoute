@@ -1,23 +1,25 @@
 import { SubscriptionApiPicker, SavedSubscriptionApi, inlineApiResultText, type SubscriptionApiPickerHandle } from '../features/subscriptions/SubscriptionApiConnection';
 import { NEW_SUBSCRIPTION_API, type InlineApiResult } from '../features/subscriptions/new-api';
 import { useSubscriptionApi } from '../features/subscriptions/useSubscriptionApi';
-import { isLinkedSubscription, candidateSubscriptionProvider } from '../features/subscriptions/api-sync';
+import { isLinkedSubscription, candidateSubscriptionProvider, type LinkedSubscriptionProvider } from '../features/subscriptions/api-sync';
 
-import { checkSavedNativeConnection } from '../features/model-connections/backend';
+import { checkSavedNativeConnection, modelConnectionBackend, readSavedNativeNetwork } from '../features/model-connections/backend';
 import { ModelFeedPanel } from '../features/model-feed/ModelFeedPanel';
 import { newModelConnectionDraft } from '../features/model-connections/new-draft';
-import { modelConnectionBackend } from '../features/model-connections/backend';
+import { savedDirectCheckError } from '../features/model-connections/copy';
 import { randomId } from '../random-id.ts';
 import { managementLoadFailureCopy, subscriptionFailureCopy } from '../features/models/subscription-copy';
 import { requestEditorReplacement } from '../ui/discard-guard';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '../host/index.ts';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { hostCapabilities, invoke } from '../host/index.ts';
 import { SubscriptionProxySettings } from '../features/SubscriptionProxySettings';
 import { ModelConnectionForm } from '../features/model-connections/ModelConnectionForm';
-import { blankModel } from '../features/model-connections/form-support';
-import { checkMatches, clientIdempotencyKey, modelSaveCompleted, savedSourceConnectionFields } from '../features/model-connections/state';
+import { blankModel, connectionCheckEvidence, type ConnectionCheckEvidence } from '../features/model-connections/form-support';
+import { checkMatches, clientIdempotencyKey, modelSaveCompleted, savedModelRefsForCheck, savedSourceConnectionFields } from '../features/model-connections/state';
 import type {
   ComputeCandidateView,
+  ComputeConnectionOptions,
+  ComputeManagementChange,
   ComputeConnectionApplyRequest,
   ComputeSaveResult,
   ModelConnectionCheckView,
@@ -27,6 +29,8 @@ import type {
   ProtectedInputRegistration,
 } from '../features/model-connections/types';
 import { SubscriptionSignIn } from '../features/subscriptions/SubscriptionSignIn';
+import { SubscriptionCheckReview } from '../features/subscriptions/Subscriptions';
+import { SubscriptionProxyReview } from '../features/subscriptions/SubscriptionProxyReview';
 import { AppendConnectionModels } from '../features/models/AppendConnectionModels';
 import { Models } from '../features/models/Models';
 import {
@@ -129,6 +133,7 @@ export function ModelManagementPage({
   language,
   active,
   trustedAuthority,
+  workstationModelTools = hostCapabilities().workstation_model_tools !== false,
   initialSourceId = null,
   startAdding = false,
   startScanning = false,
@@ -148,6 +153,7 @@ export function ModelManagementPage({
   language: 'zh' | 'en';
   active: boolean;
   trustedAuthority: boolean;
+  workstationModelTools?: boolean;
   initialSourceId?: string | null;
   startAdding?: boolean;
   startScanning?: boolean;
@@ -164,7 +170,10 @@ export function ModelManagementPage({
   onCreatePlan?(request: ModelRouteRequest): void;
   tabs?: import('react').ReactNode;
 }) {
+  const scanWorkstationOnMount = workstationModelTools && scanOnMount;
+  const canOpenAdd = trustedAuthority || !workstationModelTools;
   const [management, setManagement] = useState<ManagementSnapshot | null>(null);
+  const canOpenConnection = canOpenAdd && (!workstationModelTools || Boolean(management));
   const [focusedSource, setFocusedSource] = useState<string | null>(initialSourceId);
   const [nativeSubscriptions, setNativeSubscriptions] = useState<SubscriptionCandidate[]>([]);
   const [subscriptionChecks, setSubscriptionChecks] = useState<Record<string, SubscriptionCheckResult | undefined>>({});
@@ -184,7 +193,7 @@ export function ModelManagementPage({
   const [discoverySelections, setDiscoverySelections] = useState<string[]>([]);
   const [discoveryAction, setDiscoveryAction] = useState<DiscoveryAction>(null);
   const [discoveryError, setDiscoveryError] = useState('');
-  const [adding, setAdding] = useState(startAdding && trustedAuthority);
+  const [adding, setAdding] = useState(startAdding && canOpenAdd);
   const [editingSubscriptionProxy, setEditingSubscriptionProxy] = useState(false);
   const proxyButton = useRef<HTMLButtonElement>(null);
   const scanResumed = useRef(false);
@@ -192,8 +201,15 @@ export function ModelManagementPage({
   const [hermesScanRoot, setHermesScanRoot] = useState('');
   const hermesScanTarget = useRef<AgentNativeTarget | null>(null);
   const [hermesScanDiagnostic, setHermesScanDiagnostic] = useState(false);
-  const [reconnectingFrom, setReconnectingFrom] = useState<string | null>(null);
+  const [reconnectSnapshot, setReconnectSnapshot] = useState<Pick<ManagementSnapshot, 'revisions'> & { source: ManagedSource; direct: boolean } | null>(null);
+  const reconnectingFrom = reconnectSnapshot?.source.source_id;
+  const [registeredOptions, setRegisteredOptions] = useState<ComputeConnectionOptions | null>(null);
+  const [registeredOptionsLoading, setRegisteredOptionsLoading] = useState(false);
+  const [registeredOptionsError, setRegisteredOptionsError] = useState('');
+  const [registeredOptionsRetry, setRegisteredOptionsRetry] = useState(0);
   const [addStage, setAddStage] = useState<'choose' | 'api' | 'scan' | 'subscription-login' | 'existing'>('choose');
+  const [scanReviewProvider, setScanReviewProvider] = useState<LinkedSubscriptionProvider>('codex');
+  const [scanReviewApi, setScanReviewApi] = useState('');
   const [appendingSource, setAppendingSource] = useState<ManagedSource | null>(null);
   const [appendManual, setAppendManual] = useState(false);
   const [subscriptionApiChoices, setSubscriptionApiChoices] = useState<Record<string, string>>({});
@@ -222,7 +238,7 @@ export function ModelManagementPage({
   const managementRequest = useRef(0);
   const subscriptionView = useRef(0);
   const subscriptionScan = useRef(0);
-  const subscriptionTouched = useRef(scanOnMount);
+  const subscriptionTouched = useRef(scanWorkstationOnMount);
   const discoveryGeneration = useRef(0);
   const discoveryInFlight = useRef(false);
 
@@ -253,6 +269,7 @@ export function ModelManagementPage({
   }
 
   async function refreshSubscriptions() {
+    if (!workstationModelTools) return;
     subscriptionTouched.current = true;
     const scan = ++subscriptionScan.current;
     setSubscriptionLoading(true);
@@ -302,9 +319,11 @@ export function ModelManagementPage({
     setDiscoverySelections([]);
     setDiscoveryAction(null);
     setDiscoveryError('');
-    void invoke('close_subscription_check')
-      .catch(() => undefined)
-      .finally(onRecoveryRefresh);
+    if (workstationModelTools) {
+      void invoke('close_subscription_check')
+        .catch(() => undefined)
+        .finally(onRecoveryRefresh);
+    }
   }
 
   function currentSubscriptionAttempt(view: number, attempt: number) {
@@ -312,7 +331,7 @@ export function ModelManagementPage({
   }
 
   async function recoverSubscriptionCheck() {
-    if (subscriptionInFlight.current || discoveryInFlight.current) return;
+    if (!workstationModelTools || subscriptionInFlight.current || discoveryInFlight.current) return;
     const view = subscriptionView.current;
     const attempt = ++subscriptionAttempt.current;
     try {
@@ -703,7 +722,7 @@ export function ModelManagementPage({
 
   useEffect(() => {
     alive.current = true;
-    void Promise.all([refreshManagement(), ...(scanOnMount ? [refreshSubscriptions(), recoverSubscriptionCheck()] : [])]);
+    void Promise.all([refreshManagement(), ...(scanWorkstationOnMount ? [refreshSubscriptions(), recoverSubscriptionCheck()] : [])]);
     return () => {
       alive.current = false;
       managementRequest.current += 1;
@@ -712,7 +731,7 @@ export function ModelManagementPage({
       subscriptionScan.current += 1;
       subscriptionInFlight.current = false;
       discoveryInFlight.current = false;
-      if (subscriptionTouched.current) void invoke('close_subscription_check')
+      if (workstationModelTools && subscriptionTouched.current) void invoke('close_subscription_check')
         .catch(() => undefined)
         .finally(onRecoveryRefresh);
     };
@@ -721,24 +740,52 @@ export function ModelManagementPage({
   useEffect(() => {
     const previous = wasActive.current;
     wasActive.current = active;
-    if (previous && !active) {
+    if (previous && !active && workstationModelTools) {
       closeSubscriptionView();
     } else if (!previous && active) {
-      void Promise.all([refreshManagement(), ...(scanOnMount ? [refreshSubscriptions(), recoverSubscriptionCheck()] : [])]);
+      void Promise.all([refreshManagement(), ...(scanWorkstationOnMount ? [refreshSubscriptions(), recoverSubscriptionCheck()] : [])]);
     }
   }, [active]);
 
   useEffect(() => { if (refreshVersion > 0) void refreshManagement(); }, [refreshVersion]);
 
   useEffect(() => {
-    if (!startScanning || !trustedAuthority || !active || scanResumed.current) return;
+    if (!startScanning || !canOpenAdd || !active || scanResumed.current) return;
     scanResumed.current = true;
     setAdding(true);
     setAddStage('scan');
-  }, [startScanning, trustedAuthority, active]);
+  }, [canOpenAdd, startScanning, active]);
 
   const backend = useMemo(() => modelConnectionBackend(language), [language]);
-  const subscriptionApi = useSubscriptionApi({ language, mutable: trustedAuthority,
+  const savedDirectBackend = useMemo(() => modelConnectionBackend(language, true), [language]);
+  const hasRegisteredSources = Boolean(management?.sources.some(source => source.provenance === 'registered'));
+  useEffect(() => {
+    if (!active || workstationModelTools || !trustedAuthority || !hasRegisteredSources) return;
+    let current = true;
+    setRegisteredOptionsLoading(true);
+    setRegisteredOptionsError('');
+    void backend.listConnectionOptions().then(options => { if (current) setRegisteredOptions(options); })
+      .catch(cause => {
+        if (current) {
+          setRegisteredOptions(null);
+          setRegisteredOptionsError(failureCode(cause));
+        }
+      })
+      .finally(() => { if (current) setRegisteredOptionsLoading(false); });
+    return () => { current = false; };
+  }, [active, hasRegisteredSources, registeredOptionsRetry, workstationModelTools, trustedAuthority, backend]);
+
+  function supportsSavedDirect(snapshot: ManagementSnapshot, source: ManagedSource) {
+    if (snapshot.source_network_modes?.[source.source_id] !== 'direct'
+      || source.connection_identity?.access_kind === 'subscription'
+      || !source.actions.includes('recheck') || !source.models.length) return false;
+    if (source.provenance === 'user_configured') return true;
+    return source.provenance === 'registered' && Boolean(registeredOptions?.options.some(option =>
+      option.connection_option_id === source.connection_identity?.connection_option_id
+      && option.registered_check_available && option.origin !== 'agent_subscription'
+      && option.billing_class !== 'subscription'));
+  }
+  const subscriptionApi = useSubscriptionApi({ language, mutable: trustedAuthority && workstationModelTools,
     onOperation, onRefresh: refreshManagement, onUncertain: onRecoveryRefresh });
 
   function discardProtectedInputs() {
@@ -802,31 +849,50 @@ export function ModelManagementPage({
     renderedSource: ManagedSource,
     checkId: string,
     editRevision: number,
-  ): Promise<'saved' | 'uncertain'> {
+    continueCheck: (stage?: 'saving') => boolean,
+    onEvidence: (evidence: ConnectionCheckEvidence) => void,
+  ): Promise<'saved' | 'unverified' | 'uncertain'> {
     if (!trustedAuthority) throw { code: 'TRUSTED_AUTHORITY_UNAVAILABLE' };
     const current = await invoke<ManagementSnapshot>('compute_management_snapshot');
+    if (!continueCheck()) return 'uncertain';
     const source = current.sources.find(item => item.source_id === renderedSource.source_id);
+    if (!workstationModelTools && (!source || source.revision !== renderedSource.revision)) throw { code: 'SOURCE_CHANGED' };
     if (!source || !source.actions.includes('recheck')) throw { code: 'RECHECK_CONTEXT_UNAVAILABLE' };
+    let directEdit: { policy: { mode: 'direct' }; expected_network_revision: number } | null = null;
+    if (!workstationModelTools) {
+      if (!supportsSavedDirect(current, source)) throw { code: 'SAVED_NATIVE_DIRECT_REQUIRED' };
+      const network = await readSavedNativeNetwork(source.source_id, source.revision);
+      if (!continueCheck()) return 'uncertain';
+      if (network.policy.mode !== 'direct') throw { code: 'SAVED_NATIVE_DIRECT_REQUIRED' };
+      directEdit = { policy: network.policy, expected_network_revision: network.network_revision };
+    }
     const checked = await checkSavedNativeConnection({
-        source_id: source.source_id,
-        expected_source_revision: source.revision,
-        edit_revision: editRevision,
-        check_id: checkId,
-      });
+      source_id: source.source_id,
+      expected_source_revision: source.revision,
+      edit_revision: editRevision,
+      check_id: checkId,
+    }, directEdit);
+    if (!continueCheck()) return 'uncertain';
     if (!checkMatches(checked, { candidateRef: null, editRevision, checkId })) {
       throw { code: 'CHECK_CORRELATION_MISMATCH' };
     }
+    if (!workstationModelTools) onEvidence(connectionCheckEvidence(checked));
     if (checked.failure && checked.failure.phase !== 'directory') throw { code: 'NATIVE_NETWORK_FAILED', networkFailure: checked.failure };
-    if (checked.reachability === 'transport_failed') throw { code: 'MODEL_CONNECTION_TRANSPORT_FAILED' };
-    if (checked.authentication === 'rejected') throw { code: 'MODEL_CONNECTION_AUTHENTICATION_REJECTED' };
-    if (checked.directory === 'empty') throw { code: 'MODEL_DIRECTORY_EMPTY' };
-    if (checked.directory === 'unavailable' || checked.directory === 'invalid') throw { code: 'MODEL_DIRECTORY_UNAVAILABLE' };
+    if (directEdit) {
+      const failure = savedDirectCheckError(checked, source.source_id, directEdit);
+      if (failure) throw { code: failure };
+    } else {
+      if (checked.reachability === 'transport_failed') throw { code: 'MODEL_CONNECTION_TRANSPORT_FAILED' };
+      if (checked.authentication === 'rejected') throw { code: 'MODEL_CONNECTION_AUTHENTICATION_REJECTED' };
+      if (checked.directory === 'empty') throw { code: 'MODEL_DIRECTORY_EMPTY' };
+      if (checked.directory === 'unavailable' || checked.directory === 'invalid') throw { code: 'MODEL_DIRECTORY_UNAVAILABLE' };
+    }
+    const selectedModelRefs = directEdit ? savedModelRefsForCheck(source, checked) : source.models.map(model => model.model_ref);
     const selectable = new Set(checked.candidate.models.filter(model => model.selectable).map(model => model.model_ref));
-    const selectedModelRefs = source.models.map(model => model.model_ref);
-    if (!selectedModelRefs.length || selectedModelRefs.some(modelRef => !selectable.has(modelRef))) {
+    if (!selectedModelRefs?.length || (!directEdit && selectedModelRefs.some(ref => !selectable.has(ref)))) {
       throw { code: 'SAVED_MODEL_SELECTION_CHANGED' };
     }
-    const change: ManagementChange = {
+    const change: ComputeManagementChange = {
       schema: 'hiroute.compute-management-change/v2',
       subject: { kind: 'candidate', candidate: checked.candidate.candidate },
       expected_revisions: current.revisions,
@@ -835,23 +901,49 @@ export function ModelManagementPage({
       key_edits: [],
       validation: checked.candidate.validation,
     };
-    const preview = await invoke<SavePreview>('preview_compute_save', { change });
+    const preview = directEdit
+      ? await savedDirectBackend.previewComputeSave(change, directEdit)
+      : await invoke<SavePreview>('preview_compute_save', { change });
+    if (!continueCheck('saving')) return 'uncertain';
     const outcome = await applyExisting(preview);
     if (outcome !== 'uncertain') await refreshManagement();
+    if (directEdit && outcome === 'saved' && (checked.reachability === 'not_run' || checked.authentication === 'unknown' || checked.authentication === 'not_run')) return 'unverified';
     return outcome;
   }
 
-  const connectionForm = adding && addStage === 'api' && management ? <ModelConnectionForm
+  const savedDirectEdit = reconnectSnapshot?.direct && !appendManual ? reconnectSnapshot : null;
+  function closeConnectionForm() {
+    setAdding(false);
+    setAddStage('choose');
+    setAddNotice('');
+    setReconnectSnapshot(null);
+    setAppendingSource(null);
+    setAppendManual(false);
+    if (savedDirectEdit) void refreshManagement();
+  }
+  function backConnectionForm() {
+    if (reconnectingFrom || appendManual) {
+      closeConnectionForm();
+      return;
+    }
+    setAddStage('choose');
+    setAddNotice('');
+  }
+  const connectionForm = adding && addStage === 'api' && (management || !workstationModelTools) ? <ModelConnectionForm
+        key={initialDraft.current.lineage_ref}
         language={language}
-        mutable={trustedAuthority}
+        mutable={trustedAuthority && Boolean(management) && (workstationModelTools || !initialDraft.current.existing_source_id || Boolean(savedDirectEdit))}
+        directOnly={!workstationModelTools}
+        savedDirect={Boolean(savedDirectEdit)}
         initialDraft={initialDraft.current}
-        existingNames={management.sources.filter(source => source.source_id !== initialDraft.current.existing_source_id).map(source => source.display_name)}
-        savedSource={management.sources.find(source => source.source_id === initialDraft.current.existing_source_id)}
+        existingNames={management?.sources.filter(source => source.source_id !== initialDraft.current.existing_source_id).map(source => source.display_name)}
+        savedSource={savedDirectEdit?.source ?? management?.sources.find(source => source.source_id === initialDraft.current.existing_source_id)}
+        savedNetworkMode={reconnectingFrom ? management?.source_network_modes?.[reconnectingFrom] : undefined}
         appendTo={appendManual ? appendingSource ?? undefined : undefined}
-        expectedRevisions={management.revisions}
-        backend={backend}
-        onBack={() => { setAddStage('choose'); setAddNotice(''); setReconnectingFrom(null); }}
-        onCancel={() => { setAdding(false); setReconnectingFrom(null); setAppendingSource(null); }}
+        expectedRevisions={savedDirectEdit?.revisions ?? management?.revisions}
+        backend={savedDirectEdit ? savedDirectBackend : backend}
+        onBack={backConnectionForm}
+        onCancel={closeConnectionForm}
         onSaveAccepted={onOperation}
         onSaveResult={(result: ComputeSaveResult) => {
           if (modelSaveCompleted(result)) {
@@ -861,15 +953,18 @@ export function ModelManagementPage({
             if (reconnectingFrom) setModelNotice(language === 'zh'
               ? '接入配置已保存，原有模型绑定保持不变。'
               : 'Connection settings saved. Existing model bindings are retained.');
-            setReconnectingFrom(null);
+            setReconnectSnapshot(null);
             setAppendingSource(null);
             setAppendManual(false);
             requestAnimationFrame(() => addButton.current?.focus());
           }
           void refreshManagement();
-          onChanged();
+          if (!savedDirectEdit || modelSaveCompleted(result)) onChanged();
         }}
-        onSaveUncertain={onRecoveryRefresh}
+        onSaveUncertain={() => {
+          if (savedDirectEdit) setModelNotice(language === 'zh' ? '保存结果待确认，请查看原操作的状态。' : 'Save result is pending confirmation. Check the status of the original operation.');
+          onRecoveryRefresh();
+        }}
         restoreFocus={() => addButton.current?.focus()}
       /> : null;
 
@@ -884,10 +979,11 @@ export function ModelManagementPage({
       };
 
   function openAdd() {
-    if (!trustedAuthority) return;
+    if (!canOpenAdd) return;
     void requestEditorReplacement('models').then(allowed => {
       if (!allowed) return;
       setAddNotice('');
+      setReconnectSnapshot(null);
       setAppendingSource(null);
       setAppendManual(false);
       setAddStage('choose');
@@ -896,8 +992,8 @@ export function ModelManagementPage({
   }
 
   function openConnection(kind: 'known' | 'custom' | 'free') {
-    if (!trustedAuthority) return;
-    setReconnectingFrom(null);
+    if (!canOpenConnection) return;
+    setReconnectSnapshot(null);
     setAppendingSource(null);
     setAppendManual(false);
     initialDraft.current = newModelConnectionDraft(kind);
@@ -906,9 +1002,9 @@ export function ModelManagementPage({
   }
 
   async function appendModels(source: ManagedSource) {
-    if (!trustedAuthority || !await requestEditorReplacement('models')) return;
+    if (!canOpenAdd || !await requestEditorReplacement('models')) return;
     setAppendingSource(source); setAppendManual(false); setAdding(false);
-    if (source.provenance === 'connector_owned') {
+    if (workstationModelTools && source.provenance === 'connector_owned') {
       subscriptionTouched.current = true;
       setRepairingSubscriptionSource(null); setSelectedSubscription(null);
       setAddStage('scan'); setAdding(true); setSubscriptionLoading(true);
@@ -926,10 +1022,10 @@ export function ModelManagementPage({
   }
 
   useEffect(() => {
-    if (!startAppending || appendStarted.current || !initialSourceId || !management || !trustedAuthority) return;
-    const source = management.sources.find(item => item.source_id === initialSourceId && item.actions.includes('append_models'));
+    if (!startAppending || appendStarted.current || !initialSourceId || !management || !canOpenAdd) return;
+    const source = management.sources.find(item => item.source_id === initialSourceId && (!workstationModelTools || item.actions.includes('append_models')));
     if (source) { appendStarted.current = true; void appendModels(source); }
-  }, [startAppending, initialSourceId, management, trustedAuthority]);
+  }, [startAppending, initialSourceId, management, canOpenAdd, workstationModelTools]);
 
   async function loadAppendModels(source: ManagedSource) {
     const current = await invoke<ManagementSnapshot>('compute_management_snapshot');
@@ -943,8 +1039,12 @@ export function ModelManagementPage({
     return { checked, revisions: current.revisions };
   }
 
-  function reconnectSource(source: ManagedSource) {
-    if (!trustedAuthority || source.provenance !== 'user_configured') return;
+  function canReviewEndpoints(source: ManagedSource) {
+    return source.provenance === 'user_configured' || (!workstationModelTools && source.provenance === 'registered');
+  }
+
+  function reconnectSource(source: ManagedSource, forAppend = false) {
+    if (!canOpenAdd || !canReviewEndpoints(source) || !management) return;
     const draft = newModelConnectionDraft('custom');
     initialDraft.current = {
       ...draft,
@@ -959,7 +1059,9 @@ export function ModelManagementPage({
         capabilities: model.capabilities ?? blankModel(model.upstream_model_id, model.display_name).capabilities,
       })),
     };
-    setReconnectingFrom(source.source_id);
+    setReconnectSnapshot({ source, revisions: management.revisions, direct: !workstationModelTools && trustedAuthority && !forAppend && supportsSavedDirect(management, source) });
+    setAppendManual(forAppend);
+    if (!forAppend) setAppendingSource(null);
     setAdding(true);
     setAddStage('api');
   }
@@ -983,6 +1085,9 @@ export function ModelManagementPage({
   }
 
   const hasSources = Boolean(management?.sources.length);
+  const appendableSources = management?.sources ?? [];
+  const savedSubscriptions = workstationModelTools ? [] : appendableSources.filter(source =>
+    source.connection_identity?.access_kind === 'subscription' || isLinkedSubscription(source));
   const repairingSource = repairingSubscriptionSource
     ? management?.sources.find(source => source.source_id === repairingSubscriptionSource) ?? null
     : null;
@@ -1077,13 +1182,15 @@ export function ModelManagementPage({
 
   const subscriptionSaving = subscriptionAction === 'saving';
   const discoverySaving = discoveryAction === 'saving';
-  const scanWorking = subscriptionWorking || discoveryAction !== null;
+  const scanWorking = workstationModelTools && (subscriptionWorking || discoveryAction !== null);
   const discoveryFailureNeedsRescan = ['compute.discovery_changed', 'compute.discovery_unavailable', 'revision_conflict', 'application.error.revision_conflict', 'change_preview_stale', 'application.error.change_preview_stale']
     .includes(discoveryError.toLocaleLowerCase());
   const discoveryFailureCanRetry = Boolean(discoveryError
     && !['compute.discovery_not_importable', 'registered_option_unavailable'].includes(discoveryError.toLocaleLowerCase()));
   const repairSelectionValid = repairingSelectedSubscription && canSaveRepair(effectiveSubscription, repairingSource, selectedSubscriptionModels);
-  const scanFooter = scanWorking
+  const scanFooter = !workstationModelTools
+    ? <><button type="button" className="btn" onClick={() => setAddStage('choose')}>{language === 'zh' ? '返回' : 'Back'}</button><button type="button" className="btn btn-primary" disabled>{language === 'zh' ? '扫描本机' : 'Scan this device'}</button></>
+    : scanWorking
     ? <button type="button" className="btn" disabled={subscriptionSaving || discoverySaving} onClick={closeScan}>{subscriptionSaving || discoverySaving
       ? (language === 'zh' ? '正在保存…' : 'Saving…')
       : subscriptionChecking
@@ -1114,13 +1221,15 @@ export function ModelManagementPage({
               : <button type="button" className="btn btn-primary" disabled={!trustedAuthority || subscriptionBusy || !selectedSubscription} onClick={() => selectedSubscription && void checkSubscription(selectedSubscription.candidate)}>{language === 'zh' ? '检查订阅' : 'Check subscription'}</button>}
         </>;
 
+  const SubscriptionProxy = workstationModelTools ? SubscriptionProxySettings : SubscriptionProxyReview;
+
   return <ProductPage
     title={text.title}
     tabs={tabs}
     subtitle={text.detail}
     flush
     className="hr-models-page"
-    actions={hasSources ? <button ref={addButton} className="btn btn-primary" disabled={!trustedAuthority || loading} onClick={openAdd}><UiIcon name="plus" />{text.add}</button> : undefined}
+    actions={hasSources || (!workstationModelTools && !management) ? <button ref={addButton} className="btn btn-primary" disabled={!canOpenAdd || (workstationModelTools && loading)} onClick={openAdd}><UiIcon name="plus" />{text.add}</button> : undefined}
   >
     {connectionForm}
     {priceTarget && <PriceEditor
@@ -1149,40 +1258,43 @@ export function ModelManagementPage({
       title={text.add}
       description={language === 'zh' ? '连接你已有的模型资源' : 'Connect your existing model resources'}
       closeLabel={language === 'zh' ? '关闭添加模型' : 'Close add models'}
-      onClose={() => { setAdding(false); setAddNotice(''); }}
+      onClose={closeConnectionForm}
     >
       <div className="v3-add-choices">
-        {hasSources && <button className="add-choice" type="button" disabled={!trustedAuthority} onClick={() => setAddStage('existing')}><span className="choice-icon"><UiIcon name="plus" /></span><div><strong>{language === 'zh' ? '向已有接入添加模型' : 'Add models to an existing connection'}</strong><span>{language === 'zh' ? '复用已保存的端点和凭据' : 'Reuse saved endpoints and credentials'}</span></div><UiIcon name="chevronRight" /></button>}
-        <button data-autofocus className="add-choice" type="button" disabled={!trustedAuthority} onClick={() => openConnection('known')}>
+        {(!workstationModelTools || !!appendableSources.length) && <button className="add-choice" type="button" disabled={!canOpenAdd} onClick={() => setAddStage('existing')}><span className="choice-icon"><UiIcon name="plus" /></span><div><strong>{language === 'zh' ? '向已有接入添加模型' : 'Add models to an existing connection'}</strong><span>{language === 'zh' ? '复用已保存的端点和凭据' : 'Reuse saved endpoints and credentials'}</span></div><UiIcon name="chevronRight" /></button>}
+        <button data-autofocus className="add-choice" type="button" disabled={!canOpenConnection} onClick={() => openConnection('known')}>
           <span className="choice-icon"><UiIcon name="plug" /></span>
           <div><strong>{language === 'zh' ? '新建 API 接入' : 'New API connection'}</strong><span>{language === 'zh' ? '从模板开始，使用独立的名称、端点和凭据' : 'Start from a template with a separate name, endpoints and credentials'}</span></div>
           <UiIcon name="chevronRight" />
         </button>
-        <button className="add-choice" type="button" disabled={!trustedAuthority} onClick={() => setAddStage('subscription-login')}>
+        <button className="add-choice" type="button" disabled={!canOpenAdd} onClick={() => setAddStage('subscription-login')}>
           <span className="choice-icon"><UiIcon name="plug" /></span>
           <div><strong>{language === 'zh' ? '连接订阅' : 'Connect subscription'}</strong><span>{language === 'zh' ? '独立登录 Codex / Claude Code，自动刷新登录凭据' : 'Sign in independently to Codex / Claude Code with automatic credential refresh'}</span></div>
           <UiIcon name="chevronRight" />
         </button>
-        <button className="add-choice" type="button" disabled={!trustedAuthority} onClick={() => { returnToScanList(); setSelectedSubscription(null); setRepairingSubscriptionSource(null); setSubscriptionNotice(''); setAddStage('scan'); void Promise.all([refreshSubscriptions(), recoverSubscriptionCheck()]); }}>
+        <button className="add-choice" type="button" disabled={!canOpenAdd} onClick={() => { returnToScanList(); setSelectedSubscription(null); setRepairingSubscriptionSource(null); setSubscriptionNotice(''); setAddStage('scan'); if (workstationModelTools) void Promise.all([refreshSubscriptions(), recoverSubscriptionCheck()]); }}>
           <span className="choice-icon"><UiIcon name="scan" /></span>
           <div><strong>{language === 'zh' ? '扫描本机' : 'Scan this device'}</strong><span>{language === 'zh' ? '发现已有的 Agent、Codex / Claude Code 订阅和模型配置' : 'Find local agents, Codex / Claude Code subscriptions, and model configurations'}</span></div>
           <UiIcon name="chevronRight" />
         </button>
-        <button className="add-choice" type="button" disabled={!trustedAuthority} onClick={() => openConnection('free')}>
+        <button className="add-choice" type="button" disabled={!canOpenConnection} onClick={() => openConnection('free')}>
           <span className="choice-icon"><UiIcon name="sparkles" /></span><div><strong>{language === 'zh' ? '浏览免费模型' : 'Browse free models'}</strong><span>{language === 'zh' ? '查看免费条件和获取 Key 指引' : 'Explore free conditions and API key guides'}</span></div><UiIcon name="chevronRight" />
         </button>
       </div>
-      <Disclosure className="oc-advanced" label={language === 'zh' ? '高级接入' : 'Advanced connection'} language={language}><p className="oc-meta">{language === 'zh' ? '使用自己的兼容服务；未知模型需要补充能力信息。' : 'Use a compatible endpoint. Unknown models require capability details.'}</p><button className="btn" type="button" disabled={!trustedAuthority} onClick={() => openConnection('custom')}>{language === 'zh' ? '自定义 API' : 'Custom API'}</button></Disclosure>
+      <Disclosure className="oc-advanced" label={language === 'zh' ? '高级接入' : 'Advanced connection'} language={language}><p className="oc-meta">{language === 'zh' ? '使用自己的兼容服务；未知模型需要补充能力信息。' : 'Use a compatible endpoint. Unknown models require capability details.'}</p><button className="btn" type="button" disabled={!canOpenConnection} onClick={() => openConnection('custom')}>{language === 'zh' ? '自定义 API' : 'Custom API'}</button></Disclosure>
       {addNotice && <div className="callout" role="status">{addNotice}</div>}
     </Dialog>
-    <Dialog open={adding && addStage === 'existing'} title={language === 'zh' ? '选择已有接入' : 'Choose a connection'} closeLabel={language === 'zh' ? '关闭' : 'Close'} onClose={() => setAdding(false)}>
-      <div className="v3-add-choices">{management?.sources.map(source => <button className="add-choice" type="button" key={source.source_id} onClick={() => void appendModels(source)}><div><strong>{source.display_name}</strong><span>{source.connection_identity?.product_label ?? source.provenance} · {source.models.length} {language === 'zh' ? '个模型' : 'models'}</span></div><UiIcon name="chevronRight" /></button>)}</div>
+    <Dialog open={adding && addStage === 'existing'} title={language === 'zh' ? '选择已有接入' : 'Choose a connection'} closeLabel={language === 'zh' ? '关闭' : 'Close'} onClose={closeConnectionForm}>
+      {!workstationModelTools && <p className="field-help">{language === 'zh' ? '可查看已保存的接入。此管理服务暂不支持从这些接入读取或追加模型。' : 'Review saved connections here. This management service cannot read additional models from those connections or append them.'}</p>}
+      {!appendableSources.length && <p role="status">{loading ? text.loading : error ? managementLoadFailureCopy(error, language).detail : language === 'zh' ? '还没有已保存的接入。' : 'There are no saved connections yet.'}</p>}
+      <div className="v3-add-choices">{appendableSources.map(source => <button className="add-choice" type="button" key={source.source_id} disabled={workstationModelTools && !trustedAuthority} onClick={() => void appendModels(source)}><div><strong>{source.display_name}</strong><span>{source.connection_identity?.product_label ?? source.provenance} · {source.models.length} {language === 'zh' ? '个模型' : 'models'}</span></div><UiIcon name="chevronRight" /></button>)}</div>
     </Dialog>
-    {appendingSource && appendingSource.provenance !== 'connector_owned' && !appendManual && <AppendConnectionModels source={appendingSource} language={language} mutable={trustedAuthority} onLoad={loadAppendModels} onPreview={change => invoke<SavePreview>('preview_compute_save', { change })} onApply={applyExisting} onRefresh={refreshManagement} onClose={() => setAppendingSource(null)} onManual={appendingSource.provenance === 'user_configured' ? currentSource => { setAppendingSource(currentSource); reconnectSource(currentSource); setAppendManual(true); } : undefined} />}
+    {appendingSource && (!workstationModelTools || appendingSource.provenance !== 'connector_owned') && !appendManual && <AppendConnectionModels source={appendingSource} language={language} mutable={trustedAuthority} networkMode={management?.source_network_modes?.[appendingSource.source_id]} onLoad={workstationModelTools ? loadAppendModels : undefined} onPreview={change => invoke<SavePreview>('preview_compute_save', { change })} onApply={applyExisting} onRefresh={refreshManagement} onClose={closeConnectionForm} onManual={canReviewEndpoints(appendingSource) ? currentSource => { setAppendingSource(currentSource); reconnectSource(currentSource, true); } : undefined} />}
     <Dialog open={adding && addStage === 'subscription-login'} title={language === 'zh' ? '连接订阅' : 'Connect subscription'} closeLabel={language === 'zh' ? '关闭订阅登录' : 'Close subscription sign-in'} onClose={() => setAdding(false)}>
-      {adding && addStage === 'subscription-login' && <SubscriptionSignIn language={language} trustedAuthority={trustedAuthority}
-        onReuseNative={() => { setAddStage('scan'); returnToScanList(); void Promise.all([refreshSubscriptions(), recoverSubscriptionCheck()]); }}
+      {adding && addStage === 'subscription-login' && <SubscriptionSignIn language={language} trustedAuthority={trustedAuthority} workstationModelTools={workstationModelTools}
+        onReuseNative={() => { setAddStage('scan'); returnToScanList(); if (workstationModelTools) void Promise.all([refreshSubscriptions(), recoverSubscriptionCheck()]); }}
         onConnect={async candidateRef => {
+          if (!workstationModelTools) return;
           const result = await invoke<SubscriptionScanResult>('compute_subscriptions');
           const candidate = result.candidates.find(item => item.candidate.candidate_ref === candidateRef.candidate_ref && item.candidate.candidate_revision === candidateRef.candidate_revision);
           if (!candidate) throw new Error('SUBSCRIPTION_LOGIN_STALE');
@@ -1193,32 +1305,60 @@ export function ModelManagementPage({
           setAddStage('scan');
         }} />}
     </Dialog>
-    <SubscriptionProxySettings
+    <SubscriptionProxy
       language={language}
       editing={adding && addStage === 'scan' && editingSubscriptionProxy}
-      writable={trustedAuthority}
+      writable={trustedAuthority && workstationModelTools}
       onCancel={cancelSubscriptionProxy}
     >{({ panel, actions, saving }) => <Dialog open={adding && addStage === 'scan'}
       title={selectedSubscription ? (language === 'zh' ? '连接订阅' : 'Connect subscription') : (language === 'zh' ? '扫描本机' : 'Scan this device')}
       closeLabel={editingSubscriptionProxy ? (language === 'zh' ? '取消代理设置' : 'Cancel proxy settings') : subscriptionSaving || discoverySaving ? (language === 'zh' ? '正在保存' : 'Saving') : selectedSubscription ? (language === 'zh' ? '关闭订阅连接' : 'Close subscription connection') : (language === 'zh' ? '关闭扫描' : 'Close scan')}
       closeDisabled={saving || subscriptionSaving || discoverySaving} onClose={editingSubscriptionProxy ? cancelSubscriptionProxy : closeScan} footer={editingSubscriptionProxy ? actions : scanFooter}>
-      <p className="oc-meta">{language === 'zh' ? '订阅连接需要代理？' : 'Need a proxy for subscriptions?'} <button ref={proxyButton} className="btn" type="button" aria-expanded={editingSubscriptionProxy} disabled={!trustedAuthority || scanWorking || editingSubscriptionProxy} onClick={() => setEditingSubscriptionProxy(true)}>{language === 'zh' ? '设置订阅连接代理' : 'Configure subscription proxy'}</button></p>
+      {!workstationModelTools && <p className="field-help" role="status">{language === 'zh' ? '扫描由桌面端读取本机的 Agent、订阅登录和模型配置。企业控制台无法访问工作站，因此无法运行扫描。' : 'Desktop scans this device for agents, subscription sign-ins and model configurations. Enterprise Console cannot access the workstation to run a scan.'}</p>}
+      <p className="oc-meta">{language === 'zh' ? '订阅连接需要代理？' : 'Need a proxy for subscriptions?'} <button ref={proxyButton} className="btn" type="button" aria-expanded={editingSubscriptionProxy} disabled={(workstationModelTools && !trustedAuthority) || scanWorking || editingSubscriptionProxy} onClick={() => setEditingSubscriptionProxy(true)}>{language === 'zh' ? '设置订阅连接代理' : 'Configure subscription proxy'}</button></p>
       {panel}
       <fieldset className="subscription-proxy-scan-content" disabled={editingSubscriptionProxy}>
       {!selectedDiscovery && !selectedSubscription && <Disclosure label={language === 'zh' ? '扫描 Hermes 配置' : 'Scan a Hermes profile'} language={language}>
         <form className="agent-form" data-hermes-source-scope onSubmit={event => {
           event.preventDefault();
-          if (!hermesScanRoot.trim().startsWith('/') || scanWorking) return;
+          if (!workstationModelTools || !hermesScanRoot.trim().startsWith('/') || scanWorking) return;
           hermesScanTarget.current = { kind: 'hermes', config_root: hermesScanRoot.trim() };
           rescanDevice();
         }}>
-          <HermesRootFields value={hermesScanRoot} onChange={setHermesScanRoot} language={language} disabled={scanWorking} />
-          <button className="btn" type="submit" disabled={!trustedAuthority || scanWorking || !hermesScanRoot.trim().startsWith('/')}>{language === 'zh' ? '扫描此配置目录' : 'Scan this configuration directory'}</button>
+          <HermesRootFields value={hermesScanRoot} onChange={setHermesScanRoot} language={language} disabled={!workstationModelTools || scanWorking} />
+          <button className="btn" type="submit" disabled={!workstationModelTools || !trustedAuthority || scanWorking || !hermesScanRoot.trim().startsWith('/')}>{language === 'zh' ? '扫描此配置目录' : 'Scan this configuration directory'}</button>
           {hermesScanDiagnostic && <p className="field-help" role="status">{language === 'zh' ? '部分 Hermes 配置无法读取或导入；可用接入点仍会显示。请检查所选目录和原生凭据配置。' : 'Some Hermes configuration could not be read or imported. Available connection points remain visible; check the selected directory and native credential configuration.'}</p>}
         </form>
       </Disclosure>}
       {/* Keep the inline credential owner mounted while saving the subscription and API. */}
-      {scanWorking && !subscriptionSaving ? <div className="oc-status-row" role="status"><span className="oc-spinner" /><div className="row-main"><strong>{discoveryAction === 'preparing'
+      {!workstationModelTools ? <div className="oc-scan-list">
+        <h3 className="oc-section-label">{language === 'zh' ? '可复用的订阅' : 'Available subscriptions'}</h3>
+        <p className="oc-meta">{language === 'zh' ? '本机订阅登录 · 未知' : 'Local subscription sign-ins · Unknown'}</p>
+        <button type="button" className="btn" onClick={() => setAddStage('subscription-login')}>{language === 'zh' ? '连接订阅' : 'Connect subscription'}</button>
+        <Disclosure language={language} label={language === 'zh' ? '订阅检查与模型选择' : 'Subscription check and model selection'}>
+          <SubscriptionCheckReview language={language} />
+        </Disclosure>
+        {savedSubscriptions.map(source => <Disclosure key={source.source_id} language={language}
+          label={`${language === 'zh' ? '已保存的订阅' : 'Saved subscription'} · ${source.display_name}`}>
+          <SubscriptionCheckReview language={language} source={source} />
+        </Disclosure>)}
+        <Disclosure language={language} label={language === 'zh' ? '订阅与 API 设置' : 'Subscription and API setup'}>
+          <label className="field"><span className="field-label">{language === 'zh' ? '订阅产品' : 'Subscription product'}</span>
+            <select className="input" value={scanReviewProvider} onChange={event => {
+              setScanReviewProvider(event.target.value === 'claude' ? 'claude' : 'codex'); setScanReviewApi('');
+            }}><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+          </label>
+          <SubscriptionApiPicker key={scanReviewProvider} provider={scanReviewProvider}
+            language={language} snapshot={management ?? undefined} mutable={false} workstationModelTools={false}
+            value={scanReviewApi} onChange={setScanReviewApi} onAssociate={subscriptionApi.associate}
+            onRefresh={refreshManagement} onOperation={onOperation} onUncertain={onRecoveryRefresh} />
+        </Disclosure>
+        <h3 className="oc-section-label">{language === 'zh' ? 'Agent 中的模型配置' : 'Model configurations in agents'}</h3>
+        <p className="oc-meta">{language === 'zh' ? '本机模型配置 · 未知' : 'Local model configurations · Unknown'}</p>
+        <h3 className="oc-section-label">{language === 'zh' ? '已发现的 Agent' : 'Detected agents'}</h3>
+        <p className="oc-meta">{language === 'zh' ? '本机扫描结果 · 未知' : 'Local scan results · Unknown'}</p>
+      </div>
+      : scanWorking && !subscriptionSaving ? <div className="oc-status-row" role="status"><span className="oc-spinner" /><div className="row-main"><strong>{discoveryAction === 'preparing'
         ? (language === 'zh' ? '正在读取配置' : 'Reading configuration')
         : discoveryAction === 'saving'
           ? (language === 'zh' ? '正在保存接入' : 'Saving connection')
@@ -1273,26 +1413,35 @@ export function ModelManagementPage({
       {subscriptionError && subscriptionError.phase !== 'scan' && !scanWorking && <div className="callout bad" role="alert" data-error-code={subscriptionError.code}><UiIcon name="warning" /><span>{subscriptionFailureMessage(subscriptionError, language)}</span></div>}
       {discoveryError && !scanWorking && <div className="callout bad" role="alert" data-error-code={discoveryError}><UiIcon name="warning" /><span>{discoveryFailureMessage(discoveryError, language)}</span></div>}
       </fieldset>
-    </Dialog>}</SubscriptionProxySettings>
+    </Dialog>}</SubscriptionProxy>
     {(notice || modelNotice) && <div className="toast-stack" aria-live="polite"><div className="toast" role="status"><UiIcon name="check" /><span>{notice || modelNotice}</span></div></div>}
+    {!workstationModelTools && <ModelFeedPanel language={language} mutable={false} workstationModelTools={false} />}
     {loading && <div className="empty-state" role="status"><div><span className="oc-spinner" /><p>{text.loading}</p></div></div>}
     {error && <div className="callout bad" role="alert" data-error-code={error}><UiIcon name="warning" /><span>{managementLoadFailureCopy(error, language).detail}</span><button className="btn" type="button" onClick={() => void refreshManagement()}>{managementLoadFailureCopy(error, language).retry}</button></div>}
-    {management && !management.sources.length && <ModelFeedPanel language={language} mutable={trustedAuthority} onChanged={() => void refreshManagement()} />}
+    {!workstationModelTools && trustedAuthority && hasRegisteredSources && (registeredOptionsLoading
+      ? <div className="callout" role="status"><span className="oc-spinner" /><span>{language === 'zh' ? '正在读取已注册接入的检查选项…' : 'Loading check options for registered connections…'}</span></div>
+      : registeredOptionsError && <div className="callout bad" role="alert" data-error-code={registeredOptionsError}><UiIcon name="warning" /><span>{language === 'zh' ? '无法读取已注册接入的检查选项。请重试以恢复检查和编辑。' : 'Could not load check options for registered connections. Retry to restore checking and editing.'}</span><button className="btn" type="button" onClick={() => setRegisteredOptionsRetry(current => current + 1)}>{language === 'zh' ? '重试' : 'Retry'}</button></div>)}
+    {workstationModelTools && management && !management.sources.length && <ModelFeedPanel language={language} mutable={trustedAuthority} onChanged={() => void refreshManagement()} />}
     {management && !management.sources.length && !loading && !error && <div className="empty-state v3-empty"><div>
       <span className="empty-icon"><UiIcon name="models" /></span>
       <h3>{language === 'zh' ? '先连接一个模型' : 'Connect your first model'}</h3>
-      <p>{language === 'zh' ? '连接 API 或 Codex / Claude Code 订阅。' : 'Connect an API or a Codex / Claude Code subscription.'}</p>
-      <button ref={hasSources ? undefined : addButton} className="btn btn-primary" disabled={!trustedAuthority} onClick={openAdd}><UiIcon name="plus" />{text.add}</button>
-      {!trustedAuthority && <p className="oc-meta">{language === 'zh' ? '本机服务尚未就绪，连接恢复后即可添加。' : 'The local service is not ready. Reconnect before adding a model.'}</p>}
+      <p>{workstationModelTools
+        ? language === 'zh' ? '连接 API 或 Codex / Claude Code 订阅。' : 'Connect an API or a Codex / Claude Code subscription.'
+        : language === 'zh' ? '连接工作区使用的模型 API。' : 'Connect a model API for this workspace.'}</p>
+      <button ref={hasSources ? undefined : addButton} className="btn btn-primary" disabled={!canOpenAdd} onClick={openAdd}><UiIcon name="plus" />{text.add}</button>
+      {!trustedAuthority && <p className="oc-meta">{workstationModelTools
+        ? language === 'zh' ? '本机服务尚未就绪，连接恢复后即可添加。' : 'The local service is not ready. Reconnect before adding a model.'
+        : language === 'zh' ? '保存新模型需要可写的管理服务连接。' : 'Saving a new model requires a writable connection to the management service.'}</p>}
     </div></div>}
     {management && management.sources.length > 0 && <Models
       language={language}
       snapshot={management}
+      workstationModelTools={workstationModelTools}
       initialSourceId={focusedSource}
       busy={loading}
       onRefresh={refreshManagement}
       onPrepareKeyInput={prepareKeyInput}
-      onReadKeyMasks={readKeyMasks}
+      onReadKeyMasks={workstationModelTools ? readKeyMasks : undefined}
       onPreview={(change: ManagementChange, keyBudgetEdits) => keyBudgetEdits?.length ? invoke<SavePreview>('preview_compute_key_budgets', { change, defaultPreferences: {}, networkEdit: null, keyBudgetEdits }) : invoke<SavePreview>('preview_compute_save', { change })}
       onApply={applyExisting}
       onDiscardProtectedInputs={discardProtectedInputs}
@@ -1302,17 +1451,29 @@ export function ModelManagementPage({
       onCreatePlan={onCreatePlan}
       onEditPrice={openPrice}
       priceRefresh={priceRefresh}
-      onReauthorize={repairSubscription}
+      onReauthorize={workstationModelTools ? repairSubscription : undefined}
       onManageSubscriptionLogin={() => { setAdding(true); setAddStage('subscription-login'); }}
-      renderSubscriptionApi={source => isLinkedSubscription(source) ? <SavedSubscriptionApi key={source.source_id}
-        language={language} snapshot={management} source={source} mutable={trustedAuthority}
-        busy={subscriptionApi.busy.has(source.source_id)} result={subscriptionApi.results[source.source_id]}
-        onAssociate={subscriptionApi.associate}
-        onRetry={() => { void subscriptionApi.synchronize(source.source_id); }}
-        onRefresh={refreshManagement} onOperation={onOperation} onUncertain={onRecoveryRefresh} /> : null}
+      renderSubscriptionApi={source => {
+        const linked = isLinkedSubscription(source);
+        const review = !workstationModelTools && (linked || source.connection_identity?.access_kind === 'subscription');
+        if (!linked && !review) return null;
+        return <Fragment key={source.source_id}>
+          {review && <Disclosure language={language}
+            label={language === 'zh' ? '订阅检查与模型选择' : 'Subscription check and model selection'}>
+            <SubscriptionCheckReview language={language} source={source} />
+          </Disclosure>}
+          {linked && <SavedSubscriptionApi
+            language={language} snapshot={management} source={source} mutable={trustedAuthority} workstationModelTools={workstationModelTools}
+            busy={subscriptionApi.busy.has(source.source_id)} result={subscriptionApi.results[source.source_id]}
+            onAssociate={subscriptionApi.associate}
+            onRetry={() => { void subscriptionApi.synchronize(source.source_id); }}
+            onRefresh={refreshManagement} onOperation={onOperation} onUncertain={onRecoveryRefresh} />}
+        </Fragment>;
+      }}
+      supportsSavedDirect={source => supportsSavedDirect(management, source)}
       onRecheck={recheckSavedSource}
       onCancelRecheck={checkId => invoke<void>('cancel_model_connection_check', { checkId })}
-      onReconnect={reconnectSource}
+      onReconnect={source => { void requestEditorReplacement('models').then(allowed => { if (allowed) reconnectSource(source); }); }}
       onAppend={source => { void appendModels(source); }}
       onSourceStateSaved={enabled => setModelNotice(enabled
         ? language === 'zh' ? '接入已启用。' : 'Connection enabled.'

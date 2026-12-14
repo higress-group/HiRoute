@@ -75,6 +75,7 @@ pub struct ProductionProvider {
 }
 
 pub struct ProductionLogicalRequest {
+    request_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
     native_network: Option<Arc<hiroute_domain::NativeNetworkSnapshotV1>>,
     reasoning_cleanup: Arc<ReasoningCleanup>,
     ingress: IngressProtocol,
@@ -146,6 +147,7 @@ impl ReasoningCleanup {
 }
 
 pub(crate) struct ProductionReplaySeed {
+    pub(crate) request_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
     pub(crate) native_network: Option<Arc<hiroute_domain::NativeNetworkSnapshotV1>>,
     pub(crate) ingress: IngressProtocol,
     pub(crate) replay: ReplayStore,
@@ -191,7 +193,10 @@ impl ProductionReplaySeedEnvelope {
 }
 
 pub struct ProductionAttemptState {
-    spending: Option<crate::ports::KeySpendGuard>,
+    upstream_capture: Option<super::wire_capture::PendingCapture>,
+    runtime_state_namespace: Option<Arc<str>>,
+    fingerprint_mode: crate::runtime_fingerprint::FingerprintMode,
+    spending: Option<Arc<crate::ports::KeySpendGuard>>,
     managed_cpa: bool,
     request_reasoning_projection: Option<RequestReasoningProjection>,
     reasoning_history_removed: usize,
@@ -278,6 +283,17 @@ impl ProductionAttemptState {
                     ),
                 },
             );
+        }
+    }
+
+    /// Register only after successful materialization has staged both authenticated
+    /// and unauthenticated attempts. Failed preparation drops the unpromoted handle.
+    pub(crate) fn register_upstream_capture(
+        &mut self,
+        request: &crate::server::core_runtime::observation::RequestObservation,
+    ) {
+        if let Some(capture) = self.upstream_capture.take() {
+            request.register_upstream_capture(capture);
         }
     }
 
@@ -432,7 +448,7 @@ impl ProviderRuntimePort for ProductionProvider {
         response::normalize_attempt_local_reply(state, reply, upstream_side_effects)
     }
 
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         state: &mut Self::AttemptState,
         mut readiness: Option<&mut Self::Readiness>,
@@ -456,7 +472,8 @@ impl ProviderRuntimePort for ProductionProvider {
             readiness.as_deref(),
             published_facts,
             completion,
-        ))
+        )
+        .await)
     }
 
     fn accepted_response_head(

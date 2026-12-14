@@ -15,8 +15,14 @@
 .model-feed-disclosure .actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .model-feed-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .model-feed-checkbox { display: flex; gap: 8px; align-items: flex-start; margin-top: 16px; }
+.model-feed-facts { display: grid; gap: 6px; width: 100%; margin: 0; }
+.model-feed-facts > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
+.model-feed-facts dt { color: var(--text-muted); }
+.model-feed-facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .hr-models-page .models-feature { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 0; }
+.hr-models-page .models-feature > .split-view.oc-models { grid-row: 2; min-height: 0; }
+.hr-models-page .model-metadata-panel ~ .v3-empty { flex: 1; height: auto; min-height: 0; overflow: auto; align-items: safe center; }
 
 .model-default-field { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); gap: 8px 16px; padding: 8px 0; border-bottom: 1px solid var(--divider); }
 .model-default-field dd { margin: 0; min-width: 0; display: grid; gap: 6px; overflow-wrap: anywhere; }

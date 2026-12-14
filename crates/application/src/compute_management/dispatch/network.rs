@@ -72,14 +72,14 @@ pub(super) fn dispatch(
             let Ok(digest) = CanonicalDigest::of(&value) else {
                 return failed(ErrorCode::InvalidArguments, id);
             };
-            let Ok(snapshot) = ports.control.snapshot(&WorkspaceId::default()) else {
+            let Ok(snapshot) = ports.control.snapshot(&ports.workspace_id) else {
                 return failed(ErrorCode::DaemonUnavailable, id);
             };
             if ports
                 .control
                 .validate_protected_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     &request.operation_id,
                     &digest,

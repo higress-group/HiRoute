@@ -25,6 +25,7 @@ pub mod operation;
 pub mod publication;
 pub mod revision;
 pub mod routing;
+pub mod sync_instance;
 pub mod workspace;
 
 pub use agent_connection::*;

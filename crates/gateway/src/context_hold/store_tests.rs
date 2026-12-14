@@ -10,6 +10,9 @@ const HISTORY_KEY: [u8; 32] = [23; 32];
 #[path = "store_request_measurement_tests.rs"]
 mod request_measurement;
 
+#[path = "store_shared_mirror_tests.rs"]
+mod shared_mirror;
+
 #[test]
 fn source_uncertainty_keeps_one_authorized_scope_with_separate_branch_evidence() {
     let authorized = crate::server::publication::authorized_native_consumer_fixture(None);
@@ -771,4 +774,21 @@ fn borrowed_native_user_batch_view_cannot_reuse_repartitioned_wire_kv_or_cleanup
     );
     assert_eq!(next.cleaned_prefix_len, None);
     assert_ne!(first.cycle, next.cycle);
+}
+
+#[test]
+fn synchronization_clears_hold_mirrors_and_rejects_retired_tickets() {
+    let store = ContextHoldStore::default();
+    let now = Instant::now();
+    let ticket = begin(&store, 1, 1, &[1], now).unwrap();
+    assert_eq!(store.entry_count(), 1);
+    store.clear_local_mirrors();
+    assert_eq!(store.entry_count(), 0);
+    assert_ne!(
+        store.complete(&ticket, preference("main"), now),
+        HoldCompleteOutcome::Applied
+    );
+    assert_eq!(store.entry_count(), 0);
+    let next = begin(&store, 1, 1, &[1], now).unwrap();
+    assert_ne!(next.entry_token, ticket.entry_token);
 }

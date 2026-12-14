@@ -66,7 +66,8 @@ impl ActiveTurn {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct AcceptedOutput {
     step: Option<usize>,
     blocks: BTreeMap<u32, usize>,
@@ -298,9 +299,15 @@ impl AgentTurnHistoryStore {
     }
 
     pub(crate) fn mark_output_partial(&self, ticket: &AgentTurnTicket) {
-        if let Ok(entry) = matching_entry_mut(&mut self.inner.lock(), ticket) {
+        let mut inner = self.inner.lock();
+        if let Ok(entry) = matching_entry_mut(&mut inner, ticket) {
+            let old = entry.accounted_bytes;
+            entry.active.boundary.invalidate();
             entry.active.capture_partial = true;
             entry.history_partial = true;
+            entry.accounted_bytes = entry_bytes(&ticket.key, entry);
+            let new = entry.accounted_bytes;
+            inner.replace_accounting(old, new);
         }
     }
 }

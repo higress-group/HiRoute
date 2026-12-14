@@ -1,7 +1,9 @@
 //! Whitelisted non-text evidence. Full wire fields never enter this projection.
 use crate::writer::ObservationStoreError as Error;
 use hiroute_domain::{
-    CanonicalDigest, ExecutionFactEnvelopeV1, ExecutionFactV1, ObservationRoutingContextV1,
+    AttemptDownstreamOutcomeV1, AttemptOutcomeV1, AttemptStreamOutcomeV1, CanonicalDigest,
+    CommitFenceV1, ExecutionFactEnvelopeV1, ExecutionFactV1, ExecutionRequestOutcomeV1,
+    ObservationAttemptFailureV1, ObservationRequestFailureReasonV1, ObservationRoutingContextV1,
     ObservationSafeFactV2, UsageProvenanceV1,
 };
 use rusqlite::{Transaction, params};
@@ -29,7 +31,7 @@ pub(super) fn refresh_pre_applicability(
     transaction.execute("UPDATE observation_safe_facts_v2 SET body_json=?4 WHERE workspace_id=?1 AND request_id=?2 AND original_digest=?3 AND body_json<>?4", params![envelope.correlation.workspace_id.as_str(),envelope.correlation.request_id.as_str(),digest.as_str(),json]).map_err(|_|Error::ActivityUnavailable)
 }
 
-fn projection(
+pub fn projection(
     envelope: &ExecutionFactEnvelopeV1,
     digest: &CanonicalDigest,
 ) -> Result<ObservationSafeFactV2, Error> {
@@ -58,6 +60,8 @@ fn projection(
         cache_write_tokens: None,
         reasoning_tokens: None,
         outcome: None,
+        failure_reason: None,
+        attempt_failure: None,
         sensitive_fields_deleted: false,
     };
     match &envelope.fact {
@@ -107,6 +111,39 @@ fn projection(
             fact.attempt_ordinal = Some(*ordinal);
             fact.native_model = Some(request_model.clone());
         }
+        ExecutionFactV1::AttemptFinished(attempt) => {
+            let upstream_http_status = attempt
+                .provider_http_status
+                .filter(|status| (400..=599).contains(status));
+            let interrupted_after_send = attempt.commits.upstream_request
+                == CommitFenceV1::WriteConfirmed
+                && attempt.downstream_outcome != AttemptDownstreamOutcomeV1::Cancelled
+                && matches!(
+                    attempt.outcome,
+                    AttemptOutcomeV1::Rejected
+                        | AttemptOutcomeV1::FailedBeforeTransportAcceptance
+                        | AttemptOutcomeV1::PostcommitTransportFailed
+                )
+                && (attempt.outcome == AttemptOutcomeV1::PostcommitTransportFailed
+                    || attempt.transport.timeout_kind.is_some()
+                    || matches!(
+                        attempt.stream_outcome,
+                        AttemptStreamOutcomeV1::AbortedBeforeSemanticCommit
+                            | AttemptStreamOutcomeV1::StreamStartedNoRetry
+                    ));
+            if upstream_http_status.is_some() || interrupted_after_send {
+                fact.attempt_ordinal = Some(attempt.ordinal);
+                fact.attempt_failure = Some(ObservationAttemptFailureV1 {
+                    upstream_http_status,
+                    interrupted_after_send,
+                    timeout: if interrupted_after_send {
+                        attempt.transport.timeout_kind
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
         ExecutionFactV1::SemanticCommit { ordinal, .. } => fact.attempt_ordinal = Some(*ordinal),
         ExecutionFactV1::UsageAndCache {
             ordinal,
@@ -136,11 +173,21 @@ fn projection(
             fact.cache_write_tokens = reported(*cache_write_tokens, cache_write_provenance);
             fact.reasoning_tokens = reported(*reasoning_tokens, reasoning_provenance);
         }
-        ExecutionFactV1::RequestFinished { .. } => {
+        ExecutionFactV1::RequestFinished {
+            outcome,
+            attempts_started,
+            failure_reason,
+            ..
+        } => {
             fact.outcome = fact_json
                 .get("outcome")
                 .and_then(|value| value.as_str())
-                .map(str::to_owned)
+                .map(str::to_owned);
+            if *outcome == ExecutionRequestOutcomeV1::Failed && *attempts_started == 0 {
+                fact.failure_reason = failure_reason
+                    .as_deref()
+                    .and_then(ObservationRequestFailureReasonV1::from_code);
+            }
         }
         _ => {}
     }

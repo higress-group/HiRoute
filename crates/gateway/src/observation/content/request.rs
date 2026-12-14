@@ -97,6 +97,7 @@ impl RequestObservation {
                     .iter()
                     .rposition(|m| m.role == MessageRole::User),
                 None,
+                false,
             );
         }
         let start = self.inner.input_capture.get().map_or(0, |s| s.start);

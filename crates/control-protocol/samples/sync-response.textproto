@@ -1,0 +1,41 @@
+target_version {
+  workspace_id: "sample-workspace"
+  control_epoch: "sample-control-epoch"
+  bundle_revision: 1
+  bundle_sha256: "00000000000000000000000000000000"
+}
+full_bundle {
+  version {
+    workspace_id: "sample-workspace"
+    control_epoch: "sample-control-epoch"
+    bundle_revision: 1
+    bundle_sha256: "00000000000000000000000000000000"
+  }
+  validity { issued_at_unix_ms: 1800000000000 expires_at_unix_ms: 1800000060000 }
+  publication { schema_version: "wire-sample/publication" payload: "{}" }
+  pricing { schema_version: "wire-sample/pricing" payload: "{}" }
+  native_network { schema_version: "wire-sample/network" payload: "{}" }
+  credentials {
+    credential_ref: "sample-credential"
+    key_id: "sample-key"
+    generation: 1
+    authorization_header: "authorization"
+    authorization_value: "Bearer SYNTHETIC-NO-ACCESS"
+    validity { issued_at_unix_ms: 1800000000000 expires_at_unix_ms: 1800000030000 }
+  }
+  write_hmac_key {
+    key_epoch: 1
+    key: "0123456789abcdef0123456789abcdef"
+    validity { issued_at_unix_ms: 1800000000000 expires_at_unix_ms: 1800000060000 }
+  }
+  decision_source_credentials {
+    source_id: "sample-source"
+    source_lineage_digest: "sha256:658597935154f9327d06d4317d20e26cf76a51a3b5b091ecaa20c77aa624e200"
+    credential_refs: "sample-credential"
+  }
+}
+deletions {
+  after { control_epoch: "sample-control-epoch" }
+  next { control_epoch: "sample-control-epoch" }
+  reset_required: true
+}

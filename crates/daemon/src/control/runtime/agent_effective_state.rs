@@ -2,7 +2,7 @@
 //! nor sends inference requests, and deliberately does not infer identity from timestamps.
 use super::settings_status::ConfiguredModelSettings;
 use super::{LocalControlAdapter, settings_facts::SettingsAgentClass};
-use hiroute_application::control::{ApplicationClockPort, ControlReadError};
+use hiroute_application::control::ControlReadError;
 use hiroute_application_api::*;
 use hiroute_domain::{
     ExecutionFactV1, FactsCompleteness, FrozenExecutionTrustV1, ObservationQueryPort,

@@ -16,7 +16,8 @@ with no current runtime or product entry.
 | Inspect a decision model's test result or remove its configuration | [Decision details](../../apps/desktop/src/features/decision-services/DecisionConnectionDetail.tsx), [confirmation](../../apps/desktop/src/features/decision-services/DecisionRemovalDialog.tsx), [mutation](../../apps/desktop/src/features/decision-services/DecisionServicesPage.tsx) | `desktop.decisions.details-and-removal`, `desktop.decisions.removal-references` and `desktop.decisions.extension-removal` in [review scenarios](../../apps/desktop/tests/v3/browser/decision-review-scenarios.mjs) cover readable diagnostics and explicit, cancellable removal without altering shared credentials. |
 | Preview and confirm decision-model removal | [Shared active Plan protection](../../crates/local-storage/src/control/active_plan_references.rs), [keyed candidates and independent installed publications](../../crates/local-storage/src/control/decision_services/references.rs), [captured identity and Apply readback](../../crates/product-session/src/session/decision_context.rs) | [Public CLI/daemon interrupted removal and preserved history](../../crates/daemon/tests/support/decision_removal_product.py), [reference integrity and V1 activation race](../../crates/local-storage/src/control/plans/tests/decision_removal.rs), `desktop.decisions.removal-preview-states` |
 | Publish or diagnose a versioned native applicability bundle | [Versioned fixed content](../../crates/domain/src/routing/system_one_c.rs), [diagnostic schema](../../crates/application-api/src/generated/native_protocol.rs), [request builder](../../crates/gateway/src/core_runtime/classification/c_request.rs) | [v1/v2/v3/v4 bundle and policy identity](../../crates/domain/src/routing/system_one_c_tests.rs), [v1 Operation recovery](../../crates/application/src/operations/tests/native_v1_recovery.rs), [supported-version diagnostic and publication path](../../crates/daemon/tests/support/c_protocol_product.py), [version-separated cohorts](../../crates/observation/src/store/tests/plan_quality/routing_observations.rs) |
-| Inspect or repair a shared decision model's network route | [Request snapshot and classification](../../crates/gateway/src/core_runtime/classification.rs), [admitted test projection](../../crates/daemon/src/role_all/decision_network.rs), [compact inherited settings](../../apps/desktop/src/features/decision-services/InheritedSourceNetwork.tsx) | [Actual decision URL, port bypass and live policy changes](../../crates/daemon/tests/support/native_network_decision_product.py) distinguish network identity from Key state without republishing or probing on refresh. |
+| Inspect or repair a shared decision model's network route | [Request snapshot and classification](../../crates/gateway/src/core_runtime/classification.rs), [admitted test projection](../../crates/daemon/src/classifier_diagnostic/decision_network.rs), [compact inherited settings](../../apps/desktop/src/features/decision-services/InheritedSourceNetwork.tsx) | [Actual decision URL, port bypass and live policy changes](../../crates/daemon/tests/support/native_network_decision_product.py) distinguish network identity from Key state without republishing or probing on refresh. |
+| Check connectivity from the enterprise management process | [Process-owned probe](../../crates/daemon/src/classifier_diagnostic.rs), [host acceptance](../management-connectivity-acceptance.md) | [Management egress and role all control](../../crates/daemon/src/classifier_diagnostic/tests.rs) |
 | Diagnose a failed decision connection test | [Console command](../../crates/daemon/src/console/http.rs), [saved test result](../../crates/daemon/src/control/decision_diagnostics.rs), [upstream exchange](../../crates/gateway/src/core_runtime/classification/diagnostic.rs) | [Diagnostic guide](../diagnostic-troubleshooting.md#saved-decision-connection-tests) correlates closed failure codes with the received HTTP status and saved revision without logging credentials or payloads. |
 | Discover CLI presets, securely connect, edit, test or delete a decision model/custom extension | [CLI journey](../../crates/cli/src/quickstart/decision.rs), [shared presets](../../assets/decision-services/providers.v1.json), [terminal credential input](../../crates/cli/src/protected_prompt.rs), [Connection UI](../../apps/desktop/src/features/decision-services/DecisionServicesPage.tsx), [shared product transaction](../../crates/product-session/src/session/decision_services.rs), [store](../../crates/local-storage/src/control/decision_services.rs) and [versioned reference index](../../crates/local-storage/src/migrations/decision_references_v38.rs) | [Desktop shell scenarios](../../apps/desktop/tests/v3/browser/product-shell-scenarios.mjs), [real CLI lifecycle](../../crates/daemon/tests/support/decision_services_product.py), [installed secure onboarding](../../crates/daemon/tests/support/quickstart_decision.py) |
 | Reuse an API connection or configure a decision model independently in Desktop | [Decision model form](../../apps/desktop/src/features/decision-services/DecisionModelForm.tsx), [mode/bundle/credential rules](../../apps/desktop/src/features/decision-services/form-state.ts), [versioned contract](../../apps/desktop/src/features/decision-services/contracts.ts), [management detour](../../apps/desktop/src/product/DesktopApp.tsx) | `desktop.decisions.shared-source`, `desktop.decisions.source-closure`, `desktop.decisions.test-freshness`, `desktop.decisions.nested-detour`, `desktop.decisions.source-read-states` and `desktop.decisions.selector-labels` in [Desktop shell scenarios](../../apps/desktop/tests/v3/browser/product-shell-scenarios.mjs), [form-state rules](../../apps/desktop/tests/decision-presentation.test.mjs), [captures](../../apps/desktop/tests/v3/visual/decision-model-captures.mjs) |
@@ -167,11 +168,42 @@ Its metadata admission synchronizes briefly instead of discarding a session on
 contention; [bounded expiry](../../crates/gateway/src/agent_turn_history/store/maintenance.rs)
 keeps unrelated session growth out of the routine scan. Incoming projection and
 fingerprinting stay outside that lock; no model execution owns it.
+The [shared history coordinator](../../crates/gateway/src/agent_turn_history/shared.rs)
+loads owned scope state before admission and CAS-writes after completed capture.
+It fences epochs/deletions, bounds process-local coordination and keeps network
+waits outside the state lock. [Real Redis protocol scenarios](../../crates/gateway/src/agent_turn_history/shared/protocol_tests.rs)
+cover lost acknowledgements, conflict, expiry and operation-window overflow.
+The [terminal preparation owner](../../crates/gateway/src/agent_turn_history/shared/prepared.rs)
+persists a typed, undelivered candidate before the encoder's first terminal chunk.
+Its canonical preview does not advance accepted-wire offsets or report delivery.
+The [local write witness](../../crates/gateway-core/src/transport/pingora/completion_witness.rs)
+associates H2 terminal-frame writes and flush with one request stream.
+The Gateway crates pin the same [Pingora backport](https://github.com/Aias00/pingora/commit/050869a971214465a3f6c85a80b3beb510af0e07)
+of [cloudflare/pingora#1135](https://github.com/cloudflare/pingora/pull/1135) on
+upstream revision `0046038b`. When updating to an upstream revision that exposes
+the accessor, update both Cargo manifests and the reported Pingora revision together.
+[Asynchronous promotion](../../crates/gateway/src/agent_turn_history/shared/delivery.rs)
+updates only that original candidate without renewing its TTL or asserting peer consumption.
 [Branch resolution](../../crates/gateway/src/agent_turn_history/store/branches.rs)
 uses a bounded scope index and the [accepted response boundary](../../crates/gateway/src/agent_turn_history/boundary.rs).
 The [late-join regressions](../../crates/gateway/src/agent_turn_history/late_join_tests.rs)
 cover response boundaries across all three ingress protocols when earlier stage
 output is missing, including actual capture loss and Responses tool-batch priority.
+The [fingerprint mode owner](../../crates/gateway/src/runtime_fingerprint/strong.rs)
+keeps shared canonical-source HMAC evidence separate from private Local MD5 caches.
+[History](../../crates/gateway/src/context_hold/history.rs), accepted response
+boundaries and native tool batches select a mode before reading original inputs;
+shared proof cannot be obtained by serializing or rehashing Local evidence.
+[Strong boundary regressions](../../crates/gateway/src/agent_turn_history/boundary/strong_tests.rs)
+cover spill/inline equivalence, generation isolation and refusal of partial proof.
+The [identity contract](../gateway-shared-identity.md#canonical-shared-fingerprints-t25-primitive)
+keeps Store validity, migration and recovery authority outside the hash primitive.
+The [shared takeover reader](../../crates/gateway/src/agent_turn_history/shared/takeover.rs)
+combines the latest prepared/delivered candidate with independently verified next
+input. Its [association owner](../../crates/gateway/src/agent_turn_history/store/recovery.rs)
+keeps client proof separate from local-hop delivery, preserves original business
+identities and leaves uncaptured scoring/provider facts partial. See the
+[shared-state contract](../gateway-enterprise-state.md#prepared-delivered-and-deletion-completion).
 The [native Responses tool handoff](../../crates/gateway/src/agent_turn_history/tool_continuation.rs)
 uses the accepted downstream write to release routing before optional capture.
 A full response match bypasses a sibling's pending handoff. The [scope ledger](../../crates/gateway/src/agent_turn_history/store/scoring_history.rs)
@@ -395,3 +427,11 @@ pending, unavailable and a complete empty result. Missing pending fields from an
 older complete response retain their original meaning.
 
 Custom observations carry extension identity and an optional bounded reason without a competence floor. Complete scores remain scored coverage and may enter averages; competence rates use only complete stages with a real floor, and custom protocol decisions never enter threshold replay. Current custom execution requires absent judgment; Domain Plan validation and Gateway snapshot installation reject the old present-judgment shape. [Current publication/Operation scenarios](../../crates/application/src/routing/authoring/tests.rs) preserve parked source exactly and reject inconsistent sealed inputs, without a custom-only normalization adapter. Native frozen validation and the common [observation boundaries](../../crates/observation/src/store/tests/plan_quality/timeline_boundaries.rs) retain supported historical bytes and reject new authority under old schemas.
+
+The management entry in `crates/daemon/src/control/management_entry.rs` installs
+the process-owned classifier diagnostic port from `management/probe.rs`. For an
+administrator's explicit connection test, trace the workspace, saved service ID,
+revision, configuration digest and credential through that path to the outbound
+call. Gateway routing follows its separately published revision. The role-all
+adapter uses its local runtime. See the [decision service requirements](../../issue-spec/specs/decision-services/spec.md)
+and [connectivity acceptance](../management-connectivity-acceptance.md).

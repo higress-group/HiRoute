@@ -25,7 +25,7 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-fn grams(text: &str, sizes: std::ops::RangeInclusive<usize>) -> BTreeSet<&str> {
+pub fn grams(text: &str, sizes: std::ops::RangeInclusive<usize>) -> BTreeSet<&str> {
     let mut boundaries: Vec<_> = text.char_indices().map(|(at, _)| at).collect();
     boundaries.push(text.len());
     let mut result = BTreeSet::new();

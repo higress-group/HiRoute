@@ -1,5 +1,6 @@
 import type {
   ComputeConnectionOption,
+  ModelConnectionCheckView,
   ModelDeclaration,
   NativeReasoning,
   TriState,
@@ -8,6 +9,66 @@ import { Disclosure } from '../../ui/Disclosure';
 
 export { safeConnectionErrorCode } from './copy';
 export { blankModel } from './state';
+
+export type ConnectionCheckEvidence = Pick<ModelConnectionCheckView,
+  'reachability' | 'authentication' | 'directory' | 'inference' | 'checked_at_unix_ms'> & {
+    inputState: ModelConnectionCheckView['candidate']['input_state'];
+    factState: ModelConnectionCheckView['candidate']['fact_state'];
+    candidateCount: number;
+  };
+
+export function connectionCheckEvidence(check: ModelConnectionCheckView): ConnectionCheckEvidence {
+  const { reachability, authentication, directory, inference, checked_at_unix_ms, candidate } = check;
+  return { reachability, authentication, directory, inference, checked_at_unix_ms,
+    inputState: candidate.input_state, factState: candidate.fact_state, candidateCount: candidate.models.length };
+}
+
+export function ConnectionCheckDetails({ language, check }: {
+  language: 'zh' | 'en'; check?: ConnectionCheckEvidence | null;
+}) {
+  const t = (zh: string, en: string) => language === 'zh' ? zh : en;
+  const unknown = t('未知', 'Unknown');
+  const states: Record<string, string> = {
+    not_run: t('未检查', 'Not checked'), reachable: t('可连接', 'Reachable'),
+    transport_failed: t('连接失败', 'Connection failed'), not_required: t('无需凭据', 'Not required'),
+    provided: t('已提供', 'Provided'), missing: t('缺少凭据', 'Missing'),
+    verified: t('已验证', 'Verified'), rejected: t('认证被拒绝', 'Rejected'),
+    available: t('已读取', 'Read'), empty: t('目录为空', 'Directory empty'),
+    unavailable: t('无法读取', 'Unavailable'), invalid: t('目录无效', 'Invalid directory'),
+    partial: t('部分已读取', 'Partially read'), failed: t('验证失败', 'Verification failed'),
+    pending_credential: t('待提供凭据', 'Awaiting credentials'),
+    pending_approval: t('待确认', 'Awaiting confirmation'), complete: t('资料齐全', 'Complete'),
+  };
+  return <dl className="connection-check-facts">
+    <div><dt>{t('连接状态', 'Connectivity')}</dt><dd>{states[check?.reachability ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('候选凭据', 'Candidate credential')}</dt><dd>{states[check?.inputState ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('认证检查', 'Authentication check')}</dt><dd>{states[check?.authentication ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('模型目录', 'Model directory')}</dt><dd>{states[check?.directory ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('候选模型', 'Candidate models')}</dt><dd>{check?.candidateCount ?? unknown}</dd></div>
+    <div><dt>{t('候选资料', 'Candidate details')}</dt><dd>{states[check?.factState ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('推理验证', 'Inference check')}</dt><dd>{states[check?.inference ?? ''] ?? unknown}</dd></div>
+    <div><dt>{t('检查时间', 'Checked at')}</dt><dd>{check?.checked_at_unix_ms ? new Date(check.checked_at_unix_ms).toLocaleString(language) : unknown}</dd></div>
+  </dl>;
+}
+
+export function savedNetworkErrorMessage(code: string, zh: boolean): string {
+  if (code === 'SAVED_NATIVE_DIRECT_REQUIRED' || code === 'SOURCE_CHANGED') return savedConnectionErrorMessage(code, zh);
+  return zh ? '无法读取集群保存的网络设置，请重试。' : 'Could not read the saved network settings from the cluster. Retry.';
+}
+
+export function savedConnectionErrorMessage(code: string, zh: boolean): string {
+  if (/SOURCE_CHANGED|REVISION_CONFLICT|PREVIEW_STALE|SOURCE_MISMATCH/.test(code.toUpperCase())) return zh
+    ? '接入配置已变化。请关闭编辑窗口，刷新接入后重新检查。'
+    : 'The connection configuration changed. Close this editor, refresh the connection and check again.';
+  if (code === 'SAVED_NATIVE_DIRECT_REQUIRED') return zh ? '此操作仅适用于使用直连的已保存接入。' : 'This action is available for saved connections using Direct networking.';
+  if (code === 'SAVED_NATIVE_FRESH_KEY_REQUIRED') return zh ? '端点或认证设置已更改。请输入适用于新配置的 API Key。' : 'The endpoint or authentication settings changed. Enter an API key for the new settings.';
+  if (code === 'SAVED_NATIVE_AUTH_REMOVAL_UNAVAILABLE') return zh ? '此接入仍保存有 API Key，暂无法在此处移除认证。' : 'This connection has a saved API key. Removing authentication is unavailable here.';
+  if (code === 'SAVED_NATIVE_CATALOG_UNAVAILABLE') return zh ? '无法确认此内置接入的当前配置。请重新读取接入目录后重试。' : 'The current settings for this built-in connection could not be confirmed. Reload the catalog and retry.';
+  if (code === 'SAVED_MODEL_SELECTION_CHANGED') return zh ? '检查结果无法保留全部已接入的模型。请确认端点、权限和模型目录后重试。' : 'The check could not retain all connected models. Verify the endpoint, access and model directory, then retry.';
+  if (/RECHECK_CONTEXT_UNAVAILABLE|ACTION_REQUIRED/.test(code.toUpperCase())) return zh
+    ? '当前配置或已保存的凭据无法用于检查。请核对端点和认证设置，必要时输入新的 API Key。' : 'The current settings or saved credential could not be used for the check. Review the endpoint and authentication and enter a new API key if needed.';
+  return connectionErrorMessage(code, zh);
+}
 
 export function connectionErrorMessage(code: string, zh: boolean): string {
   if (code === 'model_connections.invalid_url') return zh

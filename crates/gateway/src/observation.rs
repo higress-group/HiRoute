@@ -13,6 +13,8 @@ mod content_work;
 mod contracts;
 #[path = "observation/crypto.rs"]
 mod crypto;
+#[path = "observation/drain.rs"]
+mod drain;
 #[path = "observation/execution_failure.rs"]
 mod execution_failure;
 #[path = "observation/latency.rs"]
@@ -36,6 +38,14 @@ mod request;
 mod schema;
 #[path = "observation/selection.rs"]
 mod selection;
+#[path = "observation/tier2.rs"]
+pub mod tier2;
+#[path = "observation/tier2/scope.rs"]
+mod tier2_scope;
+#[path = "observation/upstream_capture.rs"]
+pub(crate) mod upstream_capture;
+#[path = "observation/wal.rs"]
+pub mod wal;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,7 +71,9 @@ pub use otel::{
     OTEL_SEMANTIC_CONVENTIONS_VERSION, OtelContentPolicy, OtelGenAiMapper,
 };
 pub use ports::{ObservedCredentialResolver, ObservedRuntimeStateStore};
-pub use pricing::{RequestPriceSnapshot, RequestPriceSource};
+pub use pricing::{
+    GatewayRequestPriceSource, RequestPriceSnapshot, RequestPriceSource, capture_price_snapshot,
+};
 pub use producer::{
     ContentResourceSnapshot, GatewayObservationSinks, ObservationAck, ObservationError,
     ObservationNack, ObservationRecord, ObservationRecordSink, accounted_acknowledgement,
@@ -70,12 +82,19 @@ pub use provider::ObservedProductionProvider;
 pub use request::{RequestObservation, RequestObservationMetadata};
 pub use schema::*;
 pub use selection::ObservedProductionSelection;
+pub use upstream_capture::UpstreamCaptureSnapshot;
 
 use crypto::{random_key, stable_id};
 use producer::{ChannelProducer, EnvironmentObservation, ObservationProducerIdentity};
 use provider::CanonicalCaptureProducer;
 
 const PRODUCER_REVISION: &str = "hiroute-gateway-observation/1";
+
+struct ObservationQueueCapacities {
+    facts_and_projection: usize,
+    content: usize,
+    canonical_capture: usize,
+}
 
 #[derive(Clone)]
 struct ObservationChannels {
@@ -87,6 +106,7 @@ struct ObservationChannels {
     otel: ChannelProducer,
     response_capture: CanonicalCaptureProducer,
     content_work: content_work::ContentWorkProducer,
+    content_overflow: Option<crate::replay::OverflowFactory>,
 }
 
 pub struct GatewayObservation {
@@ -98,6 +118,9 @@ pub struct GatewayObservation {
     next_request: AtomicU64,
     content_policy: OtelContentPolicy,
     diagnostics: Arc<Mutex<DiagnosticsPort>>,
+    tier2_scopes: Option<tier2_scope::Tier2Scopes>,
+    tier1_wal: bool,
+    require_managed_content_policy: bool,
 }
 
 /// Native identity fields that the Gateway itself accepts as reliable Agent correlation. Live
@@ -250,7 +273,7 @@ pub fn derive_native_agent_observation_session_id(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn reliable_observation_session_id(
+pub(crate) fn reliable_observation_session_id(
     key: &[u8; 32],
     workspace_id: &str,
     authority_id: &str,
@@ -286,7 +309,15 @@ impl GatewayObservation {
     /// to reach their sink ACK or existing declared-loss disposition. Request
     /// handling remains nonblocking; a missed shutdown deadline is an error.
     pub fn drain_execution_facts(&self, timeout: Duration) -> Result<(), ObservationError> {
-        self.channels.execution.drain(timeout)
+        let started = std::time::Instant::now();
+        for channel in [
+            &self.channels.execution,
+            &self.channels.run_relation,
+            &self.channels.native_continuation,
+        ] {
+            channel.drain(timeout.saturating_sub(started.elapsed()))?;
+        }
+        Ok(())
     }
 
     pub(super) fn diagnostic_context(&self) -> hiroute_diagnostics::context::DiagnosticContext {
@@ -319,7 +350,31 @@ impl GatewayObservation {
     /// Read current resource accounting without inspecting content or taking a
     /// database snapshot. Callers measure RSS/CPU independently.
     pub fn content_resource_snapshot(&self) -> Option<ContentResourceSnapshot> {
+        if let Some(scopes) = &self.tier2_scopes {
+            return scopes.content_resource_snapshot();
+        }
         self.channels.content.content_resource_snapshot()
+    }
+
+    /// Register the streams sent to the optional enterprise receiver. Their
+    /// sequence and ACK authority remains independent from the Tier 1 WAL.
+    pub fn tier2_producer_identities(&self) -> Vec<ObservationFeedbackIdentityV1> {
+        if let Some(scopes) = &self.tier2_scopes {
+            return scopes.identities();
+        }
+        [&self.channels.lifecycle, &self.channels.content]
+            .into_iter()
+            .filter_map(ChannelProducer::identity)
+            .collect()
+    }
+
+    pub(crate) fn disabled() -> Self {
+        Self::with_sinks_and_policy(
+            false,
+            0,
+            GatewayObservationSinks::discard(),
+            OtelContentPolicy::Disabled,
+        )
     }
 
     pub fn from_environment() -> Self {
@@ -376,12 +431,15 @@ impl GatewayObservation {
     ) -> Self {
         let observation = Self::build_with_capacities(
             true,
-            16 * 1024 * 1024,
-            128 * 1024 * 1024,
-            32 * 1024 * 1024,
+            ObservationQueueCapacities {
+                facts_and_projection: 16 * 1024 * 1024,
+                content: 128 * 1024 * 1024,
+                canonical_capture: 32 * 1024 * 1024,
+            },
             sinks,
             content_policy,
             Some(workspace_hmac_key),
+            None,
         );
         observation.prepare_content_worker();
         observation
@@ -402,23 +460,25 @@ impl GatewayObservation {
     ) -> Self {
         Self::build_with_capacities(
             enabled,
-            queue_bytes,
-            queue_bytes,
-            queue_bytes,
+            ObservationQueueCapacities {
+                facts_and_projection: queue_bytes,
+                content: queue_bytes,
+                canonical_capture: queue_bytes,
+            },
             sinks,
             content_policy,
             key,
+            None,
         )
     }
 
     fn build_with_capacities(
         enabled: bool,
-        queue_bytes: usize,
-        content_queue_bytes: usize,
-        canonical_queue_bytes: usize,
+        capacities: ObservationQueueCapacities,
         sinks: GatewayObservationSinks,
         content_policy: OtelContentPolicy,
         key: Option<[u8; 32]>,
+        content_overflow: Option<crate::replay::OverflowFactory>,
     ) -> Self {
         let key_is_valid = key
             .as_ref()
@@ -436,7 +496,7 @@ impl GatewayObservation {
             if !enabled {
                 return ChannelProducer::disabled(component, PRODUCER_REVISION);
             }
-            ChannelProducer::new(
+            ChannelProducer::new_with_content_quota(
                 ObservationProducerIdentity {
                     channel: Arc::from(name),
                     component: Arc::from(component),
@@ -461,13 +521,16 @@ impl GatewayObservation {
                     )),
                 },
                 if channel_kind == ObservationChannel::Content {
-                    content_queue_bytes
+                    capacities.content
                 } else {
-                    queue_bytes
+                    capacities.facts_and_projection
                 },
                 sink,
                 Arc::clone(&diagnostics),
                 channel_kind,
+                content_overflow
+                    .as_ref()
+                    .and_then(crate::replay::OverflowFactory::quota),
             )
         };
         Self {
@@ -476,6 +539,7 @@ impl GatewayObservation {
             key,
             instance_nonce,
             channels: ObservationChannels {
+                content_overflow: content_overflow.clone(),
                 lifecycle: channel(
                     "lifecycle",
                     "gateway-lifecycle",
@@ -514,12 +578,15 @@ impl GatewayObservation {
                 ),
                 // In-memory agent history also uses this bounded canonical decoder;
                 // disabling persistent observation must not disable turn history.
-                response_capture: CanonicalCaptureProducer::new(true, canonical_queue_bytes),
+                response_capture: CanonicalCaptureProducer::new(true, capacities.canonical_capture),
                 content_work: Default::default(),
             },
             next_request: AtomicU64::new(1),
             content_policy,
             diagnostics,
+            tier2_scopes: None,
+            tier1_wal: false,
+            require_managed_content_policy: false,
         }
     }
 
@@ -529,6 +596,10 @@ impl GatewayObservation {
 
     pub(crate) fn correlation_key(&self) -> [u8; 32] {
         self.key
+    }
+
+    pub(crate) fn require_managed_content_policy(&mut self) {
+        self.require_managed_content_policy = true;
     }
 
     pub(crate) fn begin_request_with_content(
@@ -542,20 +613,54 @@ impl GatewayObservation {
             hiroute_diagnostics::event::NativeInputProjection,
         )>,
     ) -> RequestObservation {
+        let snapshot = authorized.request_snapshot();
+        let receipt = authorized.receipt();
+        let key = snapshot.map_or(self.key, |snapshot| snapshot.correlation_key());
+        let bundle =
+            snapshot.map(|snapshot| Arc::new(wal::WalBundleVersion::from(&snapshot.version)));
+        let report_content_capture =
+            self.tier1_wal && (bundle.is_some() || self.require_managed_content_policy);
+        let mut channels = self.channels.clone();
+        let capture_content = if let Some(scopes) = &self.tier2_scopes {
+            if let Some(snapshot) = snapshot
+                && let Some((lifecycle, content)) = scopes.channels_for(&snapshot.version)
+            {
+                channels.lifecycle = lifecycle.in_bundle(bundle.clone());
+                channels.content = content.in_bundle(bundle.clone());
+                if self.require_managed_content_policy {
+                    snapshot.managed_content_capture_enabled
+                        && snapshot.version.workspace_id.as_str() == receipt.workspace_id.as_ref()
+                        && snapshot.is_valid()
+                } else {
+                    capture_content
+                }
+            } else {
+                // The enterprise base pair is disabled until a matching install.
+                false
+            }
+        } else {
+            capture_content && !report_content_capture
+        };
+        channels.execution = channels.execution.in_bundle(bundle.clone());
+        channels.run_relation = channels.run_relation.in_bundle(bundle);
         let ordinal = self.next_request.fetch_add(1, Ordering::Relaxed);
         let ordinal_bytes = ordinal.to_be_bytes();
-        let receipt = authorized.receipt();
         let ingress_protocol = match ingress {
             IngressProtocol::Responses => "responses",
             IngressProtocol::ChatCompletions => "chat_completions",
             IngressProtocol::Messages => "messages",
         };
         let workspace_id = receipt.workspace_id.to_string();
-        let conversation_id = identity.observation_identity().map_or_else(
+        let observation_identity = if authorized.request_snapshot().is_some() {
+            identity.enterprise_observation_identity()
+        } else {
+            identity.observation_identity()
+        };
+        let conversation_id = observation_identity.map_or_else(
             || {
                 stable_id(
                     "conversation",
-                    &self.key,
+                    &key,
                     b"observation-request/v1",
                     &[
                         &self.instance_nonce,
@@ -579,7 +684,7 @@ impl GatewayObservation {
                     .map(String::as_str)
                     .collect::<Vec<_>>();
                 reliable_observation_session_id(
-                    &self.key,
+                    &key,
                     receipt.workspace_id.as_ref(),
                     receipt.authority_id.as_ref(),
                     receipt.grant_id.as_ref(),
@@ -593,7 +698,7 @@ impl GatewayObservation {
         );
         let request_id = stable_id(
             "request",
-            &self.key,
+            &key,
             b"logical-request",
             &[
                 &self.instance_nonce,
@@ -604,7 +709,7 @@ impl GatewayObservation {
         );
         let turn_id = stable_id(
             "turn",
-            &self.key,
+            &key,
             b"request-scoped-turn",
             &[request_id.as_bytes()],
         );
@@ -644,9 +749,8 @@ impl GatewayObservation {
                 LogicalRequestId::parse(request_id.as_str()),
             )
         {
-            let key = self.key;
             let relation_request_id = request_id.clone();
-            self.channels
+            channels
                 .run_relation
                 .publish(move |producer, _sequence, _loss| RunObservationLink {
                     workspace_id,
@@ -671,25 +775,50 @@ impl GatewayObservation {
                     continued_from_run_id: run.continued_from_run_id,
                 });
         }
-        RequestObservation::new(
+        let observation = RequestObservation::new(
             request::RequestObservationCapture {
                 enabled: self.enabled,
                 content: capture_content,
+                report_content_capture,
             },
-            self.key,
-            self.channels.clone(),
+            key,
+            channels,
             self.content_policy,
-            pricing::capture(
-                self.price_source.as_ref(),
-                &workspace_id,
-                authorized.pricing_bindings(),
-                (unix_nanos() / 1_000_000) as i64,
+            authorized.request_snapshot().map_or_else(
+                || {
+                    pricing::capture(
+                        self.price_source.as_ref(),
+                        &workspace_id,
+                        authorized.pricing_bindings(),
+                        (unix_nanos() / 1_000_000) as i64,
+                    )
+                },
+                |snapshot| {
+                    snapshot.capture_prices(
+                        authorized.pricing_bindings(),
+                        (unix_nanos() / 1_000_000) as i64,
+                    )
+                },
             ),
             RequestObservationMetadata {
                 workspace_id,
                 conversation_id,
-                session_scope: identity.session_scope().into(),
-                correlation_provenance: identity.correlation_provenance().into(),
+                session_scope: if authorized.request_snapshot().is_some()
+                    && observation_identity.is_none()
+                {
+                    "request_scoped"
+                } else {
+                    identity.session_scope()
+                }
+                .into(),
+                correlation_provenance: if authorized.request_snapshot().is_some()
+                    && observation_identity.is_none()
+                {
+                    "unproven"
+                } else {
+                    identity.correlation_provenance()
+                }
+                .into(),
                 turn_id,
                 request_id,
                 authority_id: receipt.authority_id.to_string(),
@@ -718,7 +847,12 @@ impl GatewayObservation {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
-        )
+        );
+        observation.bind_shared_identity(authorized.request_snapshot().and_then(|snapshot| {
+            crate::server::remote::bundle::SessionIdentityKeys::capture(
+                snapshot, authorized, ingress, identity,
+            )
+        }))
     }
 }
 
@@ -762,6 +896,7 @@ pub(super) fn accepted_request_named_for_runtime_test(request_id: &str) -> Reque
         request::RequestObservationCapture {
             enabled: true,
             content: true,
+            report_content_capture: false,
         },
         gateway.key,
         gateway.channels.clone(),

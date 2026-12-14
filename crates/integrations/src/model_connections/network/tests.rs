@@ -95,6 +95,127 @@ fn cancelled_inference_probe_does_not_enter_dispatch() {
 }
 
 #[test]
+fn generated_candidates_evict_idle_facts_and_network_evidence_at_capacity() {
+    let service = NativeModelConnectionServiceV1::new(
+        TrustedComputeCandidateRegistry::new(),
+        ReqwestModelDirectoryTransportV1,
+    )
+    .with_candidate_eviction();
+    let check = |reference: Option<String>| {
+        let mut draft = draft("network-model");
+        draft.candidate_ref = reference;
+        draft.authentication = GatewayAuthenticationSemanticsV1::Bearer;
+        service
+            .check_with_network(
+                draft,
+                NativeModelConnectionCredentialV1::PendingInput,
+                &ModelConnectionProbeCancellationV1::default(),
+                context(NativeNetworkPolicyV1::Direct, [], "check-epoch"),
+            )
+            .unwrap()
+            .check
+            .candidate
+            .candidate
+    };
+
+    let first = check(None);
+    let pin = service.restore_saved_candidate_ref(&first).unwrap();
+    let second = check(None);
+    for _ in 1..NATIVE_MODEL_CONNECTION_CANDIDATE_CAPACITY {
+        check(None);
+    }
+    assert!(
+        service
+            .candidate_port()
+            .get_compute_candidate(&first)
+            .is_ok()
+    );
+    assert!(service.network_check_evidence(&first).is_ok());
+    assert!(
+        service
+            .candidate_port()
+            .get_compute_candidate(&second)
+            .is_err()
+    );
+    assert!(service.network_check_evidence(&second).is_err());
+    drop(pin);
+
+    check(None);
+    assert!(service.network_check_evidence(&first).is_err());
+    let _pin = service.restore_saved_candidate_ref(&first).unwrap();
+    let refreshed = check(Some(first.candidate_ref.clone()));
+    assert!(refreshed.candidate_revision > first.candidate_revision);
+    assert!(
+        service
+            .candidate_port()
+            .get_compute_candidate(&first)
+            .is_err()
+    );
+    assert!(service.network_check_evidence(&first).is_err());
+    assert!(service.network_check_evidence(&refreshed).is_ok());
+}
+
+#[test]
+fn release_during_probe_revokes_facts_and_evidence_even_if_saved_ref_is_restored() {
+    struct Offline;
+    impl ModelDirectoryTransportV1 for Offline {
+        fn get(
+            &self,
+            _: &NormalizedModelConnectionTargetV1,
+            _: Option<&str>,
+            _: Option<ModelConnectionProbeCredentialV1<'_>>,
+            _: Duration,
+            _: usize,
+        ) -> Result<ModelDirectoryHttpResponseV1, ModelDirectoryTransportErrorV1> {
+            panic!("inference check should not make a directory request");
+        }
+    }
+    let service =
+        NativeModelConnectionServiceV1::new(TrustedComputeCandidateRegistry::new(), Offline)
+            .with_candidate_eviction();
+    let input = ComputeCandidateRefV2 {
+        candidate_ref: "candidate/native/released-during-probe".into(),
+        candidate_revision: 1,
+    };
+    service.reserve_candidate_ref(&input).unwrap();
+    let cancellation = ModelConnectionProbeCancellationV1::default();
+    let secret = ProtectedSecret::new(b"fixture-key".to_vec()).unwrap();
+    let mut draft = draft("network-model");
+    draft.candidate_ref = Some(input.candidate_ref.clone());
+    draft.authentication = GatewayAuthenticationSemanticsV1::Bearer;
+    draft.inference_model_id = Some("network-model".into());
+    let mut restored = None;
+    let result = service.check_with_network_before_inference(
+        draft,
+        NativeModelConnectionCredentialV1::Protected {
+            descriptor: ProtectedInputSourceDescriptorV1::ManualInput,
+            input_slot: input.candidate_ref.clone(),
+            secret: &secret,
+        },
+        &cancellation,
+        context(NativeNetworkPolicyV1::Direct, [], "check-epoch"),
+        || {
+            service
+                .release_protected_candidate_ref(&input.candidate_ref)
+                .unwrap();
+            restored = Some(service.restore_saved_candidate_ref(&input).unwrap());
+            cancellation.cancel();
+            Ok(())
+        },
+    );
+    assert!(restored.is_some());
+    assert!(result.is_err());
+    assert!(
+        service
+            .candidate_port()
+            .get_compute_candidate(&input)
+            .is_err()
+    );
+    assert!(service.network_check_evidence(&input).is_err());
+    assert!(service.reserve_candidate_ref(&input).is_err());
+}
+
+#[test]
 fn network_check_uses_explicit_proxy_without_upstream_dns_and_keeps_proxy_auth_separate() {
     for reject in [false, true] {
         let direct = TcpListener::bind("127.0.0.1:0").unwrap();

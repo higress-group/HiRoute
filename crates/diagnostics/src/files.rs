@@ -308,6 +308,11 @@ mod unix {
             self.identity
         }
 
+        /// Native identity of this held directory for cross-component checks.
+        pub fn storage_identity(&self) -> Result<[u64; 2], FileSafetyError> {
+            Ok([self.identity.dev, self.identity.ino])
+        }
+
         /// Re-verify the directory handle identity before a destructive operation.
         pub fn recheck_identity(&self) -> Result<(), FileSafetyError> {
             let stat = fstat(self.fd.as_fd()).map_err(map_errno)?;
@@ -727,6 +732,9 @@ mod other {
         }
         pub fn identity(&self) -> FileIdentity {
             FileIdentity
+        }
+        pub fn storage_identity(&self) -> Result<[u64; 2], FileSafetyError> {
+            Err(FileSafetyError::UnsupportedPlatform)
         }
         pub fn recheck_identity(&self) -> Result<(), FileSafetyError> {
             Err(FileSafetyError::UnsupportedPlatform)

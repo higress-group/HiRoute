@@ -1,11 +1,19 @@
 //! The existing host-clock authority resolves calendar days and each boundary's
 //! UTC offset. This does not create an observation or configurable timezone.
-use super::{ApplicationClockPort, ControlReadError, LocalControlAdapter};
+use super::{ApplicationClockPort, ControlReadError};
 use hiroute_domain::AnalysisLocalDayV1;
 use rusqlite::{Connection, params};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-impl ApplicationClockPort for LocalControlAdapter {
+pub(crate) struct HostClock;
+
+impl super::LocalControlAdapter {
+    pub(super) fn now_ms(&self) -> Result<i64, ControlReadError> {
+        HostClock.now_ms()
+    }
+}
+
+impl ApplicationClockPort for HostClock {
     fn now_ms(&self) -> Result<i64, ControlReadError> {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

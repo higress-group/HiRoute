@@ -2,12 +2,16 @@
 mod assets;
 pub mod auth;
 pub(crate) mod authority;
+mod capture_storage;
+mod content_capture;
 mod contexts;
 pub mod control;
 mod host_settings;
 mod http;
+mod origin;
 mod server;
 mod transport;
+mod upstream_capture;
 pub use server::ConsoleService;
 
 #[cfg(all(test, unix))]

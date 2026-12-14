@@ -236,11 +236,13 @@
     "hiroute.diagnostic-settings/v1",
     "hiroute.diagnostic-status/v1",
     "hiroute.discovered-model-candidate/v1",
+    "hiroute.domain.run-observation-link/v1",
     "hiroute.dsh-additional-model/v1",
     "hiroute.dsh-composition-facts/v1",
     "hiroute.dsh-native-restore/v2",
     "hiroute.dsh-native-restore/v3",
     "hiroute.dsh-public-native-resources/v1",
+    "hiroute.employee-grant-published/v1",
     "hiroute.empty-request/v1",
     "hiroute.fixed-local-id/v2",
     "hiroute.frozen-candidate-ledger/v1",
@@ -248,11 +250,14 @@
     "hiroute.gateway-cache-compiler/v1",
     "hiroute.gateway-candidate-local-id/v1",
     "hiroute.gateway-catalog-renderer/v1",
+    "hiroute.gateway-key-spending/v1",
     "hiroute.gateway-listener-status/v1",
     "hiroute.gateway-listener/v1",
     "hiroute.gateway-operational-target/v1",
     "hiroute.gateway-publication/v2",
     "hiroute.gateway-publication/v3",
+    "hiroute.gateway.agent-history-prepared/v1",
+    "hiroute.gateway.agent-history-state/v1",
     "hiroute.gateway.agent-plan-semantics/v1",
     "hiroute.gateway.credential-leases/v1",
     "hiroute.gateway.credentials/v1",
@@ -260,20 +265,30 @@
     "hiroute.gateway.e2e-fixture/v2",
     "hiroute.gateway.error/v1",
     "hiroute.gateway.external-port-set/v2",
+    "hiroute.gateway.identity-receipt/v1",
     "hiroute.gateway.lifecycle-fact-envelope/v2",
+    "hiroute.gateway.native-network-snapshot/v1",
     "hiroute.gateway.port.conversation-content/v3",
     "hiroute.gateway.port.credential/v1",
     "hiroute.gateway.port.execution-fact/v3",
     "hiroute.gateway.port.lifecycle-fact/v2",
     "hiroute.gateway.port.runtime-publication/v1",
     "hiroute.gateway.port.runtime-state/v1",
+    "hiroute.gateway.pricing-snapshot/v1",
     "hiroute.gateway.publication-cache/v1",
     "hiroute.gateway.publication-snapshot/v1",
     "hiroute.gateway.publication-snapshot/v3",
     "hiroute.gateway.ready/v1",
     "hiroute.gateway.ready/v2",
+    "hiroute.gateway.redis/v1",
     "hiroute.gateway.request-authority/v2",
     "hiroute.gateway.sealed-candidate-execution/v1",
+    "hiroute.gateway.session-invalidation/v1",
+    "hiroute.gateway.tier1-confirmed-prefix/v1",
+    "hiroute.gateway.tier1-current-producer/v1",
+    "hiroute.gateway.tier1-producers/v1",
+    "hiroute.gateway.tier1-segment-ack/v1",
+    "hiroute.gateway.tier1-wal/v1",
     "hiroute.header-secret-lease-request/v1",
     "hiroute.hermes-config-restore/v1",
     "hiroute.hermes-native-restore/v1",
@@ -281,6 +296,7 @@
     "hiroute.hermes-plugin-restore/v1",
     "hiroute.historical-applicability-test-result/v1",
     "hiroute.historical-applicability-test/v1",
+    "hiroute.imported-valuation-work/v1",
     "hiroute.key-budget/v1",
     "hiroute.launcher-upgrade-status/v1",
     "hiroute.launcher-upgrade/v1",
@@ -296,6 +312,15 @@
     "hiroute.managed-collaboration-skill/v2",
     "hiroute.managed-launch-observation/v1",
     "hiroute.managed-launch-warning/v1",
+    "hiroute.management-frozen-bundle/v1",
+    "hiroute.management-protected-material/v1",
+    "hiroute.management-provider-secret-effect/v1",
+    "hiroute.management-quota-provision/v1",
+    "hiroute.management-snapshot-key/v1",
+    "hiroute.management-tier2-registrations/v1",
+    "hiroute.management-tier2-registrations/v2",
+    "hiroute.management-wal-registrations/v1",
+    "hiroute.management-wal-registrations/v2",
     "hiroute.materialized-route-digest/v1",
     "hiroute.migration-store/v1",
     "hiroute.model-availability/v2",
@@ -343,9 +368,20 @@
     "hiroute.observation.read-failure/v1",
     "hiroute.observation.run-link/v1",
     "hiroute.observation.serialization-failure/v1",
+    "hiroute.observation.tier2-coverage/v1",
     "hiroute.observation.valuation-summary/v2",
     "hiroute.observation.value-report/v2",
     "hiroute.official-model-data/v1",
+    "hiroute.offline-import-item/v1",
+    "hiroute.offline-import-owner/v1",
+    "hiroute.offline-import-source/v1",
+    "hiroute.offline-import.sqlite-schema/v1",
+    "hiroute.offline-import.sqlite-table/v1",
+    "hiroute.offline-native-bindings/v1",
+    "hiroute.offline-policy-identities/v1",
+    "hiroute.offline-policy-summary/v1",
+    "hiroute.offline-quota-hold/v1",
+    "hiroute.offline-quota-opening/v1",
     "hiroute.opencode-additional-model/v1",
     "hiroute.opencode-collaboration/v1",
     "hiroute.opencode-native-restore/v2",
@@ -439,7 +475,6 @@
     "hiroute.session-list-query/v1",
     "hiroute.session-list/v1",
     "hiroute.session-lookup/v1",
-    "hiroute.session-store-status/v1",
     "hiroute.settings-claude-model-file/v1",
     "hiroute.settings-codex-model-file/v1",
     "hiroute.settings-dsh-model-file/v1",
@@ -496,6 +531,7 @@
     "hiroute.upgrade-source-backup/v1",
     "hiroute.upgrade-source-backup/v2",
     "hiroute.upgrade-source-backup/v3",
+    "hiroute.upstream-wire-capture/v1",
     "hiroute.value-ledger-entry/v1",
     "hiroute.value-query/v1",
     "hiroute.value-view/v1",
@@ -809,6 +845,7 @@
           "removal_condition": "Remove only in the same change that deletes the sealed Oracle launcher, the V1 publication schema, and the dedicated historical scenario; never remove it from current-smoke work alone.",
           "allowed_paths": [
             "crates/gateway/src/server.rs",
+            "crates/gateway/tests/config_source.rs",
             "e2e/schema/p0-gateway-publication.schema.json",
             "tools/e2e-harness/src/p0/types.rs"
           ]
@@ -1630,6 +1667,169 @@
       "owner": "decision-foundation",
       "reason": "The original V2 entrypoint and namespace retain their exact sealed Operation. V3 prepares against the approved context then executes and recovers that snapshot without metadata or provider I/O.",
       "removal_condition": "Retire an explicit supported entrypoint or retained Operation only through the release compatibility policy."
+    },
+    {
+      "subject": "gateway_key_spending",
+      "owner": "control-protocol/gateway-key-spending",
+      "audited_prefixes": [
+        "hiroute.gateway-key-spending"
+      ],
+      "current_contracts": [
+        "hiroute.gateway-key-spending/v1"
+      ],
+      "legacy_support": [],
+      "reason": "An optional sealed enterprise budget component references management-provisioned Redis accounts. Missing ledgers deny limited-Key admission, and old decoders reject the changed manifest identity instead of silently ignoring limits. Released Local SQLite budget contracts remain unchanged.",
+      "removal_condition": "Retire only with the enterprise Key budget publication/ledger contract; do not reset balances or sent/Unknown reservations from cached bundle material."
+    },
+    {
+      "subject": "gateway_session_invalidation",
+      "owner": "gateway/shared-state",
+      "audited_prefixes": [
+        "hiroute.gateway.session-invalidation"
+      ],
+      "current_contracts": [
+        "hiroute.gateway.session-invalidation/v1"
+      ],
+      "legacy_support": [],
+      "reason": "One management Redis operation fences every verified linked HMAC generation before removing the indexed AgentHistory, ContextHold and reasoning state. The receipt certifies only shared Redis completion; durable deletion and disconnected replica clearance remain separate management obligations. Optional authenticated history envelopes and bounded visible projections are disposable cache representations.",
+      "removal_condition": "Retire only with the enterprise session governance boundary; retain deletion fences through every admissible delayed-write horizon."
+    },
+    {
+      "subject": "management_wal_registration_modes",
+      "owner": "daemon/management/sync/usage",
+      "audited_prefixes": [
+        "hiroute.management-wal-registrations"
+      ],
+      "current_contracts": [
+        "hiroute.management-wal-registrations/v2"
+      ],
+      "legacy_support": [
+        {
+          "contract": "hiroute.management-wal-registrations/v1",
+          "mode": "legacy_adapter",
+          "owner": "daemon/management/sync/usage",
+          "reason": "Preserve explicitly configured static v1 WAL authority files without enabling v2 refresh or takeover.",
+          "removal_condition": "Retire only after supported deployments have migrated their static v1 registration files.",
+          "allowed_paths": [
+            "crates/daemon/src/management/sync/usage.rs",
+            "docs/management-gateway-sync.md",
+            "docs/enterprise-wal-registration.zh-CN.md",
+            "scripts/enterprise-wal-registration.py"
+          ]
+        }
+      ],
+      "reason": "V2 allows management to refresh trusted WAL assignments while V1 keeps fixed assignments.",
+      "removal_condition": "Retire with the management WAL authority boundary."
+    },
+    {
+      "subject": "management_tier2_registration_modes",
+      "owner": "daemon/management/tier2",
+      "audited_prefixes": [
+        "hiroute.management-tier2-registrations"
+      ],
+      "current_contracts": [
+        "hiroute.management-tier2-registrations/v2"
+      ],
+      "legacy_support": [
+        {
+          "contract": "hiroute.management-tier2-registrations/v1",
+          "mode": "legacy_adapter",
+          "owner": "daemon/management/tier2",
+          "reason": "Retain existing operator V1 files containing exact producer/epoch/stream/holder assignments. The current reader rejects holders and revoked_authorization_ids in a V1 file, so its static tuple authority cannot acquire V2 dynamic holder privileges. V2 is the current authority-file format and also supports exact assignments.",
+          "removal_condition": "Retire only after the supported deployment-configuration policy explicitly retires existing V1 authority files; never silently reinterpret their static assignments as dynamic holder grants.",
+          "allowed_paths": [
+            "crates/daemon/src/management/tier2.rs",
+            "docs/management-gateway-sync.md"
+          ]
+        }
+      ],
+      "reason": "The current V2 operator authority file supports holder authorizations and explicit revocation IDs bound to trusted WAL assignments, together with exact producer assignments. The retained V1 reader keeps its narrower static authority; neither accepts producer-supplied authorization or bypasses control epoch checks.",
+      "removal_condition": "Retire with the management Tier2 operator-authority boundary; preserve explicit V1 compatibility until its deployment support is retired."
+    },
+    {
+      "subject": "management_employee_grant_receipt",
+      "owner": "management-storage/repository/employee_grant",
+      "audited_prefixes": [
+        "hiroute.employee-grant-published"
+      ],
+      "current_contracts": [
+        "hiroute.employee-grant-published/v1"
+      ],
+      "legacy_support": [],
+      "reason": "The current trusted employee-grant publication command returns the exact immutable publication revision/digest, Gateway payload digest, generation and Plan-derived model grant. This receipt is a publication result, not a substitute for Gateway acknowledgement or authorization to construct arbitrary model routes.",
+      "removal_condition": "Retain while employee-grant publication consumers use this receipt; evolve the producer and its callers together."
+    },
+    {
+      "subject": "management_provider_secret_effect",
+      "owner": "management-storage/provider_secrets",
+      "audited_prefixes": [
+        "hiroute.management-provider-secret-effect"
+      ],
+      "current_contracts": [
+        "hiroute.management-provider-secret-effect/v1"
+      ],
+      "legacy_support": [],
+      "reason": "The PostgreSQL provider-secret owner authenticates its persisted Operation compensation metadata against the exact operation, credential and canonical mutation digest. The marker contains no plaintext secret and does not authorize an unrelated generation to activate or compensate.",
+      "removal_condition": "Retain while current or unfinished provider-secret Operations require this effect metadata; do not discard owner binding when changing recovery."
+    },
+    {
+      "subject": "management_quota_provision",
+      "owner": "management-storage/quota_provision",
+      "audited_prefixes": [
+        "hiroute.management-quota-provision"
+      ],
+      "current_contracts": [
+        "hiroute.management-quota-provision/v1"
+      ],
+      "legacy_support": [],
+      "reason": "The quota provisioner writes this account marker with the exact grant, policy and opening amount. Enterprise balance reads verify it before exposing live account values.",
+      "removal_condition": "Retain while published enterprise quota periods reference accounts opened with this marker."
+    },
+    {
+      "subject": "management_tier2_coverage",
+      "owner": "management-storage/observation_query/tier2",
+      "audited_prefixes": [
+        "hiroute.observation.tier2-coverage"
+      ],
+      "current_contracts": [
+        "hiroute.observation.tier2-coverage/v1"
+      ],
+      "legacy_support": [],
+      "reason": "The workspace-scoped current coverage report distinguishes accounted prefixes, declared loss and uncertain tails. Run-limited readers cannot obtain this workspace report, and missing or uncertain evidence cannot become complete coverage.",
+      "removal_condition": "Retain while coverage consumers use this report; preserve unknown-tail and truncation meaning across future versions."
+    },
+    {
+      "subject": "explicit_offline_import_records",
+      "owner": "local-storage/offline_import and management-storage/offline_import",
+      "audited_prefixes": [
+        "hiroute.imported-valuation-work",
+        "hiroute.offline-import-item",
+        "hiroute.offline-import-owner",
+        "hiroute.offline-import-source",
+        "hiroute.offline-import.sqlite-schema",
+        "hiroute.offline-import.sqlite-table",
+        "hiroute.offline-native-bindings",
+        "hiroute.offline-policy-identities",
+        "hiroute.offline-policy-summary",
+        "hiroute.offline-quota-hold",
+        "hiroute.offline-quota-opening"
+      ],
+      "current_contracts": [
+        "hiroute.imported-valuation-work/v1",
+        "hiroute.offline-import-item/v1",
+        "hiroute.offline-import-owner/v1",
+        "hiroute.offline-import-source/v1",
+        "hiroute.offline-import.sqlite-schema/v1",
+        "hiroute.offline-import.sqlite-table/v1",
+        "hiroute.offline-native-bindings/v1",
+        "hiroute.offline-policy-identities/v1",
+        "hiroute.offline-policy-summary/v1",
+        "hiroute.offline-quota-hold/v1",
+        "hiroute.offline-quota-opening/v1"
+      ],
+      "legacy_support": [],
+      "reason": "Register the already implemented explicit stopped-source import manifest, encrypted-item AAD, owner identity, SQLite evidence digests, native rebinding input, policy reconciliation, quota opening/hold and frozen pending-valuation work. These are current source/target records behind the explicit import path, not ordinary startup or fresh-deployment issuance. Registration alone supplies no old-source migration qualification or new supported-release promise.",
+      "removal_condition": "Retire only with the explicit import record boundary and any retained staged or pending work that still requires its exact identity and accounting semantics; source-only registration must not imply migration acceptance."
     }
   ],
   "forbidden_contracts": [
@@ -1652,6 +1852,32 @@
     "tools/e2e-harness/tests/p0_gateway_request_authority.rs"
   ],
   "field_compatibility_support": [
+    {
+      "contract": "hiroute.upstream-wire-capture/v1",
+      "field": "observation_upstream_wire.body stored as uploaded JSON",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/upstream-wire",
+      "reason": "The retained development producer at 6025bf30f3696e9c6c1fd626ee803b53ebb2f88d stored the exact JSON upload. Read intact JSON alongside versioned binary rows, and preserve upload digest and attempt identity when compacting a retained row.",
+      "removal_condition": "Retire only after supported deployments and retained backups containing these rows expire or convert under an explicit compatibility decision.",
+      "allowed_paths": [
+        "crates/management-storage/src/observation_query/upstream_wire.rs",
+        "crates/management-storage/src/observation_query/upstream_wire/"
+      ]
+    },
+    {
+      "contract": "hiroute.upstream-wire-capture/v1",
+      "field": "Legacy upload and frozen bundle without per-direction limits",
+      "mode": "legacy_adapter",
+      "owner": "Gateway and management-storage/upstream-wire",
+      "reason": "The base Gateway caps directions at 256 KiB and sends byte-array JSON. Missing limits preserve that cap. The additive limit field is outside the legacy manifest digest and uses the same immutable bundle revision.",
+      "removal_condition": "Retain while supported Gateways or management backups can produce the legacy upload or omit limits.",
+      "allowed_paths": [
+        "crates/control-protocol/src/bundles.rs",
+        "crates/control-protocol/src/upstream_capture.rs",
+        "crates/gateway/src/observation/upstream_capture.rs",
+        "crates/management-storage/src/observation_query/upstream_wire.rs"
+      ]
+    },
     {
       "contract": "hiroute.windows-shell-transaction/v1",
       "field": "Windows Desktop transactions without a directory identity",
@@ -1754,7 +1980,7 @@
       "field": "context_window_tokens",
       "mode": "recovery_read_only",
       "owner": "agent-connections",
-      "reason": "A descriptor reconstructed from a pre-window immutable settings operation has no managed context policy. It retains that operation\u2019s behavior until settings are saved again.",
+      "reason": "A descriptor reconstructed from a pre-window immutable settings operation has no managed context policy. It retains that operation’s behavior until settings are saved again.",
       "removal_condition": "Retire with the pre-window settings operation recovery reader.",
       "allowed_paths": [
         "crates/domain/src/agents/managed_launch.rs",
@@ -2795,6 +3021,54 @@
       ]
     },
     {
+      "contract": "hiroute.observation.ack/v2",
+      "field": "PostgreSQL Tier2 v1 event row and serialized ACK",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/observation_query/tier2",
+      "reason": "Read retained Tier2 v1 receipts from the Gateway deployment baseline and compact them atomically while preserving event identity, exact replay feedback, original source, and gap conflicts.",
+      "removal_condition": "Retain until supported v1 stores and backups have retired and all admitted legacy epochs have drained.",
+      "allowed_paths": [
+        "crates/management-storage/src/observation_query/schema.rs",
+        "crates/management-storage/src/observation_query/tier2/",
+        "crates/management-storage/tests/snapshot/tier2_receipts.rs",
+        "crates/management-storage/tests/support/restored_retention.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.execution-fact-envelope/v3",
+      "field": "omitted content_capture_enabled under the pre-capture execution port digest",
+      "mode": "legacy_adapter",
+      "owner": "gateway-observation",
+      "reason": "Read retained WAL records and reports from prior Gateway writers with their original bytes. Local and other unmarked facts retain the same wire digest. The old digest cannot authenticate a capture policy value.",
+      "removal_condition": "Retire only after supported old senders, unmarked producers, and retained WAL and report sources stop using this digest.",
+      "allowed_paths": [
+        "crates/gateway/src/observation/contracts.rs",
+        "crates/gateway/src/observation/request/emission.rs",
+        "crates/gateway/src/observation/wal/tests.rs",
+        "crates/integrations/src/gateway/mod.rs",
+        "crates/integrations/src/gateway/tests.rs",
+        "crates/management-rpc/tests/fixtures/usage_execution.json",
+        "crates/management-storage/tests/snapshot/tier2_permissions.rs",
+        "e2e/schema/current-production-collector.schema.json",
+        "tools/e2e-harness/src/p0/production/mod.rs",
+        "tools/e2e-harness/src/p0/production/types.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.product-execution-envelope/v2",
+      "field": "omitted content_capture_enabled under the pre-capture Product digest",
+      "mode": "legacy_adapter",
+      "owner": "observation-storage",
+      "reason": "Keep the canonical projected identity of previously retained and live unmarked facts. Only the extended digest authenticates the recorded boolean. Missing evidence remains unknown.",
+      "removal_condition": "Retire only together with the pre-capture Gateway digest and any supported retained Product observations or backups using this digest.",
+      "allowed_paths": [
+        "crates/domain/src/observation/execution.rs",
+        "crates/domain/src/observation/execution_validation.rs",
+        "crates/integrations/src/gateway/mod.rs",
+        "crates/integrations/src/gateway/tests.rs"
+      ]
+    },
+    {
       "contract": "hiroute.sqlite-backup-set/v2",
       "field": "target_schema_version=30 with original schema29 control/runtime/secrets sources",
       "mode": "recovery_read_only",
@@ -2907,6 +3181,80 @@
         "crates/local-storage/src/migrations/key_spending_v39.rs",
         "crates/local-storage/src/migrations/mod.rs",
         "crates/local-storage/src/control/compute/management/tests/key_budgets.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.query/v2",
+      "field": "SessionDeletionOutcomeV2 without distributed_cleanup from v0.6.5 / 5ff9126ad88eb1f785a52cafd9298b2ba963205b",
+      "mode": "legacy_adapter",
+      "owner": "management/session-deletion",
+      "reason": "Current readers treat an absent enterprise cleanup phase as None. Local SQLite writers omit it and retain released response bytes; only the new PG management orchestration returns explicit local/shared/replica progress. The frozen old local response regression is source-derived and does not authorize replay.",
+      "removal_condition": "Retain while supported local clients or stored deletion outcomes require the released shape; never infer completed distributed cleanup from absence.",
+      "allowed_paths": [
+        "crates/domain/src/observation/retention_v2.rs",
+        "crates/observation/src/store/unified_retention.rs",
+        "crates/management-storage/src/observation_query/retention.rs",
+        "crates/management-storage/src/observation_query/distributed_deletion.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.gateway-publication/v3",
+      "field": "control schema1/schema2 active decision-service records before canonical PG saved heads",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/decision-services",
+      "reason": "The existing bootstrap-control migration admits complete control1/control2 layouts and atomically installs schema3 saved revisions, heads and source-effect receipts. Only authenticated active publication records seed unknown saved identities; last-known-good tuples only check conflicts, and prepared or last-known-good-only records do not authorize a connection. Exact records and canonical digests are preserved. Runtime saved reads never fall back to publication bytes or revive a deleted identity. Current writes become visible only after the owning Control journal succeeds.",
+      "removal_condition": "Retire the upgrade seed only after retained control1/control2 installations and their supported recovery copies are explicitly retired; never replace it with a runtime publication fallback.",
+      "allowed_paths": [
+        "crates/management-storage/src/repository/schema.rs",
+        "crates/management-storage/src/repository/decisions.rs",
+        "crates/management-storage/src/repository/decisions/legacy.rs",
+        "crates/management-storage/tests/repository/schema.rs",
+        "crates/management-storage/tests/repository/decisions.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.execution-fact-envelope/v3",
+      "field": "omitted failure_reason under pre-failure execution digest sha256:b2e4f829ebe34c6352764e5d300173b65f2930fab95d0c1b4f8f2f6158a86575",
+      "mode": "legacy_adapter",
+      "owner": "gateway-observation",
+      "reason": "Preserve original wire bytes for existing WAL records and for current facts without a pre-attempt failure reason. The retained descriptor authenticates capture policy evidence, while only the extended descriptor authenticates a closed-code failure_reason.",
+      "removal_condition": "Retire only after supported old senders, unmarked producers, and retained WAL and report sources no longer use this digest.",
+      "allowed_paths": [
+        "crates/gateway/src/observation/contracts.rs",
+        "crates/gateway/src/observation/request/emission.rs",
+        "crates/integrations/src/gateway/mod.rs",
+        "crates/integrations/src/gateway/tests.rs",
+        "tools/e2e-harness/src/p0/production/record.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.product-execution-envelope/v2",
+      "field": "omitted failure_reason under pre-failure Product digest sha256:eb9c7e0296397efd34340ffdceb1b036fb9df0a14266d2ee3e2094ead4cad445",
+      "mode": "legacy_adapter",
+      "owner": "observation-storage",
+      "reason": "Keep canonical projected identities and retained receipt bytes when a failure reason was unrecorded. RequestFinished fields frozen from supported v0.6.5 revision 5ff9126ad88eb1f785a52cafd9298b2ba963205b deserialize with None and serialize identically. Only the extended descriptor authenticates a closed-code pre-attempt failure reason.",
+      "removal_condition": "Retire only together with supported pre-failure Gateway senders and retained Product observations or backups requiring their original identities.",
+      "allowed_paths": [
+        "crates/domain/src/observation/execution.rs",
+        "crates/domain/src/observation/execution_validation.rs",
+        "crates/domain/src/observation/request_failure_tests.rs",
+        "crates/integrations/src/gateway/mod.rs",
+        "crates/integrations/src/gateway/tests.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.query/v2",
+      "field": "include_failure_evidence absent or false and retained safe facts without failure evidence",
+      "mode": "legacy_adapter",
+      "owner": "observation-storage",
+      "reason": "Keep the released v0.6.5 strict Facts response and cursor binding for omitted or false opt-in. Local and PostgreSQL readers expose only bounded request and attempt evidence when enabled. Retained safe facts without these fields keep unrecorded semantics.",
+      "removal_condition": "Retire only when the supported-client and retained-observation policies no longer require these defaults and response shapes.",
+      "allowed_paths": [
+        "crates/domain/src/observation/query_v2.rs",
+        "crates/domain/src/observation/query_v2_failure_tests.rs",
+        "crates/observation/src/store/safe_facts.rs",
+        "crates/observation/src/query_v2/facts.rs",
+        "crates/management-storage/src/observation_query/queries.rs"
       ]
     }
   ]

@@ -13,6 +13,7 @@ pub mod agents;
 pub mod backup;
 pub mod control;
 pub mod migrations;
+pub mod offline_import;
 mod physical_read_stamp;
 pub mod runtime;
 pub mod secrets;

@@ -10,6 +10,7 @@ use thiserror::Error;
 use super::GatewayLauncher;
 #[cfg(unix)]
 use super::ListenerRunStyle;
+use super::drain::{Admission, GatewayDrain, LOCAL_FLUSH_WINDOW, REPORT_WINDOW};
 use super::{GatewayLauncherError, GatewayMode};
 use hiroute_host_runtime::{connect_address, validate_gateway_listen};
 
@@ -35,6 +36,7 @@ pub struct ManagedGatewayHandle {
     listen: SocketAddr,
     phase: Arc<Mutex<ManagedGatewayPhase>>,
     shutdown: Arc<ShutdownRequest>,
+    admission: Option<Arc<Admission>>,
     completion: std::sync::mpsc::Receiver<WorkerOutcome>,
     worker: Option<std::thread::JoinHandle<()>>,
     outcome: Option<WorkerOutcome>,
@@ -50,6 +52,9 @@ impl ManagedGatewayHandle {
     }
 
     pub fn shutdown(&self) {
+        if let Some(admission) = &self.admission {
+            admission.close();
+        }
         self.shutdown.request();
         let mut phase = self
             .phase
@@ -92,8 +97,8 @@ impl ManagedGatewayHandle {
                     self.finish_worker(WorkerOutcome::Terminated)?;
                     return Err(ManagedGatewayError::StoppedBeforeReady(self.listen));
                 }
-                Ok(WorkerOutcome::Panicked) => {
-                    return self.finish_worker(WorkerOutcome::Panicked);
+                Ok(outcome) => {
+                    return self.finish_worker(outcome);
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     return self.finish_worker(WorkerOutcome::Panicked);
@@ -131,6 +136,7 @@ impl Drop for ManagedGatewayHandle {
 #[derive(Clone, Copy)]
 enum WorkerOutcome {
     Terminated,
+    DrainIncomplete,
     Panicked,
 }
 
@@ -138,6 +144,7 @@ impl WorkerOutcome {
     fn into_result(self, listen: SocketAddr) -> Result<(), ManagedGatewayError> {
         match self {
             Self::Terminated => Ok(()),
+            Self::DrainIncomplete => Err(ManagedGatewayError::DrainIncomplete(listen)),
             Self::Panicked => Err(ManagedGatewayError::WorkerPanicked(listen)),
         }
     }
@@ -172,6 +179,7 @@ impl ShutdownRequest {
 #[cfg(unix)]
 struct ManagedShutdownSignal {
     request: Arc<ShutdownRequest>,
+    drain: Option<Arc<GatewayDrain>>,
 }
 
 #[cfg(unix)]
@@ -179,6 +187,9 @@ struct ManagedShutdownSignal {
 impl pingora_core::server::ShutdownSignalWatch for ManagedShutdownSignal {
     async fn recv(&self) -> pingora_core::server::ShutdownSignal {
         self.request.wait().await;
+        if let Some(drain) = &self.drain {
+            drain.finish().await;
+        }
         pingora_core::server::ShutdownSignal::GracefulTerminate
     }
 }
@@ -198,10 +209,20 @@ pub(super) fn start(
         .map_err(|source| ManagedGatewayError::ListenerUnavailable { listen, source })?;
     drop(reservation);
 
+    // The role-all owner joins its workers and drains its own observation stores.
+    let drain = launcher
+        .control_sync
+        .is_some()
+        .then(|| GatewayDrain::new(&launcher));
+    let admission = drain.as_ref().map(|d| {
+        // The managed stop request is latched even before the worker polls it.
+        d.admission.open();
+        d.admission.clone()
+    });
     #[cfg(unix)]
-    let server = launcher.into_server(ListenerRunStyle::Managed)?;
+    let server = launcher.into_server(ListenerRunStyle::OwnedShutdown, admission.clone())?;
     #[cfg(windows)]
-    let services = launcher.into_services();
+    let services = launcher.into_services(admission.clone());
     let phase = Arc::new(Mutex::new(ManagedGatewayPhase::Starting));
     let shutdown = Arc::new(ShutdownRequest::default());
     let (completion_tx, completion) = std::sync::mpsc::channel();
@@ -210,24 +231,29 @@ pub(super) fn start(
     let worker = std::thread::Builder::new()
         .name("hiroute-managed-gateway".to_owned())
         .spawn(move || {
-            let outcome = if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(unix)]
                 server.run(pingora_core::server::RunArgs {
                     shutdown_signal: Box::new(ManagedShutdownSignal {
                         request: worker_shutdown,
+                        drain: drain.clone(),
                     }),
                 });
                 #[cfg(windows)]
-                run_windows_services(services, worker_shutdown);
-            }))
-            .is_ok()
-            {
-                set_phase(&worker_phase, ManagedGatewayPhase::Terminated);
-                WorkerOutcome::Terminated
-            } else {
-                set_phase(&worker_phase, ManagedGatewayPhase::Failed);
-                WorkerOutcome::Panicked
+                run_windows_services(services, async {
+                    worker_shutdown.wait().await;
+                    if let Some(drain) = &drain {
+                        drain.finish().await;
+                    }
+                });
+                drain.as_ref().map_or(Ok(()), |d| d.result())
+            }));
+            let (phase, outcome) = match result {
+                Ok(Ok(())) => (ManagedGatewayPhase::Terminated, WorkerOutcome::Terminated),
+                Ok(Err(_)) => (ManagedGatewayPhase::Failed, WorkerOutcome::DrainIncomplete),
+                Err(_) => (ManagedGatewayPhase::Failed, WorkerOutcome::Panicked),
             };
+            set_phase(&worker_phase, phase);
             let _ = completion_tx.send(outcome);
         })
         .map_err(ManagedGatewayError::WorkerSpawn)?;
@@ -235,6 +261,7 @@ pub(super) fn start(
         listen,
         phase,
         shutdown,
+        admission,
         completion,
         worker: Some(worker),
         outcome: None,
@@ -242,7 +269,11 @@ pub(super) fn start(
     if let Err(error) = handle.wait_until_ready(STARTUP_TIMEOUT) {
         handle.shutdown();
         if handle.worker.is_some() {
-            handle.join(STARTUP_CLEANUP_TIMEOUT)?;
+            let mut cleanup = STARTUP_CLEANUP_TIMEOUT;
+            if handle.admission.is_some() {
+                cleanup += LOCAL_FLUSH_WINDOW + REPORT_WINDOW;
+            }
+            handle.join(cleanup)?;
         }
         return Err(error);
     }
@@ -257,9 +288,9 @@ pub(super) fn start(
 }
 
 #[cfg(windows)]
-fn run_windows_services(
+pub(super) fn run_windows_services(
     services: Vec<Box<dyn pingora_core::services::ServiceWithDependents>>,
-    shutdown: Arc<ShutdownRequest>,
+    shutdown: impl std::future::Future<Output = ()>,
 ) {
     // Public Pingora services preserve the same GatewayHttpApp, listener and production ports.
     // Its Server Windows loop ignores RunArgs and waits for process Ctrl-C, so embedding it
@@ -277,12 +308,25 @@ fn run_windows_services(
             let watch = receive_shutdown.clone();
             let (ready, _) = tokio::sync::watch::channel(false);
             let notifier = pingora_core::services::ServiceReadyNotifier::new(ready);
-            tasks.spawn(async move { service.start_service(watch, 1, notifier).await });
+            let background = service
+                .listen_addresses()
+                .is_some_and(|addresses| addresses.is_empty());
+            tasks.spawn(async move {
+                service.start_service(watch, 1, notifier).await;
+                background
+            });
         }
-        tokio::select! {
-            _ = shutdown.wait() => {}
-            outcome = tasks.join_next() => {
-                panic!("managed Gateway service stopped before shutdown: {outcome:?}");
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => break,
+                outcome = tasks.join_next() => {
+                    // A reporter may stop on a storage error while the listener
+                    // continues serving requests, just as it does under Pingora.
+                    if !matches!(outcome, Some(Ok(true))) {
+                        panic!("Gateway service stopped before shutdown: {outcome:?}");
+                    }
+                }
             }
         }
         let _ = send_shutdown.send(true);
@@ -376,6 +420,8 @@ pub enum ManagedGatewayError {
         listen: SocketAddr,
         timeout: Duration,
     },
+    #[error("managed Gateway at {0} could not flush local execution facts")]
+    DrainIncomplete(SocketAddr),
     #[error("managed Gateway worker at {0} panicked")]
     WorkerPanicked(SocketAddr),
 }

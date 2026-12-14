@@ -23,6 +23,7 @@ export function HomeNavigation({
   onRetryService,
   onNavigate,
   onOpenSettings,
+  onSignOut,
   onOpenUpdates,
   routingAttention = false,
 }: {
@@ -37,12 +38,14 @@ export function HomeNavigation({
   routingAttention?: boolean;
   onNavigate: (id: string) => void;
   onOpenSettings?: () => void;
+  onSignOut?: () => void;
   onOpenUpdates?: () => void;
 }) {
   const serviceTitle = providedServiceTitle ?? (serviceReady
     ? language === 'zh' ? '服务正常' : 'Service ready'
     : language === 'zh' ? '服务状态' : 'Service status');
   const settings = language === 'zh' ? '设置' : 'Settings';
+  const signOut = language === 'zh' ? '退出控制台' : 'Sign out';
   const updateLabel = language === 'zh' ? '有新版本' : 'New version available';
   const compactSidebar = useSyncExternalStore(subscribeToSidebarLayout, isCompactSidebar);
   const compactUpdate = compactSidebar && Boolean(onOpenUpdates);
@@ -97,6 +100,16 @@ export function HomeNavigation({
           <UiIcon name="settings" />
           <span>{settings}</span>
           {compactUpdate && <i className="sidebar-update-dot" aria-hidden="true" />}
+        </button>}
+        {onSignOut && <button
+          className="nav-item sidebar-sign-out"
+          type="button"
+          aria-label={signOut}
+          title={signOut}
+          onClick={onSignOut}
+        >
+          <UiIcon name="signOut" />
+          <span>{signOut}</span>
         </button>}
       </div>
     </aside>

@@ -1,5 +1,6 @@
 //! Complete descriptive reads. Pagination never holds the feed lock or performs network I/O.
-use super::*;
+use hiroute_application_api::*;
+use hiroute_integrations::TrustedReleaseCatalog;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,22 +15,16 @@ struct Cursor {
     after: (String, String),
 }
 
-fn capture(adapter: &LocalControlAdapter) -> Result<Arc<ReleaseCatalogSnapshot>, ErrorCode> {
-    adapter
-        .current_catalog()
-        .ok_or(ErrorCode::ChangePreviewStale)
-}
-
-fn identity(catalog: &ReleaseCatalogSnapshot) -> ModelMetadataSnapshotRefV1 {
+fn identity(catalog: &TrustedReleaseCatalog, generation: u64) -> ModelMetadataSnapshotRefV1 {
     let selected = catalog.official_snapshot();
     ModelMetadataSnapshotRefV1 {
-        generation: catalog.generation,
+        generation,
         data_revision: selected.data_revision,
         data_digest: selected.data_digest,
     }
 }
 
-fn records(catalog: &ReleaseCatalogSnapshot) -> Result<Vec<ModelMetadataEntryV1>, ErrorCode> {
+fn records(catalog: &TrustedReleaseCatalog) -> Result<Vec<ModelMetadataEntryV1>, ErrorCode> {
     let snapshot = catalog.official_snapshot();
     let mut body = serde_json::to_value(&snapshot.data).map_err(|_| ErrorCode::Internal)?;
     let mut result = Vec::new();
@@ -124,15 +119,9 @@ fn records(catalog: &ReleaseCatalogSnapshot) -> Result<Vec<ModelMetadataEntryV1>
     Ok(result)
 }
 
-pub(super) fn list(
-    adapter: &LocalControlAdapter,
-    request: ListModelMetadataV1,
-) -> Result<ModelMetadataPageV1, ErrorCode> {
-    page(capture(adapter)?, request)
-}
-
-fn page(
-    catalog: Arc<ReleaseCatalogSnapshot>,
+pub(in crate::control::runtime) fn page(
+    catalog: &TrustedReleaseCatalog,
+    generation: u64,
     request: ListModelMetadataV1,
 ) -> Result<ModelMetadataPageV1, ErrorCode> {
     if request.kind.as_ref().is_some_and(|s| s.len() > 64)
@@ -145,7 +134,7 @@ fn page(
     if size == 0 || size > 100 {
         return Err(ErrorCode::InvalidArguments);
     }
-    let snapshot = identity(&catalog);
+    let snapshot = identity(catalog, generation);
     let search = request.search.map(|s| s.to_lowercase());
     let after = if let Some(cursor) = &request.cursor {
         let cursor: Cursor =
@@ -160,7 +149,7 @@ fn page(
     } else {
         None
     };
-    let all: Vec<_> = records(&catalog)?
+    let all: Vec<_> = records(catalog)?
         .into_iter()
         .filter(|r| {
             request.kind.as_ref().is_none_or(|kind| &r.kind == kind)
@@ -223,21 +212,16 @@ fn page(
     Ok(response)
 }
 
-pub(super) fn get(
-    adapter: &LocalControlAdapter,
-    request: GetModelMetadataV1,
-) -> Result<ModelMetadataDetailV1, ErrorCode> {
-    detail(capture(adapter)?, request)
-}
-fn detail(
-    catalog: Arc<ReleaseCatalogSnapshot>,
+pub(in crate::control::runtime) fn detail(
+    catalog: &TrustedReleaseCatalog,
+    generation: u64,
     request: GetModelMetadataV1,
 ) -> Result<ModelMetadataDetailV1, ErrorCode> {
     // Rating identities include a bounded model ID and the native-configuration digest.
     if request.kind.len() > 64 || request.key.len() > 512 {
         return Err(ErrorCode::InvalidArguments);
     }
-    let snapshot = identity(&catalog);
+    let snapshot = identity(catalog, generation);
     if request
         .snapshot
         .as_ref()
@@ -245,7 +229,7 @@ fn detail(
     {
         return Err(ErrorCode::ChangePreviewStale);
     }
-    let record = records(&catalog)?
+    let record = records(catalog)?
         .into_iter()
         .find(|r| r.kind == request.kind && r.key == request.key)
         .ok_or(ErrorCode::InvalidArguments)?;
@@ -255,13 +239,14 @@ fn detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_feed::ReleaseCatalogSnapshot;
     use std::collections::BTreeSet;
-    fn current() -> Arc<ReleaseCatalogSnapshot> {
-        Arc::new(ReleaseCatalogSnapshot {
+    fn current() -> ReleaseCatalogSnapshot {
+        ReleaseCatalogSnapshot {
             catalog: crate::release_catalog::current_fixture_catalog(),
             generation: 1,
             accepted_sequence: 0,
-        })
+        }
     }
     #[test]
     fn complete_metadata_pages_have_no_loss_and_old_generation_cursors_conflict() {
@@ -275,7 +260,8 @@ mod tests {
         let mut cursor = None;
         loop {
             let response = page(
-                catalog.clone(),
+                &catalog,
+                catalog.generation,
                 ListModelMetadataV1 {
                     page_size: Some(100),
                     cursor: cursor.clone(),
@@ -295,17 +281,17 @@ mod tests {
         }
         assert_eq!(actual, expected);
         let first = page(
-            catalog.clone(),
+            &catalog,
+            catalog.generation,
             ListModelMetadataV1 {
                 page_size: Some(1),
                 ..Default::default()
             },
         )
         .unwrap();
-        let mut next = (*catalog).clone();
-        next.generation += 1;
         let result = page(
-            Arc::new(next),
+            &catalog,
+            catalog.generation + 1,
             ListModelMetadataV1 {
                 cursor: first.next_cursor,
                 ..Default::default()
@@ -336,11 +322,11 @@ mod tests {
         let admitted =
             hiroute_integrations::model_feed::admit(&base, &payload, env!("CARGO_PKG_VERSION"))
                 .unwrap();
-        let catalog = Arc::new(ReleaseCatalogSnapshot {
+        let catalog = ReleaseCatalogSnapshot {
             catalog: base.with_feed(&admitted).unwrap(),
             generation: 2,
             accepted_sequence: 1,
-        });
+        };
         let expected: BTreeSet<_> = records(&catalog)
             .unwrap()
             .into_iter()
@@ -353,7 +339,8 @@ mod tests {
         loop {
             assert!(page_count < expected.len(), "pagination must make progress");
             let response = page(
-                catalog.clone(),
+                &catalog,
+                catalog.generation,
                 ListModelMetadataV1 {
                     kind: Some("price".into()),
                     cursor: cursor.clone(),
@@ -453,11 +440,11 @@ mod tests {
         let admitted =
             hiroute_integrations::model_feed::admit(&base, &payload, env!("CARGO_PKG_VERSION"))
                 .unwrap();
-        let catalog = Arc::new(ReleaseCatalogSnapshot {
+        let catalog = ReleaseCatalogSnapshot {
             catalog: base.with_feed(&admitted).unwrap(),
             generation: 2,
             accepted_sequence: 2,
-        });
+        };
         let row = records(&catalog)
             .unwrap()
             .into_iter()
@@ -465,11 +452,12 @@ mod tests {
             .unwrap();
         assert!(row.key.len() > 256);
         let response = detail(
-            catalog.clone(),
+            &catalog,
+            catalog.generation,
             GetModelMetadataV1 {
                 kind: row.kind.clone(),
                 key: row.key.clone(),
-                snapshot: Some(identity(&catalog)),
+                snapshot: Some(identity(&catalog, catalog.generation)),
             },
         )
         .unwrap();

@@ -178,6 +178,11 @@ CLI 继续支持终端和自动化工作流。安装器校验已发布的 manife
 
 ## 继续探索
 
+- **企业 Kubernetes 部署**：启动一个管理端与两个独立 Gateway。
+  [集群启动](docs/enterprise-kubernetes.zh-CN.md) ·
+  [Linux 容器镜像](docs/enterprise-container-images.zh-CN.md) ·
+  [WAL 登记](docs/enterprise-wal-registration.zh-CN.md) ·
+  [验收范围](docs/enterprise-deployment-acceptance.md)
 - **更多路由模式**：除按难度分流外，还支持固定模型、自定义分支与免费优先。
   [智能模型路由](https://hiroute.ai/zh/docs/model-routing/)
 - **Agent 协作**：通过 Worker 计划委派独立任务。[智能任务路由](https://hiroute.ai/zh/docs/task-routing/)

@@ -1,5 +1,6 @@
 use super::web_confirmation::{WebConfirmationPrompt, request_web_confirmation};
 use super::{ClientContext, CommandState, DesktopFailure, main_window};
+use crate::HostAuthority;
 use std::sync::atomic::Ordering;
 
 #[derive(serde::Deserialize)]
@@ -19,19 +20,19 @@ pub async fn observation_delete(
     main_window(window)?;
     {
         let epoch = state.2.load(Ordering::SeqCst);
-        let spec = hiroute_application_api::SessionDeletionSpecV1 {
-            workspace_id: hiroute_domain::WorkspaceId::default(),
-            session_id: hiroute_domain::SessionId::parse(input.session_id)
-                .map_err(|_| "SESSION_INVALID")?,
-            data_class: input.data_class,
-            delete_rollups: false,
+        let session_id =
+            hiroute_domain::SessionId::parse(input.session_id).map_err(|_| "SESSION_INVALID")?;
+        let preview = {
+            let mut guard = super::confirmation_session(state, epoch).await?;
+            let session = guard.as_mut().ok_or("RESIDENT_UNAVAILABLE")?;
+            let spec = hiroute_application_api::SessionDeletionSpecV1 {
+                workspace_id: session.authority.workspace_id(),
+                session_id,
+                data_class: input.data_class,
+                delete_rollups: false,
+            };
+            session.deletion_preview(spec).await?
         };
-        let preview = super::confirmation_session(state, epoch)
-            .await?
-            .as_mut()
-            .ok_or("RESIDENT_UNAVAILABLE")?
-            .deletion_preview(spec)
-            .await?;
         let task_refs: u64 = preview
             .managed_scopes
             .iter()
@@ -70,6 +71,10 @@ pub async fn observation_delete(
         serde_json::to_value(outcome).map_err(|_| "RESPONSE_DATA_INVALID".into())
     }
 }
+
+#[cfg(test)]
+#[path = "observation/tests.rs"]
+mod tests;
 
 fn localized_confirmation(
     english: bool,

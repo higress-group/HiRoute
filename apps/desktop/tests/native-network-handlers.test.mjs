@@ -92,7 +92,8 @@ for (const [name, ready, network] of [
     const value = { display_name: 'Connection', models: [{ upstream_model_id: 'model-one' }], network };
     const input = { value: 'retained-key' }, draftRef = { current: value };
     const check = bind(runCheck, {
-      phase: 'editing', props: { mutable: true }, custom: true, draftRef,
+      phase: 'editing', props: { mutable: true, expectedRevisions: { target: 1, dependencies: {} } },
+      custom: true, draftRef, registeredOption: undefined, savedDirect: undefined, directOnly: false,
       registeredCandidates: [], preservedModelIds: { current: new Set(['model-one']) },
       withCapabilityFallback: value => value, manualModelIdError: () => null,
       password: { current: input }, networkReady: ready, networkDraft, manualProxyError,
@@ -101,6 +102,7 @@ for (const [name, ready, network] of [
       backend: new Proxy({}, { get() { throw Error('An invalid network must not issue provider or credential calls'); } }),
     }, 'runCheck');
     await check(true);
+    assert.equal(state.error, '');
     assert.equal(state.screen, 'connection');
     assert.equal(state.reveal, 1);
     assert.equal(draftRef.current, value);
@@ -113,6 +115,19 @@ const decisionSave = handlers(decisions, 'async function save(', 'async function
   + handlers(decisions, 'function networkChanged(', 'const selected =');
 const inheritedChange = handlers('decision-services/InheritedSourceNetwork.tsx', 'function networkChanged(', 'useEffect(');
 const editorChange = handlers(editor, 'function changeDraft(', 'useEffect(');
+
+test('review-only network edits update the draft without marking the parent dirty', () => {
+  const next = networkDraft({ mode: 'inherit' }, 1), dirty = [];
+  let draft;
+  const edit = bind(editorChange, {
+    supported: false, view: { policy: { mode: 'direct' } }, networkEdit, networkPolicyEqual,
+    setDraft: value => { draft = value; }, setSaved: () => {}, setError: () => {},
+    dirtyCallback: { current: value => { dirty.push(value); } },
+  }, 'changeDraft');
+  edit(next);
+  assert.equal(draft, next);
+  assert.deepEqual(dirty, [false]);
+});
 
 for (const editDuringTest of [false, true]) {
   test(`decision save/test ${editDuringTest ? 'retains a newer network edit' : 'returns to its unchanged caller'}`, async () => {
@@ -136,7 +151,7 @@ for (const editDuringTest of [false, true]) {
     if (editDuringTest) {
       const forward = bind(inheritedChange, { setDirty: () => {}, callback: { current: flow.networkChanged } }, 'networkChanged');
       const edit = bind(editorChange, {
-        setDraft: () => {}, setSaved: () => {}, setError: () => {},
+        supported: true, setDraft: () => {}, setSaved: () => {}, setError: () => {},
         dirtyCallback: { current: forward }, view: { policy: { mode: 'direct' } }, networkEdit, networkPolicyEqual,
       }, 'changeDraft');
       edit(networkDraft({ mode: 'inherit' }, 1));

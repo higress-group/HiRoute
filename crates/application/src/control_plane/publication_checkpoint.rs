@@ -6,13 +6,14 @@ use hiroute_domain::{PublicationRecordV1, TransactionPlanV1, WorkspaceId, checkp
 
 fn preview(
     port: &dyn RoutingFactsPort,
+    workspace: &WorkspaceId,
     change: &PublicationCheckpointChangeV1,
 ) -> Result<(PublicationCheckpointPreviewV1, PublicationRecordV1), ErrorCode> {
     if change.schema != PUBLICATION_CHECKPOINT_CHANGE_SCHEMA_V1 {
         return Err(ErrorCode::InvalidArguments);
     }
     let (before, revisions) = port
-        .publication_checkpoint_snapshot(&WorkspaceId::default())
+        .publication_checkpoint_snapshot(workspace)
         .map_err(map_control_error)?;
     let after = checkpoint_publication(&before).map_err(|_| ErrorCode::InvalidArguments)?;
     let digest = hiroute_domain::CanonicalDigest::of(&(
@@ -42,7 +43,10 @@ pub(super) fn dispatch_preview(
     if request.protected_grant.is_some() {
         return failed(ErrorCode::CapabilityDenied, request.request_id);
     }
-    let Some(port) = service.ports.as_ref().and_then(|p| p.routing.as_deref()) else {
+    let Some(ports) = service.ports.as_ref() else {
+        return failed(ErrorCode::DaemonUnavailable, request.request_id);
+    };
+    let Some(port) = ports.routing.as_deref() else {
         return failed(ErrorCode::DaemonUnavailable, request.request_id);
     };
     let payload: PublicationCheckpointPreviewRequestV1 =
@@ -50,7 +54,7 @@ pub(super) fn dispatch_preview(
             Ok(value) => value,
             Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
         };
-    match preview(port, &payload.change) {
+    match preview(port, &ports.workspace_id, &payload.change) {
         Ok((result, _)) => succeeded(result, request.request_id),
         Err(error) => failed(error, request.request_id),
     }
@@ -79,6 +83,7 @@ pub(super) fn dispatch_apply(
     }
     if let Some(replay) = replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         PrincipalKind::InteractiveUser,
         "ApplyAgentPlanChange",
         &payload.idempotency_key,
@@ -87,8 +92,9 @@ pub(super) fn dispatch_apply(
     ) {
         return replay;
     }
+    let workspace = ports.workspace_id.clone();
     let prepared = (|| {
-        let (reproduced, before) = preview(port.as_ref(), &payload.change)?;
+        let (reproduced, before) = preview(port.as_ref(), &workspace, &payload.change)?;
         if reproduced.change_digest != payload.accept_digest
             || reproduced.expected_revisions != payload.expected_revisions
         {
@@ -116,7 +122,7 @@ pub(super) fn dispatch_apply(
                 .map_err(|e| e.error_code())?;
         let port = port.clone();
         Ok(prepared.with_revalidation(move || {
-            let (current, _) = preview(port.as_ref(), &payload.change)
+            let (current, _) = preview(port.as_ref(), &workspace, &payload.change)
                 .map_err(|_| crate::TransactionError::ChangePreviewStale)?;
             if current.change_digest != payload.accept_digest
                 || current.expected_revisions != payload.expected_revisions

@@ -1008,6 +1008,7 @@ where
                 Some(&provider_facts),
                 &completion,
             )
+            .await
             .ok()
             .filter(|facts| validate_provider_facts(facts).is_ok())
             .or_else(|| Some(provider_facts.clone()));

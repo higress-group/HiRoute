@@ -6,10 +6,11 @@ import { planErrorCode } from '../../plan-editor-errors';
 import type { DecisionRemovalOutcome, DecisionRemovalPreview, DecisionRemovalProtection, DecisionServiceView } from './contracts';
 import { recordSharedSource } from './form-state';
 
-export function DecisionRemovalDialog({ target, current, language, mutable, busy, plans, drafts, onConfirm, onClose, onTargetChanged, onOpenRoute }: {
+export function DecisionRemovalDialog({ target, current, language, mutable, busy, plans, drafts, onConfirm, onClose, onTargetChanged, onOpenRoute, previewSupported = true }: {
   target: DecisionServiceView; current?: DecisionServiceView; language: 'zh' | 'en'; mutable: boolean; busy: boolean;
   plans: Plan[]; drafts: Draft[]; onConfirm(target: DecisionServiceView): Promise<DecisionRemovalOutcome>; onClose(): void; onTargetChanged(): void;
   onOpenRoute?(plan?: Plan, draft?: Draft): void;
+  previewSupported?: boolean;
 }) {
   const t = (zh: string, en: string) => language === 'zh' ? zh : en;
   const [error, setError] = useState('');
@@ -17,7 +18,7 @@ export function DecisionRemovalDialog({ target, current, language, mutable, busy
   const [preview, setPreview] = useState<DecisionRemovalPreview | null>(null);
   const [targetChanged, setTargetChanged] = useState(false);
   const [outcome, setOutcome] = useState<DecisionRemovalOutcome | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(previewSupported);
   const [refreshing, setRefreshing] = useState(false);
   const [generation, setGeneration] = useState(0);
   const submitting = useRef(false);
@@ -26,7 +27,7 @@ export function DecisionRemovalDialog({ target, current, language, mutable, busy
   const changed = targetChanged || !current || current.service.revision !== target.service.revision || current.configuration_digest !== target.configuration_digest || sourceRevisions(current) !== sourceRevisions(target);
   const locked = busy || refreshing;
   const references = preview?.blockers ?? [];
-  const canConfirm = mutable && !locked && !changed && !loading && !!preview && !error
+  const canConfirm = previewSupported && mutable && !locked && !changed && !loading && !!preview && !error
     && references.length === 0 && outcome !== 'unconfirmed';
   const reason: Record<DecisionRemovalProtection, string> = {
     current_head: t('当前路由（含已停用）', 'Current route (including disabled)'),
@@ -38,6 +39,7 @@ export function DecisionRemovalDialog({ target, current, language, mutable, busy
     lkg_publication: t('最近可用发布', 'Last-known-good publication'),
   };
   useEffect(() => {
+    if (!previewSupported) return;
     let active = true;
     setLoading(true); setPreview(null); setError(''); setRetryable(false);
     if (changed) { setLoading(false); return; }
@@ -54,7 +56,7 @@ export function DecisionRemovalDialog({ target, current, language, mutable, busy
       if (active) { setRetryable(true); setError(t('暂时无法确认引用情况，请重试。未删除任何配置。', 'References could not be checked. Retry; no configuration was deleted.')); }
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [target.service.id, target.service.revision, target.configuration_digest, changed, generation, language]);
+  }, [target.service.id, target.service.revision, target.configuration_digest, changed, generation, language, previewSupported]);
   async function refreshReferences() {
     if (!mutable || locked || changed || submitting.current) return;
     submitting.current = true; setRefreshing(true); setError('');
@@ -94,6 +96,7 @@ export function DecisionRemovalDialog({ target, current, language, mutable, busy
       : native ? t('将移除这个决策模型配置，历史使用记录保留。', 'Remove this decision model configuration; usage history is retained.')
         : t('将移除这个自定义扩展配置，历史使用记录保留。', 'Remove this custom extension configuration; usage history is retained.')}</p>
     <p className="field-help">{t('当前路由、草稿、执行保留和已安装发布会阻止移除；普通历史版本保留，但不再保证可恢复执行。', 'Current routes, drafts, execution holds and installed publications prevent removal. Other history is retained for viewing, without a guarantee of restored execution.')}</p>
+    {!previewSupported && <p className="field-help">{t('路由与任务引用未知。当前管理服务无法确认移除影响。', 'Route and task references are unknown. This management service cannot confirm removal impact.')}</p>}
     {outcome === 'rolled_back' && <p role="status">{t('移除已回滚。请核对当前引用。', 'Removal was rolled back. Review the current references.')}</p>}
     {outcome === 'unconfirmed' && <p className="callout warn" role="alert">{t('移除结果尚未确认。请查看原操作的结果。', 'Removal is unconfirmed. Check the result of the original operation.')}</p>}
     {loading && <p role="status">{t('正在检查路由和任务引用…', 'Checking route and task references…')}</p>}

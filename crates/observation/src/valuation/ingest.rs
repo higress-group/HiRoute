@@ -5,13 +5,54 @@ use hiroute_domain::{
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct RawUsage {
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RawUsage {
     pub input: Option<u64>,
     pub output: Option<u64>,
     pub read: Option<u64>,
     pub write: Option<u64>,
     pub reasoning: Option<u64>,
+}
+
+pub(crate) fn raw_usage_from_fact(fact: &ExecutionFactV1) -> Option<RawUsage> {
+    let ExecutionFactV1::UsageAndCache {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_tokens,
+        input_provenance,
+        output_provenance,
+        cache_read_provenance,
+        cache_write_provenance,
+        reasoning_provenance,
+        ..
+    } = fact
+    else {
+        return None;
+    };
+    let reported = |value, provenance: &UsageProvenanceV1| {
+        (provenance == &UsageProvenanceV1::Reported)
+            .then_some(value)
+            .flatten()
+    };
+    Some(RawUsage {
+        input: reported(*input_tokens, input_provenance),
+        output: reported(*output_tokens, output_provenance),
+        read: reported(*cache_read_tokens, cache_read_provenance),
+        write: reported(*cache_write_tokens, cache_write_provenance),
+        reasoning: reported(*reasoning_tokens, reasoning_provenance),
+    })
+}
+
+// A delta contributes once. Unknown counts stay unknown on missing evidence or overflow.
+pub(super) fn accumulate_delta(old: &RawUsage, next: &mut RawUsage) {
+    let add = |a: Option<u64>, b: Option<u64>| a.zip(b).and_then(|(a, b)| a.checked_add(b));
+    next.input = add(old.input, next.input);
+    next.output = add(old.output, next.output);
+    next.read = add(old.read, next.read);
+    next.write = add(old.write, next.write);
+    next.reasoning = add(old.reasoning, next.reasoning);
 }
 
 pub(crate) fn ingest(
@@ -51,34 +92,9 @@ pub(crate) fn ingest(
             transaction.execute("INSERT OR IGNORE INTO valuation_attempt_inputs_v2(workspace_id,request_id,ordinal,pricing_json) VALUES(?1,?2,?3,?4)",
                 params![workspace,request,ordinal,pricing])?;
         }
-        ExecutionFactV1::UsageAndCache {
-            ordinal,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            input_provenance,
-            output_provenance,
-            cache_read_provenance,
-            cache_write_provenance,
-            reasoning_provenance,
-            ..
-        } => {
-            let reported = |value: Option<u64>, provenance: &UsageProvenanceV1| {
-                if *provenance == UsageProvenanceV1::Reported {
-                    value
-                } else {
-                    None
-                }
-            };
-            let mut usage = RawUsage {
-                input: reported(*input_tokens, input_provenance),
-                output: reported(*output_tokens, output_provenance),
-                read: reported(*cache_read_tokens, cache_read_provenance),
-                write: reported(*cache_write_tokens, cache_write_provenance),
-                reasoning: reported(*reasoning_tokens, reasoning_provenance),
-            };
+        ExecutionFactV1::UsageAndCache { ordinal, .. } => {
+            let mut usage =
+                raw_usage_from_fact(&envelope.fact).ok_or(ValuationError::InvalidEvidence)?;
             let previous:Option<(Option<String>,Option<String>)>=transaction.query_row(
                 "SELECT pricing_json,usage_json FROM valuation_attempt_inputs_v2 WHERE workspace_id=?1 AND request_id=?2 AND ordinal=?3",
                 params![workspace,request,ordinal],|row|Ok((row.get(0)?,row.get(1)?)),
@@ -96,16 +112,7 @@ pub(crate) fn ingest(
                 {
                     let old: RawUsage =
                         serde_json::from_str(&old).map_err(|_| ValuationError::InvalidEvidence)?;
-                    let add = |a: Option<u64>, b: Option<u64>| {
-                        a.zip(b).and_then(|(a, b)| a.checked_add(b))
-                    };
-                    usage = RawUsage {
-                        input: add(old.input, usage.input),
-                        output: add(old.output, usage.output),
-                        read: add(old.read, usage.read),
-                        write: add(old.write, usage.write),
-                        reasoning: add(old.reasoning, usage.reasoning),
-                    };
+                    accumulate_delta(&old, &mut usage);
                 }
             }
             let json =

@@ -12,6 +12,53 @@ Standalone 与 HiRoute Desktop 不应同时管理同一用户的安装，不提�
 运行时下载或自动更新。Windows 使用独立的[当前用户桌面安装包](windows-desktop-installation.md)，
 由它管理共享服务。macOS 可使用相同候选包机制，但本页验证与 Quickstart 以 Linux 为准。
 
+## 企业管理进程
+
+企业候选提供显式启用的前台管理角色。先按[管理 PostgreSQL 指南](management-postgres.md)
+使用迁移身份准备 schema，并执行 `bootstrap-control`。管理进程使用运行时数据库身份、明确的
+workspace，以及与 CLI、daemon 同一源码修订构建的控制台资源。
+
+```sh
+hiroute console init --mode loopback --port 5838
+hirouted --role management \
+  --management-config /absolute/path/runtime-pg.json \
+  --workspace enterprise/main \
+  --storage-root /absolute/path/management-state \
+  --runtime-root /absolute/path/management-run \
+  --management-console-assets /absolute/path/console
+```
+
+控制台初始化和 daemon 使用同一用户与 HOME。进程运行期间，为 `hiroute console open`、
+`hiroute console token` 及普通 CLI 管理命令设置
+`HIROUTE_RUNTIME_DIR=/absolute/path/management-run`。控制台复用现有登录和 Plan 编辑器。
+管理角色报告 `daemon_role=management`，将 workspace 配置和 Plan 存入 PostgreSQL，提供
+Local Control 和已配置的控制台监听。进程在前台运行，Unix 下收到 SIGINT/SIGTERM 后正常退出，
+也可通过可选的继承 `--shutdown-fd` 管道 EOF 请求退出。每个工作区运行一个管理进程，重启时保留所有权锁目录和控制台所有者的凭据文件；active 发布头及可恢复前代保存在 PostgreSQL。
+
+如需开启内部 SyncConfig 监听，先执行 `bootstrap-gateway-sync`，再添加
+`--management-sync-config /absolute/path/sync.json`。TLS、TokenReview、外部保护根及有效期策略
+均需显式配置，详见[管理端 Gateway 同步](management-gateway-sync.md)。Sync-only 启动在挂接
+真实持久上报接收器之前拒绝用量 ACK。
+PG 会话、费用和质量查询需先由迁移身份安装 T95 查询 schema，并在 SyncConfig 参数之外添加
+`--management-observation-key-file /absolute/path/observation-cursor.key`。该挂载是独立、非零的
+32 字节二进制部署密钥；查询副本和重启须使用同键。accounting epoch 只取受保护的 PG
+工作区，不接受命令行指定。schema 不兼容、密钥挂载不可用或同工作区/epoch 的游标密钥
+不一致均拒绝启动，详见[共享观测配置契约](management-postgres.md#management-observation-configuration)。
+省略观测密钥时，查询继续明确返回不可用。
+部署前仍需完成真实管理进程验收及同候选 role-all 升级复跑。
+
+通过反向代理访问时，在管理进程的启动环境中设置
+`HIROUTE_MANAGEMENT_CONSOLE_ORIGINS`，例如
+`https://console.corp.example,https://admin.corp.example:8443`。
+每项填写完整 HTTP 或 HTTPS origin，使用精确的 ASCII DNS 名称和可选端口，省略路径、通配符及末尾斜杠。
+任一项无效会使管理进程启动失败。代理须提供所配置的协议，保留浏览器的 Host（含非默认端口），
+并透传 Origin。控制台不会根据转发标头确定浏览器来源。打开配置的 URL，用
+`hiroute console token create` 创建的具名 token 登录。CLI 一次性登录码仍绑定原监听 URL。
+
+未设置或留空时，沿用现有直连方式。例如，回环监听端口为 5838 时，可执行
+`kubectl port-forward pod/<management-pod> 5838:5838`，在转发端打开
+`hiroute console open --loopback-only` 生成的新鲜链接。允许列表仅对管理角色的主监听生效。
+
 ## 安装
 
 从 0.5.0 起，安装的 daemon 同时提供 [Web UI / 控制台](web-console.md)。Linux 默认关闭；可在安装时通过
@@ -538,6 +585,12 @@ printf '%s\n' '{}' | hiroute compute budgets get --request-stdin --output json
 hiroute schema show --command-id compute.budgets.preview --include-schema --output json
 ```
 
+企业管理端沿用同一命令和返回契约。运维方需先供应执行账本，再配置独立的
+[管理端预算读取器](management-gateway-sync.md#optional-key-budget-reads)。余额与当期花费
+来自已核验的执行账户，累计花费包含已核验历史周期。账户或历史证据缺失、不可信，
+以及旧导入没有可核验累计基线时，返回 `Unavailable`，不显示零余额或部分累计值。
+仅修改额度策略不会充值或续期。
+
 用已安装版本的模板和当前来源、模型、Key 及版本信息填写
 `key-budget-preview.json`。编辑已有额度时，按来源查询 Key 绑定的额度，
 将其定义中的 `budget_id`、`display_name` 和完整 `policy` 复制到
@@ -787,8 +840,25 @@ hiroute sessions list --include-unlinked --limit 50 --output json
 hiroute sessions show SESSION_ID --output json
 hiroute sessions receipt RECEIPT_ID --output json
 hiroute sessions status --output json
+hiroute sessions status --tier1-loss --output json
+hiroute sessions status --tier2-coverage --output json
 hiroute value show --routing PLAN_ID --session SESSION_ID --output json
 ```
+
+企业管理端的 `sessions status --tier2-coverage` 查询当前服务工作区及记账代次的
+Tier 2 `accounted_prefix` 覆盖元数据，直接返回
+`hiroute.observation.tier2-coverage/v1` 报告，不返回对话正文。
+已收到记录与生产者明确声明丢失的记录分别计数；存在未知缺口或不确定尾部时，
+`coverage_ratio` 保持 `null`，不能由这些计数推算供应商 token 或费用。
+普通 Local adapter 对这个管理端专用视图返回不可用，不会返回伪空报告。
+
+该参数默认最多返回 100 条流。需要 1–200 条流时，将
+`{"view":"tier2_coverage","limit":200}` 保存为 `tier2-coverage.json`，再运行
+`hiroute sessions status --request-file tier2-coverage.json --output json`；
+`--request-stdin` 接受相同的严格请求。不接受额外的 `--limit` 人工参数，也不接受
+工作区、代次、时间或 cursor 覆盖。`truncated` 与 `gaps_truncated` 表示结果受限，
+此报告没有续页游标。每条命令只选择一种状态视图或一种 JSON 输入来源。
+默认 `sessions status` 汇总及 Tier 1 原有续页方式保持不变。
 
 位置参数 `sessions receipt RECEIPT_ID` 保留 v1 RoutingReceipt 查询。
 查询 v2 Facts 时，使用 v2 session timeline 返回的准确逻辑 `request_id`；

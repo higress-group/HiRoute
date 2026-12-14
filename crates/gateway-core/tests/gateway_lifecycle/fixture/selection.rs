@@ -8,6 +8,7 @@ pub(crate) struct SelectionState {
     pub(crate) blocked: usize,
     pub(crate) blocked_replacement: Disposition,
     pub(crate) forced_disposition: Option<Disposition>,
+    pub(crate) decide_failure_error: Option<Arc<str>>,
     pub(crate) attempt_budget: Option<Duration>,
     pub(crate) attempt_budgets: VecDeque<Duration>,
     pub(crate) generation_overrides: VecDeque<Option<AttemptGeneration>>,
@@ -52,6 +53,7 @@ impl TestSelection {
                 blocked: 0,
                 blocked_replacement: Disposition::Terminate,
                 forced_disposition: None,
+                decide_failure_error: None,
                 attempt_budget: None,
                 attempt_budgets: VecDeque::new(),
                 generation_overrides: VecDeque::new(),
@@ -107,6 +109,14 @@ impl TestSelection {
             .lock()
             .expect("selection state")
             .forced_disposition = Some(disposition);
+    }
+
+    pub(crate) fn with_decide_failure_error(self, error: impl Into<Arc<str>>) -> Self {
+        self.state
+            .lock()
+            .expect("selection state")
+            .decide_failure_error = Some(error.into());
+        self
     }
 
     pub(crate) fn with_blocked_replacement(self, disposition: Disposition) -> Self {
@@ -365,6 +375,9 @@ impl DecisionSessionPort for TestDecisionSession {
             .lock()
             .map_err(|_| Arc::from("poisoned selector"))?;
         state.failures.push(failure.class);
+        if let Some(error) = state.decide_failure_error.clone() {
+            return Err(error);
+        }
         Ok(state.forced_disposition.unwrap_or({
             if self.bindings.is_empty() {
                 Disposition::Terminate

@@ -15,6 +15,9 @@ impl HostAuthority for Host {
     fn has_authority(&self) -> bool {
         true
     }
+    fn workspace_id(&self) -> hiroute_domain::WorkspaceId {
+        hiroute_domain::WorkspaceId::parse("enterprise/session-tests").unwrap()
+    }
     fn register_operation(
         &self,
         _: &CanonicalDigest,
@@ -93,4 +96,18 @@ fn checked_model_input_releases_after_revision_advances_without_releasing_anothe
     assert!(host.0.lock().unwrap().contains_key(&foreign.candidate_ref));
     drop(second);
     assert!(host.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn product_sessions_preserve_the_host_workspace_for_draft_authoring() {
+    let host = Arc::new(Host::default());
+    let session = crate::ProductSession::new(
+        Client::new("test", LocalEndpoint::from_runtime_root("unused")),
+        host.clone(),
+    );
+    assert_eq!(session.authority.workspace_id(), host.workspace_id());
+    assert_ne!(
+        session.authority.workspace_id(),
+        hiroute_domain::WorkspaceId::default()
+    );
 }

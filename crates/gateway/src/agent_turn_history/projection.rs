@@ -8,6 +8,7 @@ use crate::server::core_runtime::model_ir::{
 };
 
 pub(crate) struct AnalyzedRequest {
+    pub(super) fingerprint_mode: crate::runtime_fingerprint::FingerprintMode,
     pub(super) measured: bool,
     pub(super) branch_cursor: (Option<[u8; 32]>, Option<[u8; 32]>),
     pub(super) boundaries: Vec<(usize, super::boundary::BoundaryEvidence)>,
@@ -165,6 +166,7 @@ pub(super) fn analyze_request(
         .last()
         .is_some_and(|latest| output_after(request, *latest));
     Ok(AnalyzedRequest {
+        fingerprint_mode: Default::default(),
         measured: false,
         branch_cursor: (None, None),
         boundaries: Vec::new(),

@@ -8,6 +8,7 @@ use hmac::{Hmac, Mac};
 use parking_lot::{Mutex, MutexGuard};
 use sha2::Sha256;
 
+use crate::runtime_fingerprint::FingerprintStamp;
 use crate::server::core_runtime::profiles::HoldPreferenceV1;
 use crate::server::request_plan::{AuthorizedRequestPlan, IngressProtocol};
 
@@ -23,7 +24,7 @@ pub(crate) const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
 pub(crate) struct ContextHoldKey([u8; 32]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ScopeKind {
+pub(crate) enum ScopeKind {
     Hold,
     History,
     Reasoning,
@@ -97,12 +98,41 @@ impl ContextHoldKey {
         digest_key: &[u8; 32],
         kind: ScopeKind,
     ) -> Option<Self> {
+        let epoch = authorized
+            .request_snapshot()
+            .map(|snapshot| snapshot.identity_epoch());
+        Self::scoped_key_in_epoch(
+            authorized,
+            ingress_protocol,
+            identity,
+            digest_key,
+            kind,
+            epoch.as_ref(),
+        )
+    }
+
+    pub(crate) fn scoped_key_in_epoch(
+        authorized: &AuthorizedRequestPlan,
+        ingress_protocol: IngressProtocol,
+        identity: &ContextIdentityFacts,
+        digest_key: &[u8; 32],
+        kind: ScopeKind,
+        epoch: Option<&crate::server::remote::bundle::IdentityKeyVersion>,
+    ) -> Option<Self> {
         let (identity_kind, identity_parts) = match kind {
             ScopeKind::Reasoning => identity.reasoning_identity()?,
             ScopeKind::Hold | ScopeKind::History => identity.hold_identity()?,
         };
         let receipt = authorized.receipt();
         let mut mac = HmacSha256::new_from_slice(digest_key).ok()?;
+        if let Some(epoch) = epoch {
+            frame(
+                &mut mac,
+                b"enterprise-control-epoch",
+                epoch.control_epoch().as_bytes(),
+            );
+            frame_u64(&mut mac, b"enterprise-key-epoch", epoch.key_epoch());
+        }
         frame(
             &mut mac,
             b"domain",
@@ -238,6 +268,8 @@ pub(crate) struct HoldTicket {
     /// rebuilt history invalidates the stronger continuity hint.
     pub(crate) previous_success: Option<HoldPreferenceV1>,
     pub(crate) cleaned_prefix_len: Option<usize>,
+    pub(crate) response_proof_pending: bool,
+    pub(crate) shared: Option<super::shared_runtime::SharedHoldSession>,
 }
 
 /// A read-only continuity scan. It cannot invalidate a live request's checkpoint.
@@ -247,10 +279,12 @@ pub(crate) struct PreparedHold<'request> {
     history_key: Option<ContextHoldKey>,
     instruction_digest: [u8; 32],
     measured: HistoryDigests,
+    fingerprint_stamp: Option<FingerprintStamp>,
     // Keep setup separate from the measured message view. A different view
     // needs a fresh message scan, but cannot change the request's setup.
     measured_source: Option<HistoryEvidence<'request>>,
     native: super::routing::NativeCheckpoint,
+    pub(crate) shared: Option<super::shared_runtime::SharedHoldSession>,
 }
 
 /// A validated checkpoint write. Its lock keeps the CAS and capacity reservation
@@ -294,6 +328,10 @@ impl HoldCommit<'_> {
 #[path = "continuity.rs"]
 mod continuity;
 
+#[path = "mirror.rs"]
+mod mirror;
+pub(crate) use mirror::SharedHoldValue;
+
 #[cfg(test)]
 #[path = "continuity_tests.rs"]
 mod continuity_tests;
@@ -329,6 +367,7 @@ pub(crate) struct ContextHoldStore {
     max_memory_bytes: usize,
     idle_ttl: Duration,
     inner: Mutex<StoreInner>,
+    pub(crate) shared: Option<Arc<super::shared::SharedHoldStore>>,
 }
 
 struct StoreInner {
@@ -348,6 +387,7 @@ struct HoldEntry {
     checkpoint_revision: u64,
     value_version: u64,
     instruction_digest: [u8; 32],
+    fingerprint_stamp: Option<FingerprintStamp>,
     message_count: usize,
     history_digest: [u8; 32],
     semantic_history_digest: [u8; 32],
@@ -357,6 +397,11 @@ struct HoldEntry {
     cleaned_prefix_len: Option<usize>,
     last_access: Instant,
     access_order: u64,
+    shared_version: Option<super::shared::SharedHoldVersion>,
+    shared_trust_until: Option<Instant>,
+    shared_dirty: bool,
+    response_proof: Option<crate::agent_turn_history::boundary::BoundaryEvidence>,
+    response_proof_revision: u64,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -372,10 +417,13 @@ struct BeginSnapshot {
     cycle: u64,
     checkpoint_revision: u64,
     instruction_digest: [u8; 32],
+    fingerprint_stamp: Option<FingerprintStamp>,
     message_count: usize,
     history_digest: [u8; 32],
     semantic_history_digest: [u8; 32],
     native: super::routing::NativeCheckpoint,
+    shared_trust_until: Option<Instant>,
+    response_proof: Option<crate::agent_turn_history::boundary::BoundaryEvidence>,
 }
 
 const MAINTENANCE_BATCH: usize = 16;
@@ -390,6 +438,23 @@ impl Default for ContextHoldStore {
 }
 
 impl ContextHoldStore {
+    /// The synchronization gate has drained every reader and writer before clearing.
+    pub(crate) fn clear_local_mirrors(&self) {
+        let mut inner = self.inner.lock();
+        inner.entries.clear();
+        inner.lru.clear();
+        inner.dynamic_bytes = 0;
+    }
+
+    pub(crate) fn digest_key_for_request(
+        &self,
+        authorized: &AuthorizedRequestPlan,
+    ) -> Option<[u8; 32]> {
+        authorized
+            .request_snapshot()
+            .map(|snapshot| snapshot.correlation_key())
+            .or_else(|| self.digest_key())
+    }
     #[cfg(test)]
     pub(crate) fn lock_for_runtime_test(&self) -> impl Drop + '_ {
         self.inner.lock()
@@ -402,6 +467,7 @@ impl ContextHoldStore {
             key,
             max_memory_bytes,
             idle_ttl,
+            shared: None,
             inner: Mutex::new(StoreInner {
                 entries: BTreeMap::new(),
                 lru: BTreeSet::new(),
@@ -413,6 +479,14 @@ impl ContextHoldStore {
                 maintenance_visits: 0,
             }),
         }
+    }
+
+    pub(crate) fn with_shared_redis(
+        mut self,
+        redis: Arc<crate::shared_redis::SharedRedis>,
+    ) -> Self {
+        self.shared = Some(Arc::new(super::shared::SharedHoldStore::new(redis)));
+        self
     }
 
     pub(crate) fn digest_key(&self) -> Option<[u8; 32]> {
@@ -494,8 +568,10 @@ impl ContextHoldStore {
             history_key: None,
             instruction_digest: history.instruction_digest,
             measured,
+            fingerprint_stamp: history.fingerprint_stamp(),
             measured_source: None,
             native: Default::default(),
+            shared: None,
         })
     }
 
@@ -511,10 +587,51 @@ impl ContextHoldStore {
         replay: &crate::replay::ReplayStore,
         now: Instant,
     ) -> Option<HoldTicket> {
+        self.commit_on_branch_checked(prepared, branch, request, replay, None, now)
+    }
+
+    pub(crate) fn commit_on_branch_degraded(
+        &self,
+        prepared: PreparedHold<'_>,
+        branch: &[u8; 32],
+        request: &crate::server::core_runtime::model_ir::ModelRequestIRV1,
+        replay: &crate::replay::ReplayStore,
+        predecessor_input_count: Option<usize>,
+        now: Instant,
+    ) -> Option<HoldTicket> {
+        self.commit_on_branch_checked(
+            prepared,
+            branch,
+            request,
+            replay,
+            Some(predecessor_input_count),
+            now,
+        )
+    }
+
+    fn commit_on_branch_checked(
+        &self,
+        prepared: PreparedHold<'_>,
+        branch: &[u8; 32],
+        request: &crate::server::core_runtime::model_ir::ModelRequestIRV1,
+        replay: &crate::replay::ReplayStore,
+        required_predecessor: Option<Option<usize>>,
+        now: Instant,
+    ) -> Option<HoldTicket> {
         let digest_key = self.digest_key()?;
         let source = prepared.measured_source.as_ref().filter(|source| {
             source.matches_request(request, &digest_key) && source.matches_replay(replay)
         });
+        if source.is_none()
+            && prepared
+                .measured_source
+                .as_ref()
+                .is_some_and(|source| source.fingerprint_stamp().is_some())
+        {
+            // A changed request/replay cannot turn a pinned shared fingerprint
+            // into a Local-mode checkpoint eligible for Redis publication.
+            return None;
+        }
         let evidence = match source {
             Some(source) => source.original_messages(),
             None => super::observed_history_with_replay(request, &digest_key, Some(replay))?,
@@ -536,8 +653,14 @@ impl ContextHoldStore {
                     evidence.measure(prefix)
                 }
             })?;
+        if let Some(predecessor) = required_predecessor
+            && !scoped.mirror_continuity_proven(predecessor, now)
+        {
+            return None;
+        }
         scoped.native = prepared.native;
         scoped.history_key = prepared.history_key;
+        scoped.shared = prepared.shared;
         self.commit(scoped, now)
     }
 
@@ -553,8 +676,10 @@ impl ContextHoldStore {
             history_key: _,
             instruction_digest,
             measured,
+            fingerprint_stamp,
             measured_source: _,
             native,
+            shared,
         } = prepared;
         let mut inner = self.inner.try_lock()?;
         inner.remove_if_expired(&key, now, self.idle_ttl);
@@ -568,7 +693,8 @@ impl ContextHoldStore {
                 }
                 (entry.cycle, entry.value_version)
             };
-            let message_history_continues = measured.message_count >= snapshot.message_count
+            let message_history_continues = fingerprint_stamp == snapshot.fingerprint_stamp
+                && measured.message_count >= snapshot.message_count
                 && measured.prefix_digest == Some(snapshot.history_digest);
             let continues =
                 snapshot.instruction_digest == instruction_digest && message_history_continues;
@@ -599,6 +725,7 @@ impl ContextHoldStore {
                     checkpoint_revision,
                     value_version,
                     instruction_digest,
+                    fingerprint_stamp,
                     message_count: measured.message_count,
                     history_digest: measured.complete_digest,
                     semantic_history_digest: measured.semantic_complete_digest,
@@ -610,6 +737,11 @@ impl ContextHoldStore {
                     cleaned_prefix_len,
                     last_access: now,
                     access_order,
+                    shared_version: entry.shared_version.clone(),
+                    shared_trust_until: entry.shared_trust_until,
+                    shared_dirty: true,
+                    response_proof: None,
+                    response_proof_revision: 0,
                 };
                 (hint, previous_success, cleaned_prefix_len, replacement)
             };
@@ -623,6 +755,8 @@ impl ContextHoldStore {
                     value_version,
                     checkpoint_revision,
                     history_continuity,
+                    shared,
+                    response_proof_pending: false,
                     hint,
                     previous_success,
                     cleaned_prefix_len,
@@ -643,6 +777,7 @@ impl ContextHoldStore {
             checkpoint_revision: 1,
             value_version: 0,
             instruction_digest,
+            fingerprint_stamp,
             message_count: measured.message_count,
             history_digest: measured.complete_digest,
             semantic_history_digest: measured.semantic_complete_digest,
@@ -652,6 +787,11 @@ impl ContextHoldStore {
             cleaned_prefix_len: None,
             last_access: now,
             access_order,
+            shared_version: None,
+            shared_trust_until: None,
+            shared_dirty: true,
+            response_proof: None,
+            response_proof_revision: 0,
         };
         if !inner.make_room_for_insert(&entry, self.max_memory_bytes) {
             return None;
@@ -666,6 +806,8 @@ impl ContextHoldStore {
                 value_version: 0,
                 checkpoint_revision: 1,
                 history_continuity: HistoryContinuity::NoCheckpoint,
+                shared,
+                response_proof_pending: false,
                 hint: None,
                 previous_success: None,
                 cleaned_prefix_len: None,
@@ -729,6 +871,7 @@ impl ContextHoldStore {
         entry.cleaned_prefix_len =
             cleaned_prefix_len.filter(|end| *end > 0 && *end <= entry.message_count);
         entry.value_version = next_value_version;
+        entry.shared_dirty = true;
         inner.dynamic_bytes = inner
             .dynamic_bytes
             .saturating_sub(previous_dynamic)
@@ -816,8 +959,8 @@ impl StoreInner {
             let current = self
                 .entries
                 .get(protected)
-                .map(HoldEntry::dynamic_bytes)
-                .unwrap_or(0);
+                .and_then(|entry| entry.preference.as_ref())
+                .map_or(0, preference_bytes);
             let projected = self
                 .accounted_bytes()
                 .saturating_sub(current)
@@ -877,6 +1020,7 @@ impl BeginSnapshot {
             && entry.cycle == self.cycle
             && entry.checkpoint_revision == self.checkpoint_revision
             && entry.instruction_digest == self.instruction_digest
+            && entry.fingerprint_stamp == self.fingerprint_stamp
             && entry.message_count == self.message_count
             && entry.history_digest == self.history_digest
             && entry.semantic_history_digest == self.semantic_history_digest
@@ -890,10 +1034,13 @@ impl From<&HoldEntry> for BeginSnapshot {
             cycle: entry.cycle,
             checkpoint_revision: entry.checkpoint_revision,
             instruction_digest: entry.instruction_digest,
+            fingerprint_stamp: entry.fingerprint_stamp,
             message_count: entry.message_count,
             history_digest: entry.history_digest,
             semantic_history_digest: entry.semantic_history_digest,
             native: entry.native,
+            shared_trust_until: entry.shared_trust_until,
+            response_proof: entry.response_proof,
         }
     }
 }
@@ -901,7 +1048,14 @@ impl From<&HoldEntry> for BeginSnapshot {
 impl HoldEntry {
     fn dynamic_bytes(&self) -> usize {
         self.preference.as_ref().map_or(0, preference_bytes)
+            + self.shared_version.as_ref().map_or(0, shared_version_bytes)
     }
+}
+
+fn shared_version_bytes(version: &super::shared::SharedHoldVersion) -> usize {
+    version.state_epoch.capacity()
+        + version.branch_id.capacity()
+        + version.deletion_generation.capacity()
 }
 
 fn preference_bytes(preference: &HoldPreferenceV1) -> usize {
@@ -942,3 +1096,6 @@ fn is_expired(last_access: Instant, now: Instant, idle_ttl: Duration) -> bool {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[path = "response_proof.rs"]
+mod response_proof;

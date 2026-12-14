@@ -11,10 +11,11 @@ use serde_json::Value;
 
 fn preview(
     port: &dyn RoutingFactsPort,
+    workspace: &WorkspaceId,
     change: &PlanContentChangeV2,
 ) -> Result<PlanContentPreviewV2, (Box<ErrorV1>, Option<Value>)> {
     let state = port
-        .plan_authoring_snapshot(&WorkspaceId::default(), change)
+        .plan_authoring_snapshot(workspace, change)
         .map_err(|e| (Box::new(ErrorV1::new(map_control_error(e))), None))?;
     preview_plan_content(change, &state).map_err(|e| {
         if let PlanPreviewError::NativeProtocol(native) = e {
@@ -42,14 +43,17 @@ pub(super) fn dispatch_preview(
     if request.protected_grant.is_some() {
         return failed(ErrorCode::CapabilityDenied, request.request_id);
     }
-    let Some(port) = service.ports.as_ref().and_then(|p| p.routing.as_deref()) else {
+    let Some(ports) = service.ports.as_ref() else {
+        return failed(ErrorCode::DaemonUnavailable, request.request_id);
+    };
+    let Some(port) = ports.routing.as_deref() else {
         return failed(ErrorCode::DaemonUnavailable, request.request_id);
     };
     let payload: PlanContentPreviewRequestV2 = match serde_json::from_value(request.payload) {
         Ok(value) => value,
         Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
     };
-    match preview(port, &payload.change) {
+    match preview(port, &ports.workspace_id, &payload.change) {
         Ok(result) => succeeded(result, request.request_id),
         Err((error, Some(data))) => {
             MachineEnvelopeV2::failed_with_data(*error, data, Some(request.request_id))
@@ -80,6 +84,7 @@ pub(super) fn dispatch_apply(
     let include_model_budget_conflict = payload.include_model_budget_conflict;
     if let Some(replay) = replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         PrincipalKind::InteractiveUser,
         "ApplyAgentPlanChange",
         &payload.idempotency_key,
@@ -98,7 +103,7 @@ pub(super) fn dispatch_apply(
         let plan_id = match &payload.change.target {
             PlanContentTargetV2::Update { plan_id, .. } => plan_id.as_str().to_owned(),
             PlanContentTargetV2::Create { creation_key } => {
-                crate::routing::created_plan_id(&WorkspaceId::default(), creation_key)
+                crate::routing::created_plan_id(&ports.workspace_id, creation_key)
                     .map_err(map_preview_error)?
                     .as_str()
                     .to_owned()
@@ -120,8 +125,9 @@ pub(super) fn dispatch_apply(
             apply_capability: None,
         };
         let port = port.clone();
+        let workspace = ports.workspace_id.clone();
         crate::PreparedTransactionV1::for_plan_content(apply, move || {
-            reproduce_plan(port.as_ref(), &payload, &spec)
+            reproduce_plan(port.as_ref(), &workspace, &payload, &spec)
                 .map_err(crate::TransactionError::PlanContent)
         })
         .map_err(|e| e.error_code())
@@ -138,11 +144,12 @@ pub(super) fn dispatch_apply(
 
 fn reproduce_plan(
     port: &dyn RoutingFactsPort,
+    workspace: &WorkspaceId,
     payload: &PlanContentApplyRequestV2,
     spec: &ChangeSpecV1,
 ) -> Result<TransactionPlanV1, ErrorCode> {
     let state = port
-        .plan_authoring_snapshot(&WorkspaceId::default(), &payload.change)
+        .plan_authoring_snapshot(workspace, &payload.change)
         .map_err(map_control_error)?;
     let reproduced = preview_plan_content(&payload.change, &state).map_err(map_preview_error)?;
     if reproduced.change_digest != payload.accept_digest
@@ -226,3 +233,6 @@ fn reproduce_plan(
     };
     Ok(plan)
 }
+
+#[cfg(test)]
+mod tests;

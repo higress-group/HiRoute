@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use hiroute_domain::ObservationChannel;
 
+pub use crate::{analysis::validate_native_continuation, query_v2::validate_run_link};
 pub use channel::{ConversationContentChannel, FactChannel, OfferOutcome};
 pub use hiroute_domain::{ObservationAckV2, ObservationNackDetailV1, ObservationNackV1};
 pub use lifecycle::BoundedLifecycleReceiverV2;

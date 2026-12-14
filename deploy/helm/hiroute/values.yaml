@@ -1,0 +1,69 @@
+# One release per namespace. Start at database and enable serving only after durable ACK acceptance.
+phase: database
+workspace: enterprise/main
+imagePullSecrets: []
+
+securityContext:
+  # HiRoute workloads only. false uses the image user and retains container hardening.
+  runAsNonRoot: true
+
+postgresql:
+  # Choose bundled or external explicitly. The unused mode's object must remain empty.
+  mode: ""
+  external: {} # host, port
+  bundled: {} # See examples/bundled.yaml for the locked image and storage settings.
+  database: hiroute_enterprise
+  schema: hiroute
+  migrationRole: hiroute_migration
+  runtimeRole: hiroute_runtime
+  migrationSecret: "" # password
+  runtimeSecret: "" # password
+  caConfigMap: "" # ca.pem
+  poolMaxSize: 8
+  acquireTimeoutMs: 1000
+  connectTimeoutMs: 2000
+  statementTimeoutMs: 10000
+
+bootstrap:
+  # Set a new run ID after any prerequisite stage has completed. Clear it after success.
+  runId: ""
+  activeDeadlineSeconds: 600
+
+management:
+  image: ""
+  imagePullPolicy: IfNotPresent
+  paused: false
+  tlsSecret: "" # tls.crt, tls.key
+  caConfigMap: "" # ca.pem (mounted by Gateway only)
+  rootsSecret: "" # protection.key, cursor.key
+  storage:
+    existingClaim: ""
+    storageClassName: ""
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 1Gi}
+  # The trusted WAL tool owns the external hiroute-wal-authority ConfigMap.
+  walAuthority: sync-only # sync-only, static, or reload
+
+gateway:
+  image: ""
+  imagePullPolicy: IfNotPresent
+  wal:
+    storageClassName: ""
+    size: 1Gi
+  replaySizeLimit: 512Mi
+  contentSizeLimit: 512Mi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "2", memory: 1Gi}
+
+redis:
+  url: "" # rediss://HOST:PORT/DB, without credentials
+  username: ""
+  prefix: ""
+  existingSecret: "" # password, ca.pem
+  contentEncryption:
+    enabled: false
+    existingSecret: "" # Separate Secret containing content.key
+  # Deprecated: a nonempty 0.1.x contentKeySecret still opts in to encryption.

@@ -1,0 +1,236 @@
+# Set the image and Redis endpoint/ACL identity before applying.
+# Managed Tier 2 uses the isolated content volume. Workspace capture defaults off.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hiroute-gateway
+  namespace: hiroute-system
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hiroute-gateway-config
+  namespace: hiroute-system
+data:
+  redis-url: rediss://redis.example.internal:6379/0
+  redis-username: hiroute-gateway
+  redis-prefix: 'hiroute:enterprise:main:'
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hiroute-gateway
+  namespace: hiroute-system
+spec:
+  # Stable in-cluster entry. Kubernetes routes new connections to Ready Pods.
+  # Host access on kind is documented in docs/enterprise-gateway-entry.zh-CN.md.
+  type: ClusterIP
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: hiroute-gateway
+  ports:
+    - name: http
+      port: 8317
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hiroute-gateway-headless
+  namespace: hiroute-system
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: hiroute-gateway
+  ports:
+    - name: http
+      port: 8317
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: hiroute-gateway
+  namespace: hiroute-system
+spec:
+  serviceName: hiroute-gateway-headless
+  replicas: 2
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: OnDelete
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hiroute-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hiroute-gateway
+    spec:
+      serviceAccountName: hiroute-gateway
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 130
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: hiroute-gateway
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: gateway
+          image: example.invalid/hiroute/gateway:REPLACE_WITH_MATCHING_BUILD
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          command: [/usr/local/bin/hirouted]
+          args:
+            - --role
+            - gateway
+            - --listen
+            - 0.0.0.0:8317
+            - --control-plane
+            - https://management.hiroute-system.svc:7443
+            - --control-plane-ca-file
+            - /var/run/hiroute/control/ca.pem
+            - --control-plane-token-file
+            - /var/run/hiroute/control/token
+            - --pod-namespace
+            - $(POD_NAMESPACE)
+            - --service-account
+            - $(SERVICE_ACCOUNT)
+            - --pod-name
+            - $(POD_NAME)
+            - --pod-uid
+            - $(POD_UID)
+            - --sync-workspace
+            - enterprise/main
+            - --wal-directory
+            - /var/lib/hiroute/wal/records
+            - --tier2-managed-content
+            - --tier2-content-directory
+            - /run/hiroute-content/spill
+            - --tier2-timeout-ms
+            - "5000"
+            - --redis-url
+            - $(REDIS_URL)
+            - --redis-username
+            - $(REDIS_USERNAME)
+            - --redis-password-file
+            - /var/run/hiroute/redis/password
+            - --redis-ca-file
+            - /var/run/hiroute/redis/ca.pem
+            - --redis-content-key-file
+            - /var/run/hiroute/redis-content/content.key
+            - --redis-prefix
+            - $(REDIS_PREFIX)
+          env:
+            - {name: HIROUTE_REPLAY_ROOT, value: /var/run/hiroute-replay/requests}
+            # Local evidence read by the existing trusted deployment operator.
+            - {name: HIROUTE_WAL_REGISTRATION_FILE, value: /var/lib/hiroute/wal/current-producer.json}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: SERVICE_ACCOUNT
+              valueFrom: {fieldRef: {fieldPath: spec.serviceAccountName}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_UID
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+            - name: REDIS_URL
+              valueFrom: {configMapKeyRef: {name: hiroute-gateway-config, key: redis-url}}
+            - name: REDIS_USERNAME
+              valueFrom: {configMapKeyRef: {name: hiroute-gateway-config, key: redis-username}}
+            - name: REDIS_PREFIX
+              valueFrom: {configMapKeyRef: {name: hiroute-gateway-config, key: redis-prefix}}
+          ports:
+            - {name: http, containerPort: 8317}
+          lifecycle:
+            preStop:
+              exec:
+                command: [/bin/sleep, "10"]
+          # Listener startup/liveness must not depend on Redis or snapshot freshness.
+          startupProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: {path: /_hiroute/ready, port: http}
+            periodSeconds: 3
+            timeoutSeconds: 1
+            failureThreshold: 1
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: wal, mountPath: /var/lib/hiroute/wal}
+            - {name: replay, mountPath: /var/run/hiroute-replay}
+            - {name: content, mountPath: /run/hiroute-content}
+            - {name: control-identity, mountPath: /var/run/hiroute/control, readOnly: true}
+            - {name: redis-content-key, mountPath: /var/run/hiroute/redis-content, readOnly: true}
+            - {name: redis-credentials, mountPath: /var/run/hiroute/redis, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: replay
+          emptyDir: {sizeLimit: 512Mi}
+        - name: content
+          emptyDir: {sizeLimit: 512Mi}
+        - name: control-identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: hiroute-management-ca
+                  items: [{key: ca.pem, path: ca.pem}]
+              - serviceAccountToken:
+                  audience: hiroute-control-v1
+                  expirationSeconds: 3600
+                  path: token
+        - name: redis-content-key
+          secret:
+            secretName: hiroute-redis-content-key
+            defaultMode: 0440
+            items: [{key: content.key, path: content.key}]
+        - name: redis-credentials
+          secret: {secretName: hiroute-redis-gateway, defaultMode: 0440}
+  volumeClaimTemplates:
+    - metadata:
+        name: wal
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: hiroute-gateway
+  namespace: hiroute-system
+spec:
+  # Voluntary eviction must leave one Ready replica. OnDelete replacements
+  # still require the operator to check readiness and fence the WAL holder.
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hiroute-gateway

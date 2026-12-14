@@ -903,6 +903,7 @@ pub(crate) fn command_request_schema(command_id: &str) -> &'static str {
         "sessions.list" => "hiroute.session-list-query/v1",
         "sessions.show" => "hiroute.session-lookup/v1",
         "sessions.receipt" => "hiroute.session-receipt-request/union",
+        "sessions.status" => "hiroute.session-store-status-query/union",
         "value.show" => "hiroute.observation.query/v2",
         "observation.plan-quality.samples"
         | "sessions.timeline"
@@ -993,7 +994,7 @@ pub(crate) fn command_response_schema(command_id: &str) -> &'static str {
         "sessions.list" => "hiroute.session-list/v1",
         "sessions.show" => "hiroute.session-detail/v1",
         "sessions.receipt" => "hiroute.session-receipt/union",
-        "sessions.status" => "hiroute.session-store-status/v1",
+        "sessions.status" => "hiroute.session-store-status/union",
         "value.show" => "hiroute.observation.value-report/v2",
         "observation.plan-quality.samples" => "hiroute.plan-quality-samples-page/v1",
         "sessions.timeline" => "hiroute.routing-timeline/v1",
@@ -1074,6 +1075,7 @@ pub(crate) fn command_stdin_channels(command_id: &str) -> &'static [&'static str
         "sessions.list"
         | "sessions.show"
         | "sessions.receipt"
+        | "sessions.status"
         | "value.show"
         | "observation.plan-quality.samples"
         | "sessions.timeline"
@@ -1198,7 +1200,8 @@ pub(crate) fn command_usage(command_id: &str, joined_path: &str) -> String {
         "sessions.timeline" => "hiroute sessions timeline <SESSION_ID> [--follow] [--after-watermark <WATERMARK>] [--limit <1..200>] --output json".to_owned(),
         "sessions.show" => "hiroute sessions show (<SESSION_ID> [--content <none|messages|messages-and-tools>] | --request-stdin) [--capability-fd <FD>] --non-interactive --output json".to_owned(),
         "agents.scan" => "hiroute agents scan [--request-stdin | --request-file <PATH>] --non-interactive --output json".to_owned(),
-        "system.status" | "agents.list" | "sessions.status" => {
+        "sessions.status" => "hiroute sessions status [--tier1-loss | --tier2-coverage | --request-stdin] [--capability-fd <FD>] --non-interactive --output json".to_owned(),
+        "system.status" | "agents.list" => {
             format!("hiroute {joined_path} [OPTIONS] --non-interactive --output json")
         }
         "setup.preview" => "hiroute setup preview [HUMAN OPTIONS] | --spec-stdin".to_owned(),
@@ -1265,6 +1268,7 @@ pub(crate) fn command_arguments(command_id: &str) -> String {
         "observation.plan-trust" | "observation.plan-trust.replay" => "Required --plan-id; optional --branch-id, --revision active|all|N, --from-ms, --to-ms, --group-by model|executor. Replay requires --thresholds-millis with 1–8 comma-separated values from 0 to 1000. A complete population above 50,000 stages or a query deadline returns retryable scope_too_large; reduce the scope where possible. Suggestions use the full retained active revision, with a post-announcement upward cohort. No settings change automatically.".to_owned(),
         "observation.plan-quality.samples" => "Provide at least --plan-id or --session-id. Use --competence below-floor|meets-floor to compare the latest reliable score with the floor saved for that stage, or --unrated for missing/partial scores. Score bounds remain strict open bounds. Detail filters do not alter full-scope summaries. The existing v2 query may opt in with include_routing_observations:true for retained applicability statistics. Omitted/false preserves released strict fields, authorization and cursor bindings. Counts and rates state retained coverage and actual applicability-request denominators. Facts are same-UID reads; protected evidence content is never returned.".to_owned(),
         "value.show" => "Human options use the current v2 value_report intent; defaults are the last seven days and separate totals for every currency. --group-by day returns UTC day buckets from the same snapshot. --request-stdin accepts strict v2 value, home_value or value_report intents. Same-UID reads retain known/unknown usage, amounts and coverage; missing values are never filled with zero.".to_owned(),
+        "sessions.status" => "Without options, read fact and content completeness. --tier1-loss reads the current management epoch's durable Tier 1 loss alerts. For continuation, pass {view: tier1_loss_alerts, after: <data.next>} through a JSON request source until data.next is absent. Exact counts measure missing stream sequences. possible_tail carries no count or sequence upper bound. Keep producer identity, PVC, raw declarations and durable watermarks for reconciliation. --tier2-coverage reads Tier 2 accounted-prefix coverage metadata for the current management workspace and accounting epoch, without bodies. Its default stream limit is 100; JSON {view: tier2_coverage, limit: 200} accepts limits 1..200 and no workspace, epoch, time or cursor override. Unknown gaps or an uncertain tail keep the coverage ratio unknown. truncated or gaps_truncated denotes a bounded report, not complete workspace coverage. Status views and JSON request sources cannot be mixed. Sequence and coverage counts cannot establish supplier usage or fees.".to_owned(),
         "sessions.show" => "Human options retain the v1 lookup and content defaults to none. Same-UID facts/timeline reads need no extra token; messages, tool content, catalog, ancestry, content pages, and search still require an exact protected capability.".to_owned(),
         "sessions.receipt" => "A positional RECEIPT_ID retains the released v1 RoutingReceipt lookup. JSON input accepts hiroute.observation.query/v2 with view facts, the exact logical request_id from the session timeline, limit and optional cursor. include_routing_observations:true adds bounded routing evidence; omission preserves released strict fields and cursor binding. Facts use same-UID Local Control; an explicitly supplied protected grant is still validated.".to_owned(),
         "setup.status" | "operations.get" | "operations.watch" | "operations.cancel" => "An exact typed resource ID is required; arbitrary storage keys and SQL are forbidden.".to_owned(),

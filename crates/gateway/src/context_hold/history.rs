@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::write_canonical_json_with_replay;
 use crate::content_ref::{ContentRef, ContentValueExt, JsonValueExt};
 use crate::replay::{ReplayStore, write_canonical_json};
-use crate::runtime_fingerprint::{DigestWriter, RuntimeHash};
+use crate::runtime_fingerprint::{DigestWriter, FingerprintMode, FingerprintStamp, RuntimeHash};
 use crate::server::core_runtime::model_ir::{
     CanonicalMessage, ContentPart, ImageSource, InstructionRole, MessageRole, ModelRequestIRV1,
     OpaqueProviderState, ResponsesReasoningEncryptedContentV1, ResponsesToolOrderEntryV1,
@@ -36,6 +36,7 @@ pub(crate) struct HistoryEvidence<'a> {
     semantic_request: Option<&'a ModelRequestIRV1>,
     key: [u8; 32],
     replay: Option<&'a ReplayStore>,
+    mode: FingerprintMode,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,20 +53,31 @@ pub(crate) struct HistoryDigests {
 
 /// Scan once for the bounded set of captured branch boundaries. Keep no
 /// transcript-sized index, and never use text similarity as parentage.
+#[cfg(test)]
 pub(crate) fn branch_anchors(
     request: &ModelRequestIRV1,
     key: &[u8; 32],
     replay: Option<&ReplayStore>,
     positions: &[usize],
 ) -> Option<super::HistoryAnchors> {
+    branch_anchors_with_mode(request, key, replay, positions, &FingerprintMode::Local)
+}
+
+pub(crate) fn branch_anchors_with_mode(
+    request: &ModelRequestIRV1,
+    key: &[u8; 32],
+    replay: Option<&ReplayStore>,
+    positions: &[usize],
+    mode: &FingerprintMode,
+) -> Option<super::HistoryAnchors> {
     if request.native_only || request.native_history.is_some() {
         request.native_history_layout()?;
     }
-    let mut encoder = Encoder::new(key, b"history-branch/v3", replay)?;
+    let mut encoder = Encoder::with_mode(key, b"history-branch/v3", replay, mode)?;
     // A previous raw JSON argument can still bind its exact request prefix.
     // It cannot prove equivalence with accepted canonical tool output or grant
     // provider affinity. Keep that weaker evidence local to branch lookup.
-    encoder.allow_raw_json = true;
+    encoder.allow_raw_json = matches!(mode, FingerprintMode::Local);
     // Request-local instructions and tool setup invalidate provider affinity,
     // not a witnessed predecessor in the actual conversation.
     encoder.items(request.messages.len())?;
@@ -88,8 +100,13 @@ pub(crate) fn branch_anchors(
 }
 
 impl<'a> HistoryEvidence<'a> {
+    pub(crate) fn fingerprint_stamp(&self) -> Option<FingerprintStamp> {
+        self.mode.stamp()
+    }
+
     pub(super) fn matches_request(&self, request: &ModelRequestIRV1, key: &[u8; 32]) -> bool {
-        std::ptr::eq(self.request, request) && &self.key == key
+        std::ptr::eq(self.request, request)
+            && (&self.key == key || matches!(self.mode, FingerprintMode::Shared(_)))
     }
 
     pub(super) fn matches_replay(&self, replay: &ReplayStore) -> bool {
@@ -118,7 +135,7 @@ impl<'a> HistoryEvidence<'a> {
 
     #[cfg(test)]
     pub(crate) fn branch_anchors(&self, positions: &[usize]) -> Option<super::HistoryAnchors> {
-        branch_anchors(self.request, &self.key, self.replay, positions)
+        branch_anchors_with_mode(self.request, &self.key, self.replay, positions, &self.mode)
     }
 
     /// Borrow a verified routing-only view without changing strict execution evidence.
@@ -151,7 +168,7 @@ impl<'a> HistoryEvidence<'a> {
         if self.request.native_only || self.request.native_history.is_some() {
             self.request.native_history_layout()?;
         }
-        let mut history = Encoder::new(
+        let mut history = Encoder::with_mode(
             &self.key,
             if self.request.native_only {
                 b"visible-history/v1/opaque-projection"
@@ -159,9 +176,14 @@ impl<'a> HistoryEvidence<'a> {
                 b"visible-history/v1/messages"
             },
             self.replay,
+            &self.mode,
         )?;
-        let mut semantic =
-            Encoder::new(&self.key, b"visible-history/v1/conversation", self.replay)?;
+        let mut semantic = Encoder::with_mode(
+            &self.key,
+            b"visible-history/v1/conversation",
+            self.replay,
+            &self.mode,
+        )?;
         history.items(self.request.messages.len())?;
         semantic.items(semantic_request.messages.len())?;
         let mut prefix_digest = match prefix_count {
@@ -247,15 +269,25 @@ pub(crate) fn visible_history<'a>(
     visible_history_with_replay(request, key, None)
 }
 
+#[cfg(test)]
 pub(crate) fn visible_history_with_replay<'a>(
     request: &'a ModelRequestIRV1,
     key: &[u8; 32],
     replay: Option<&'a ReplayStore>,
 ) -> Option<HistoryEvidence<'a>> {
+    visible_history_with_mode(request, key, replay, &FingerprintMode::Local)
+}
+
+pub(crate) fn visible_history_with_mode<'a>(
+    request: &'a ModelRequestIRV1,
+    key: &[u8; 32],
+    replay: Option<&'a ReplayStore>,
+    mode: &FingerprintMode,
+) -> Option<HistoryEvidence<'a>> {
     if request.native_only {
         return None;
     }
-    observed_history_with_replay(request, key, replay)
+    observed_history_with_mode(request, key, replay, mode)
 }
 
 /// Actual known messages can support uncertain task capture without claiming
@@ -265,9 +297,19 @@ pub(crate) fn observed_history_with_replay<'a>(
     key: &[u8; 32],
     replay: Option<&'a ReplayStore>,
 ) -> Option<HistoryEvidence<'a>> {
+    observed_history_with_mode(request, key, replay, &FingerprintMode::Local)
+}
+
+pub(crate) fn observed_history_with_mode<'a>(
+    request: &'a ModelRequestIRV1,
+    key: &[u8; 32],
+    replay: Option<&'a ReplayStore>,
+    mode: &FingerprintMode,
+) -> Option<HistoryEvidence<'a>> {
     #[cfg(test)]
     SETUP_MEASUREMENT_COUNT.with(|count| count.set(count.get() + 1));
-    let mut instructions = Encoder::new(key, b"visible-history/v1/instructions", replay)?;
+    let mut instructions =
+        Encoder::with_mode(key, b"visible-history/v1/instructions", replay, mode)?;
     instructions.items(request.instructions.len())?;
     instructions.usize(request.instructions.len());
     for instruction in &request.instructions {
@@ -412,6 +454,7 @@ pub(crate) fn observed_history_with_replay<'a>(
         semantic_request: None,
         key: *key,
         replay,
+        mode: mode.clone(),
     })
 }
 
@@ -530,6 +573,7 @@ fn native_tool_extensions(
 
 struct Encoder<'a> {
     mac: RuntimeHash,
+    mode: FingerprintMode,
     replay: Option<&'a ReplayStore>,
     valid: bool,
     budget: FingerprintBudget,
@@ -539,12 +583,27 @@ struct Encoder<'a> {
 }
 
 impl<'a> Encoder<'a> {
+    #[cfg(test)]
     fn new(key: &[u8; 32], domain: &[u8], replay: Option<&'a ReplayStore>) -> Option<Self> {
-        let mut mac = RuntimeHash::new();
-        frame(&mut mac, b"instance", key);
+        Self::with_mode(key, domain, replay, &FingerprintMode::Local)
+    }
+
+    fn with_mode(
+        key: &[u8; 32],
+        domain: &[u8],
+        replay: Option<&'a ReplayStore>,
+        mode: &FingerprintMode,
+    ) -> Option<Self> {
+        let mut mac = RuntimeHash::with_mode(mode);
+        // Shared evidence is keyed by its pinned generation, never a local
+        // Store nonce that changes across processes or replicas.
+        if matches!(mode, FingerprintMode::Local) {
+            frame(&mut mac, b"instance", key);
+        }
         frame(&mut mac, b"domain", domain);
         Some(Self {
             mac,
+            mode: mode.clone(),
             replay,
             valid: true,
             budget: FingerprintBudget::default(),
@@ -583,17 +642,17 @@ impl<'a> Encoder<'a> {
 
     fn bytes(&mut self, value: &[u8]) {
         if self.charge(value.len().saturating_add(32)) {
-            let digest = match self.replay {
-                Some(replay) => replay.runtime_bytes_fingerprint(value),
-                None => RuntimeHash::digest(value),
-            };
+            let digest = self.mode.bytes(self.replay, value);
             self.content_digest(value.len() as u64, digest);
         }
     }
 
     fn content_digest(&mut self, length: u64, digest: [u8; 32]) {
         frame(&mut self.mac, b"byte-length", &length.to_be_bytes());
-        frame(&mut self.mac, b"content-md5/v1", &digest[..16]);
+        match self.mode {
+            FingerprintMode::Local => frame(&mut self.mac, b"content-md5/v1", &digest[..16]),
+            FingerprintMode::Shared(_) => frame(&mut self.mac, b"content-hmac-sha256/v1", &digest),
+        }
     }
 
     fn string(&mut self, value: &str) {
@@ -654,7 +713,7 @@ impl<'a> Encoder<'a> {
         }
         self.tag(b"json");
         let referenced = self.budget.json(value)?;
-        let mut writer = DigestWriter::new();
+        let mut writer = DigestWriter::with_mode(&self.mode);
         if referenced {
             write_canonical_json_with_replay(&mut writer, value, self.replay?)?;
         } else {
@@ -673,7 +732,7 @@ impl<'a> Encoder<'a> {
         ) {
             return None;
         }
-        let digest = self.replay?.runtime_fingerprint(reference).ok()?;
+        let digest = self.mode.reference(self.replay?, reference)?;
         self.content_digest(reference.byte_len(), digest);
         Some(())
     }
@@ -1619,3 +1678,7 @@ mod tests {
         assert_ne!(base_digest, digest(&cache));
     }
 }
+
+#[cfg(test)]
+#[path = "history_strong_tests.rs"]
+mod strong_tests;

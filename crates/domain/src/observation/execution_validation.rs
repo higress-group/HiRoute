@@ -17,8 +17,36 @@ impl ExecutionFactEnvelopeV1 {
     }
 
     fn validate_contract(&self, allow_persisted_v1: bool) -> Result<(), ExecutionFactError> {
-        let current_wire = self.schema_version == EXECUTION_FACT_SCHEMA_V2
-            && self.schema_digest.as_str() == EXECUTION_FACT_PORT_DIGEST_V2;
+        let failure_reason_wire = self.schema_version == EXECUTION_FACT_SCHEMA_V2
+            && self.schema_digest.as_str() == EXECUTION_FACT_PORT_DIGEST_WITH_FAILURE_REASON;
+        if !failure_reason_wire
+            && matches!(
+                &self.fact,
+                ExecutionFactV1::RequestFinished {
+                    failure_reason: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(ExecutionFactError::InvalidFact);
+        }
+        let content_capture_wire = failure_reason_wire
+            || (self.schema_version == EXECUTION_FACT_SCHEMA_V2
+                && self.schema_digest.as_str() == EXECUTION_FACT_PORT_DIGEST_WITH_CONTENT_CAPTURE);
+        let current_wire = content_capture_wire
+            || (self.schema_version == EXECUTION_FACT_SCHEMA_V2
+                && self.schema_digest.as_str() == EXECUTION_FACT_PORT_DIGEST_V2);
+        if !content_capture_wire
+            && matches!(
+                &self.fact,
+                ExecutionFactV1::RequestFinished {
+                    content_capture_enabled: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(ExecutionFactError::InvalidFact);
+        }
         let persisted_pre_expanded_membership = allow_persisted_v1
             && self.schema_version == EXECUTION_FACT_SCHEMA_V2
             && self.schema_digest.as_str() == PRE_EXPANDED_HISTORY_MEMBERSHIP_DIGEST;
@@ -471,12 +499,18 @@ impl ExecutionFactV1 {
                 Ok(())
             }
             Self::RequestFinished {
+                outcome,
                 attempts_started,
                 attempts_finished,
                 accepted_attempt_ordinal,
+                failure_reason,
                 ..
             } => {
-                if attempts_finished > attempts_started
+                if failure_reason.as_ref().is_some_and(|reason| {
+                    *outcome != ExecutionRequestOutcomeV1::Failed
+                        || *attempts_started != 0
+                        || ObservationRequestFailureReasonV1::from_code(reason).is_none()
+                }) || attempts_finished > attempts_started
                     || accepted_attempt_ordinal
                         .is_some_and(|value| value == 0 || value > *attempts_started)
                 {

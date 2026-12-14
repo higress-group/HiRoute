@@ -19,6 +19,25 @@ pub enum HttpProtocol {
     Http2,
 }
 
+/// A concrete local transport completed this request's write boundary.
+/// This never proves peer receipt, application reads, or tool execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResponseWriteCompletion {
+    Http1Chunked,
+    Http1ContentLength,
+    Http2EndStream,
+}
+
+impl ResponseWriteCompletion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Http1Chunked => "http1_chunked_terminal",
+            Self::Http1ContentLength => "http1_content_length",
+            Self::Http2EndStream => "http2_end_stream",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayRequestHead {
     pub method: Method,
@@ -112,6 +131,13 @@ pub trait GatewaySession: Send {
         body: Bytes,
         end_stream: bool,
     ) -> Result<(), TransportError>;
+    /// Optional request-local proof. Queue admission alone is insufficient.
+    /// Embedding transports retain forwarding without asserting this fact.
+    async fn response_write_completion(
+        &mut self,
+    ) -> Result<Option<ResponseWriteCompletion>, TransportError> {
+        Ok(None)
+    }
     /// Moves the charge into the wire Bytes owner, so codec clones retain the
     /// budget reservation until the final clone is actually released.
     async fn write_response_body_charged(

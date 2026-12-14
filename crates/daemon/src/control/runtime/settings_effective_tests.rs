@@ -86,6 +86,8 @@ fn record(
             attempts_finished: 0,
             accepted_attempt_ordinal: None,
             facts_completeness: FactsCompleteness::Unknown,
+            failure_reason: None,
+            content_capture_enabled: None,
         },
     );
     event.trust = trust.clone();

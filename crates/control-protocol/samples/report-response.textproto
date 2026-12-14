@@ -1,0 +1,7 @@
+control_epoch: "sample-control-epoch"
+batch_id: "sample-batch-1"
+committed {
+  producer_epoch: "sample-old-process-epoch"
+  stream: USAGE_STREAM_EXECUTION_FACT
+  through_sequence: 1
+}

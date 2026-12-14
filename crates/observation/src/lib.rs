@@ -21,7 +21,7 @@ pub mod valuation;
 pub mod value;
 pub mod writer;
 
-pub use content::DigestAuthority;
+pub use content::{ContentDigestAccumulator, DigestAuthority, decode_canonical_content_bytes};
 pub use store::LocalObservationStore;
 
 #[cfg(feature = "test-support")]

@@ -1,4 +1,4 @@
-use super::auth::{AuthError, ConsoleAuth};
+use super::auth::{AuthError, ConsoleAuth, with_auth};
 use hiroute_client_core::Client;
 use hiroute_diagnostics::context::DiagnosticHandle;
 use hiroute_product_session::{
@@ -47,17 +47,26 @@ impl Context {
             diagnostics,
         }
     }
+    pub(super) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
     pub async fn command(
         &self,
         name: &str,
         args: serde_json::Value,
-        auth: &Mutex<ConsoleAuth>,
+        auth: &Arc<Mutex<ConsoleAuth>>,
     ) -> Result<serde_json::Value, hiroute_product_session::failure::DesktopFailure> {
+        // The synchronous confirmation callback must hand its worker slot back
+        // while the blocking pool checks and audits session expiry.
         let active = || {
-            self.active.load(Ordering::Acquire)
-                && auth
-                    .lock()
-                    .is_ok_and(|mut a| a.session_active(&self.session_id))
+            self.is_active()
+                && tokio::task::block_in_place(|| {
+                    let session_id = self.session_id.clone();
+                    tokio::runtime::Handle::current()
+                        .block_on(with_auth(auth, move |a| Ok(a.session_active(&session_id))))
+                        .is_ok_and(|active| active)
+                })
         };
         if !active() {
             return Err("CONSOLE_AUTH_REQUIRED".into());
@@ -190,6 +199,43 @@ mod tests {
             Ok(())
         }
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn command_checks_session_revocation_without_a_listener() {
+        let root = tempfile::tempdir().unwrap();
+        let mut auth = ConsoleAuth::open(root.path()).unwrap();
+        let target = super::super::auth::LaunchTarget::new("127.0.0.1:5838".parse().unwrap(), true);
+        let code = auth.create_launch(target.clone()).unwrap();
+        let peer = "127.0.0.1".parse().unwrap();
+        let exchange = auth.exchange_launch(&code, peer, &target.origin).unwrap();
+        let auth = Arc::new(Mutex::new(auth));
+        let context = Context::new(
+            exchange.session.id,
+            "1234567890abcdef".into(),
+            Client::new(
+                "test",
+                hiroute_client_core::LocalEndpoint::from_runtime_root(root.path()),
+            ),
+            Arc::new(Authority::default()),
+            DiagnosticHandle::noop(),
+        );
+        let command = || context.command("stop_observing", serde_json::json!({}), &auth);
+        assert!(command().await.is_ok());
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            format!("Bearer {}", exchange.bearer).parse().unwrap(),
+        );
+        with_auth(&auth, move |auth| auth.logout(&headers, peer))
+            .await
+            .unwrap();
+        assert!(matches!(
+            command().await,
+            Err(hiroute_product_session::failure::DesktopFailure::Native { code })
+                if code == "CONSOLE_AUTH_REQUIRED"
+        ));
+    }
+
     #[tokio::test]
     async fn idle_eviction_expires_confirmations_and_releases_only_owned_inputs() {
         let root = tempfile::tempdir().unwrap();

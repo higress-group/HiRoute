@@ -93,6 +93,7 @@ impl RequestObservation {
         start: Option<usize>,
         current: Option<usize>,
         turn_anchor: Option<String>,
+        inherited: bool,
     ) {
         let boundary_verified = start.is_some();
         let activity = if let Some(start) = start {
@@ -108,6 +109,13 @@ impl RequestObservation {
                 })
                 .map_or(0, |index| index + 1);
             current.filter(|index| *index >= tail).unwrap_or(tail)
+        };
+        // A carried User can be retained as context after a rebuild, but
+        // cannot become the original source of the inherited occurrence.
+        let activity = if inherited {
+            activity.max(current.map_or(0, |index| index.saturating_add(1)))
+        } else {
+            activity
         };
         let start = start.unwrap_or(0).min(request.messages.len());
         let _ = self.inner.input_capture.set(InputCaptureSelection {
@@ -139,6 +147,7 @@ impl RequestObservation {
                     m.role == crate::server::core_runtime::model_ir::MessageRole::User
                 }),
                 None,
+                false,
             );
         }
         let start = self.inner.input_capture.get().map_or(0, |s| s.start);
@@ -362,6 +371,10 @@ impl RequestObservation {
 }
 
 impl ContentWorkProducer {
+    pub(super) fn is_idle(&self) -> bool {
+        self.shared.get().is_none_or(|queue| queue.is_idle())
+    }
+
     pub(super) fn prepare(&self, content: &ChannelProducer) {
         let _ = self.queue(content);
     }

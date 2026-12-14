@@ -26,9 +26,11 @@ CLI reference: https://hiroute.ai/en/docs/cli/
 
 Follow the guide for the requested installation or checks. On Omarchy, follow the signed package verification and installation steps from the Omarchy download section. Once installed, help me enable the built-in management Skill under “Agent → HiRoute management → Enable” for further configuration: https://hiroute.ai/en/docs/#management-skill
 
-Command pointers (choose only what the goal needs; prefix each with hiroute):
+Use the CLI or Console as indicated below. Prefix CLI commands with hiroute.
 - Start and inspect the service: service start · service status · system status
 - Configure and open browser management: console init · console open
+- Change managed workspace content capture using Gateway configuration → Workspace content capture in the enterprise Console. Upstream raw body capture is a separate opt-in switch there, default Off. Set its request and response body limits independently and select Save body limits. In Sessions, select a request and open Run record → Upstream raw bodies to inspect its attempts or download exact retained bytes. Check the saved policy and its propagation status in the Console.
+- Browse the enterprise catalog in the Web UI: Home → New models · Models → Browse all model information
 - Discover targets and next steps: quickstart · schema list
 - Enable management, then configure models and routes: agents connect preview --management enable → agents connect apply · compute · routing
 
@@ -85,6 +87,18 @@ hiroute console init --mode loopback --port 5838
 For access from another computer, use `--mode network --listen 192.0.2.10 --port 5838 --allow-plaintext-network`, replacing the example IP with the host's reachable address. Wildcard binds such as `0.0.0.0` also require `--advertise-address IP`. The equivalent installer flags use the `--console-` prefix; plaintext consent remains `--allow-plaintext-network`. Upgrades without these options preserve the existing configuration.
 
 After service startup, `hiroute console open` prints a two-minute, single-use login URL for the actual local or remote listener. Open it on your computer; a server needs no desktop. The command never starts listening. Desired changes require a service restart. HTTP remote sessions display an unencrypted-traffic warning. Named CLI-created access tokens remain available for repeated login. See the [console guide](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md).
+
+Enterprise builds also provide a foreground management role with a PostgreSQL workspace. To sign in through a reverse proxy, set `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` to its exact origin in the management daemon environment and use a named console token. [Enterprise management startup](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.md#enterprise-management-process)
+
+On a deployment prepared for managed capture, an administrator can open **Gateway configuration → Workspace content capture** to turn request and response body capture on or off. The workspace policy defaults to Off. Saving requires neither Gateway registration nor a restart. Gateways apply the policy after syncing, and the Console shows the saved policy with application still unverified. Static deployments show the toggle as unavailable. [Workspace content capture](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#workspace-content-capture)
+
+For original upstream bodies, use **Gateway configuration → Upstream raw body capture → Turn capture on**. This independent switch defaults to Off and continuously captures each upstream attempt while enabled, including fallback and SSE. Open **Sessions → select a request → Run record → Upstream raw bodies**, then expand the request or response. Each direction shows retained and observed byte counts and whether capture was complete, incomplete, or truncated. Inspect formatted JSON or individual SSE events, and switch to **Raw text** for the original framing. Binary or non-UTF-8 bodies show a hex preview. **Download retained bytes** saves the exact bytes still available, including binary bytes and truncated portions. Missing bodies may be uncaptured, pending, expired or deleted. Turning capture off keeps existing evidence subject to retention and session deletion. Bodies can contain sensitive content. [Upstream raw body capture](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#upstream-raw-body-capture)
+
+Under **Upstream raw body capture**, set the request and response body limits separately to whole values from 256 to 1024 KiB, then select **Save body limits**. Both default to 256 KiB. Newly admitted requests use the limits after their Gateway syncs. Larger text bodies preview the first 256 KiB, and downloads include all retained bytes. Upstream bodies have their own expiry and default to seven days. Queue pressure or a prolonged reporting outage can leave an attempt without a raw record.
+
+On the enterprise management console Home page, **New models** shows announcements from the management service's catalog when available. Select **Workspace models → View models**, then **Browse all model information** to search and filter official model, provider, product, price and source records. You can browse before adding a workspace connection.
+
+With write access, use **Add models** to create a new API connection. New connections use the cluster network in Direct mode. To maintain a saved Native API connection, select it on **Models** and recheck it. Saving uses the revision captured for the check. Reload the connection if another administrator has changed it. Connection details show the saved network policy when it is known. To confirm live health, check the Gateway deployment. Open **Agent** to view configuration and tasks. Discovery, recovery and task results show which data must be read on a workstation. Apply local configuration changes on that workstation.
 
 ## 2. Start the service explicitly
 
@@ -147,7 +161,7 @@ Writes follow one safety pattern: read schema and options, perform a bounded tes
 
 ## 4. Configure models, routes and Agents
 
-With the Web UI open, follow [Quickstart](/en/docs/#management-skill) to enable the built-in management Skill under “Agent → HiRoute management,” then let your Agent configure models and routes. All paths, Agent installations and native files belong to the service host, including when your browser runs on another computer. Desktop-only controls such as application updates and login-start settings are absent.
+In the standalone role-all Web UI, follow [Quickstart](/en/docs/#management-skill) to enable the built-in management Skill under “Agent → HiRoute management,” then let your Agent configure models and routes. All paths, Agent installations and native files belong to the service host, including when your browser runs on another computer. Desktop-only controls such as application updates and login-start settings are absent.
 
 For terminal or automation use, build the first route through the CLI in this order:
 
@@ -167,9 +181,9 @@ Task history in the UI and `worker list`, `worker status` and `worker result` in
 
 ## Model information updates
 
-The local service automatically retrieves model
-information over HTTPS from `hiroute.ai` and validates its content. The same setting applies to Desktop, the web console,
-and standalone use. Requests include no account, installation or usage identifiers.
+The standalone role-all service automatically retrieves model information over HTTPS from
+`hiroute.ai` and validates its content. Desktop and the role-all Web UI share that setting.
+Automatic retrieval requests include no account, installation or usage identifiers.
 Retrieval does not call a model or test a connection. Before the first publication,
 the service continues with its built-in model catalog.
 

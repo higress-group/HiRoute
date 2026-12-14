@@ -32,12 +32,16 @@ pub(crate) mod agent_removal;
 #[cfg(test)]
 mod capacity_tests;
 mod decision_diagnostics;
+pub(crate) mod enterprise;
+pub(crate) mod enterprise_observation;
 #[cfg(any(unix, windows))]
 mod managed;
 pub(crate) mod runtime;
 
 #[cfg(any(unix, windows))]
 pub(crate) use managed::start_control_with_agent_grants;
+#[cfg(any(unix, windows))]
+pub(crate) use managed::start_management_control;
 #[cfg(any(unix, windows))]
 pub use managed::{ManagedControlError, ManagedControlHandle, ManagedControlPhase, start_control};
 pub use runtime::ProductionControlRuntime;

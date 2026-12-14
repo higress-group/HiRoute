@@ -38,11 +38,35 @@ pub(super) struct CallDiagnostic {
     finished: bool,
 }
 
+// One probe can try several admitted credentials. Each exchange keeps its own
+// request token and child span; concurrent probes of one revision stay distinguishable.
+tokio::task_local! { static PROBE: DiagnosticContext; }
+
+impl super::ProductionGatewayRuntime {
+    pub async fn test_classifier_probe(
+        &self,
+        mode: &hiroute_domain::ComplexityClassifierModeV1,
+        context: &DiagnosticContext,
+    ) -> (
+        Result<super::ClassifierDiagnosticOutcome, ClassifierDiagnosticError>,
+        Option<hiroute_domain::CanonicalDigest>,
+        Option<super::ClassifierNetworkDiagnostic>,
+    ) {
+        PROBE
+            .scope(
+                context.clone(),
+                self.test_classifier_decision_with_network(mode),
+            )
+            .await
+    }
+}
+
 impl CallDiagnostic {
     pub(super) fn new(
         context: DiagnosticContext,
         service: Option<&hiroute_domain::DecisionServiceRevisionV1>,
     ) -> Self {
+        let context = PROBE.try_with(DiagnosticContext::child).unwrap_or(context);
         let mut final_event = wire_diagnostic::response(&HeaderMap::new(), 0, &context);
         final_event.http_status = None;
         final_event.request_kind = Some(WireRequestKind::DecisionService);

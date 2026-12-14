@@ -12,7 +12,7 @@ use hiroute_application_api::{
     SetupRequestV1, WORKER_SETTINGS_GET_OPERATION_V1, WORKER_SETTINGS_SET_OPERATION_V1,
     command_by_id, command_by_operation, release_manifest, reserved_operation,
 };
-use hiroute_domain::{ObservationQueryError, WorkspaceId};
+use hiroute_domain::ObservationQueryError;
 use serde_json::{Value, json};
 
 pub mod agent_connection;
@@ -63,6 +63,13 @@ impl ApplicationService {
         Self { ports: Some(ports) }
     }
 
+    fn routing_in_workspace(
+        &self,
+    ) -> Option<(&hiroute_domain::WorkspaceId, &dyn control::RoutingFactsPort)> {
+        let ports = self.ports.as_ref()?;
+        Some((&ports.workspace_id, ports.routing.as_deref()?))
+    }
+
     pub fn dispatch(&self, request: LocalControlRequestV2) -> MachineEnvelopeV2<Value> {
         if !matches!(request.schema_version.major, 1 | 2) || request.schema_version.minor != 0 {
             return failed(ErrorCode::SchemaIncompatible, request.request_id);
@@ -111,7 +118,7 @@ impl ApplicationService {
                 Value::Bool(
                     self.ports
                         .as_ref()
-                        .is_some_and(|ports| ports.role_all_ready),
+                        .is_some_and(|ports| ports.role == control::ControlRole::All),
                 ),
                 Some(request.request_id),
             );
@@ -191,10 +198,10 @@ impl ApplicationService {
                 if request.protected_grant.is_some() {
                     return failed(ErrorCode::CapabilityDenied, request.request_id);
                 }
-                let Some(port) = self.ports.as_ref().and_then(|p| p.routing.as_deref()) else {
+                let Some((workspace, port)) = self.routing_in_workspace() else {
                     return failed(ErrorCode::DaemonUnavailable, request.request_id);
                 };
-                match port.decision_services(&WorkspaceId::default()) {
+                match port.decision_services(workspace) {
                     Ok(services) => succeeded(
                         hiroute_application_api::DecisionServicesListV1 { services },
                         request.request_id,
@@ -301,14 +308,14 @@ impl ApplicationService {
         let Some(ports) = self.ports.as_ref() else {
             return failed(ErrorCode::DaemonUnavailable, request.request_id);
         };
-        let workspace = WorkspaceId::default();
-        let observation_available = ports.observation.get_status(&workspace).is_ok();
+        let workspace = &ports.workspace_id;
+        let observation_available = ports.observation.get_status(workspace).is_ok();
         match control::system_status(
             ports.control.as_ref(),
             ports.discovery.as_ref(),
-            &workspace,
+            workspace,
             observation_available,
-            ports.role_all_ready,
+            ports.role,
         ) {
             Ok(status) => succeeded(status, request.request_id),
             Err(error) => failed(map_control_error(error), request.request_id),
@@ -433,7 +440,7 @@ impl ApplicationService {
         match setup::preview(
             ports.control.as_ref(),
             ports.discovery.as_ref(),
-            &WorkspaceId::default(),
+            &ports.workspace_id,
             spec,
         ) {
             Ok(preview) if preview.applicable => succeeded(preview, request.request_id),
@@ -481,7 +488,7 @@ impl ApplicationService {
         };
         if let Err(error) = ports.control.validate_protected_capability(
             &grant.capability,
-            &WorkspaceId::default(),
+            &ports.workspace_id,
             grant.principal_kind,
             "ApplySetup",
             &apply.accept_digest,
@@ -492,7 +499,7 @@ impl ApplicationService {
         let preview = match setup::preview(
             ports.control.as_ref(),
             ports.discovery.as_ref(),
-            &WorkspaceId::default(),
+            &ports.workspace_id,
             apply.spec,
         ) {
             Ok(preview) => preview,
@@ -551,13 +558,13 @@ impl ApplicationService {
             Ok(digest) => digest,
             Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
         };
-        let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+        let revisions = match ports.control.snapshot(&ports.workspace_id) {
             Ok(snapshot) => snapshot.revisions,
             Err(error) => return failed(map_control_error(error), request.request_id),
         };
         if let Err(error) = ports.control.validate_protected_capability(
             &grant.capability,
-            &WorkspaceId::default(),
+            &ports.workspace_id,
             grant.principal_kind,
             "CancelOperation",
             &digest,
@@ -591,14 +598,14 @@ impl ApplicationService {
                     Ok(digest) => digest,
                     Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
                 };
-                let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+                let revisions = match ports.control.snapshot(&ports.workspace_id) {
                     Ok(snapshot) => snapshot.revisions,
                     Err(error) => return failed(map_control_error(error), request.request_id),
                 };
                 if let Some(grant) = request.protected_grant.as_ref() {
                     if let Err(error) = ports.control.validate_protected_capability(
                         &grant.capability,
-                        &WorkspaceId::default(),
+                        &ports.workspace_id,
                         grant.principal_kind,
                         "CheckAgentConnection",
                         &digest,
@@ -649,7 +656,7 @@ impl ApplicationService {
                 }
                 if let Err(error) = ports.control.consume_agent_live_check_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     &digest,
                     &revisions,
@@ -740,14 +747,14 @@ impl ApplicationService {
             Ok(digest) => digest,
             Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
         };
-        let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+        let revisions = match ports.control.snapshot(&ports.workspace_id) {
             Ok(snapshot) => snapshot.revisions,
             Err(error) => return failed(map_control_error(error), request.request_id),
         };
         if let Some(grant) = request.protected_grant.as_ref()
             && let Err(error) = ports.control.validate_protected_capability(
                 &grant.capability,
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 grant.principal_kind,
                 "TestClassifierDecision",
                 &digest,
@@ -779,6 +786,7 @@ impl ApplicationService {
             ports.clock.clone(),
             ports.value_scope.clone(),
         )
+        .with_workspace(ports.workspace_id.clone())
         .with_prices(ports.prices.clone())
         .with_routing(ports.routing.clone());
         let read_details = (request.payload.get("schema").and_then(Value::as_str)
@@ -829,7 +837,11 @@ impl ApplicationService {
             ObservationOperation::DeleteApply => {
                 control.delete_apply(request.protected_grant.as_ref(), request.payload)
             }
-            ObservationOperation::Status => control.status(request.protected_grant.as_ref()),
+            ObservationOperation::Status => control.status(
+                request.principal.kind,
+                request.protected_grant.as_ref(),
+                request.payload,
+            ),
             ObservationOperation::Value => {
                 control.value(request.protected_grant.as_ref(), request.payload)
             }

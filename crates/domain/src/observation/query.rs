@@ -292,6 +292,16 @@ pub trait ObservationQueryPort: Send + Sync {
         Err(ObservationQueryError::Unavailable)
     }
 
+    /// Management-only distributed cleanup read; local deployments have no
+    /// cross-replica deletion obligations and retain their existing response.
+    fn session_deletion_progress(
+        &self,
+        _principal: &ObservationPrincipalV1,
+        _operation_id: &str,
+    ) -> Result<Option<super::DistributedSessionDeletionProgressV1>, ObservationQueryError> {
+        Err(ObservationQueryError::Unavailable)
+    }
+
     fn observed_trust_cost(
         &self,
         _reader: &super::ObservationReaderContext,
@@ -491,6 +501,25 @@ pub trait ObservationQueryPort: Send + Sync {
         workspace_id: &WorkspaceId,
         query: &ValueQueryV1,
     ) -> Result<ValueViewV1, ObservationQueryError>;
+
+    /// Management-only evidence for the authenticated workspace and active accounting epoch.
+    fn tier1_loss_alerts(
+        &self,
+        _workspace: &WorkspaceId,
+        _query: &super::Tier1LossQueryV1,
+    ) -> Result<super::Tier1LossPageV1, ObservationQueryError> {
+        Err(ObservationQueryError::Unavailable)
+    }
+
+    /// Management-only coverage; unsupported stores must not fabricate completeness.
+    fn tier2_coverage(
+        &self,
+        _reader: &super::ObservationReaderContext,
+        _query: &super::Tier2CoverageQueryV1,
+        _now_ms: i64,
+    ) -> Result<super::Tier2CoverageReportV1, ObservationQueryError> {
+        Err(ObservationQueryError::Unavailable)
+    }
 
     fn get_status(
         &self,

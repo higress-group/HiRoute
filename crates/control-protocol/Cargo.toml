@@ -1,0 +1,26 @@
+[package]
+name = "hiroute-control-protocol"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared enterprise Gateway control-plane gRPC contract"
+
+[dependencies]
+hiroute-application = { path = "../application" }
+hiroute-domain = { path = "../domain" }
+prost = "=0.14.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tonic = { version = "=0.14.9", features = ["tls-ring"] }
+tonic-prost = "=0.14.9"
+
+[build-dependencies]
+protoc-bin-vendored = "=3.3.0"
+tonic-prost-build = "=0.14.9"
+
+[dev-dependencies]
+tokio.workspace = true
+tokio-stream = { version = "=0.1.19", features = ["net"] }

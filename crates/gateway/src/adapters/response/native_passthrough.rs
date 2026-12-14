@@ -65,6 +65,14 @@ pub(crate) struct NativeResponseProjector {
 }
 
 impl NativeResponseProjector {
+    pub(crate) fn with_fingerprint_mode(
+        mut self,
+        mode: &crate::runtime_fingerprint::FingerprintMode,
+    ) -> Self {
+        self.state.fingerprint_mode = mode.clone();
+        self
+    }
+
     pub(crate) fn with_function_encoding(
         mut self,
         projection: super::super::FunctionEncodingProjection,
@@ -202,6 +210,7 @@ impl NativeResponseProjector {
             budget: budget.clone(),
             framer,
             state: ProjectionState {
+                fingerprint_mode: Default::default(),
                 standard_responses_json: super::super::responses_dialect::standard_json(profile),
                 function_encodings: BTreeMap::new(),
                 function_encoding_projection: Default::default(),
@@ -361,6 +370,7 @@ struct ResponseItemEvidence {
 }
 
 pub(super) struct ProjectionState {
+    fingerprint_mode: crate::runtime_fingerprint::FingerprintMode,
     standard_responses_json: bool,
     function_encoding_projection: super::super::FunctionEncodingProjection,
     function_encodings: BTreeMap<u32, Option<[u8; 32]>>,
@@ -665,7 +675,7 @@ impl ProjectionState {
         response: &Map<String, Value>,
         streamed: bool,
     ) -> Option<ChargedToolBatch> {
-        let batch = DeliveredToolBatch::from_completed_output(
+        let batch = DeliveredToolBatch::from_completed_output_with_mode(
             response.get("output")?.as_array()?,
             |index| {
                 !streamed
@@ -674,6 +684,7 @@ impl ProjectionState {
                         .get(&(index as u32))
                         .is_some_and(|item| item.done.is_some())
             },
+            &self.fingerprint_mode,
         )?;
         let charge = self
             .budget
@@ -1367,3 +1378,7 @@ impl ProjectionState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "native_passthrough_strong_tests.rs"]
+mod strong_tests;

@@ -7,6 +7,12 @@ use thiserror::Error;
 
 use super::ExecutionScope;
 
+// The lease API already exposes these types; consumers can implement guards
+// without taking a second direct dependency on gateway-core.
+pub use hiroute_gateway_core::runtime::attempt::{
+    AttemptError as RequestSendError, RequestSendGuard,
+};
+
 pub struct CredentialLeaseRequest<'a> {
     /// Frozen routing identity for observations, independent of source membership.
     pub execution_binding_id: &'a str,
@@ -50,7 +56,8 @@ pub struct CredentialLease {
     authorization: Arc<dyn CredentialAuthorizationCapability>,
     authorization_header: Option<HeaderName>,
     transport_override: Option<CredentialTransportOverride>,
-    spend: Option<Arc<dyn hiroute_domain::KeySpendAuthorityV1>>,
+    spend: Option<Arc<dyn super::AsyncKeySpendAuthority>>,
+    send_guard: Option<Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendGuard>>,
 }
 
 /// Request-scoped target supplied by a trusted managed connector authority.
@@ -115,6 +122,7 @@ impl CredentialLease {
             authorization_header: Some(header::AUTHORIZATION),
             transport_override: None,
             spend: None,
+            send_guard: None,
         })
     }
 
@@ -146,6 +154,7 @@ impl CredentialLease {
             authorization_header: Some(header_name),
             transport_override: None,
             spend: None,
+            send_guard: None,
         })
     }
 
@@ -168,6 +177,7 @@ impl CredentialLease {
             authorization_header: Some(header::AUTHORIZATION),
             transport_override: None,
             spend: None,
+            send_guard: None,
         })
     }
 
@@ -195,9 +205,30 @@ impl CredentialLease {
         Ok(lease)
     }
 
+    pub fn with_send_guard(
+        mut self,
+        guard: Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendGuard>,
+    ) -> Self {
+        self.send_guard = Some(guard);
+        self
+    }
+
+    pub fn send_guard(
+        &self,
+    ) -> Option<Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendGuard>> {
+        self.send_guard.as_ref().map(Arc::clone)
+    }
+
     pub fn with_spend_authority(
         mut self,
         authority: Option<Arc<dyn hiroute_domain::KeySpendAuthorityV1>>,
+    ) -> Self {
+        self.spend = authority.map(super::spending::local_authority);
+        self
+    }
+    pub(crate) fn with_async_spend_authority(
+        mut self,
+        authority: Option<Arc<dyn super::AsyncKeySpendAuthority>>,
     ) -> Self {
         self.spend = authority;
         self
@@ -209,23 +240,43 @@ impl CredentialLease {
             .transpose()
             .map(Option::flatten)
     }
-    pub fn reserve_spending(
+    pub async fn reserve_spending(
         &self,
         estimate: Option<&hiroute_domain::KeySpendEstimateV1>,
+        scope: &ExecutionScope,
     ) -> Result<Option<KeySpendGuard>, hiroute_domain::KeyBudgetGateErrorV1> {
         let Some(authority) = &self.spend else {
             return Ok(None);
         };
-        let Some(reservation) = authority.reserve(self.key_id(), self.generation(), estimate)?
-        else {
+        if authority.currency(self.key_id())?.is_none() {
             return Ok(None);
+        }
+        authority.start_cleanup();
+        let mut guard = KeySpendGuard::new(
+            Arc::clone(authority),
+            scope.clone(),
+            authority.reservation_id(self.key_id())?,
+        )?;
+        let reservation = match authority
+            .reserve(&guard.id, self.key_id(), self.generation(), estimate, scope)
+            .await
+        {
+            Ok(Some(reservation)) => reservation,
+            Ok(None) => {
+                guard.close();
+                return Ok(None);
+            }
+            Err(error) => {
+                if !authority.client_locator_is_durable()
+                    || !matches!(error, hiroute_domain::KeyBudgetGateErrorV1::Authority(_))
+                {
+                    guard.close()
+                }
+                return Err(error);
+            }
         };
-        Ok(Some(KeySpendGuard {
-            authority: Arc::clone(authority),
-            id: reservation.reservation_id,
-            finished: std::sync::atomic::AtomicBool::new(false),
-            sent: false,
-        }))
+        guard.id = reservation.reservation_id;
+        Ok(Some(guard))
     }
     pub fn credential_ref(&self) -> &str {
         &self.credential_ref
@@ -334,43 +385,117 @@ pub enum CredentialError {
     InvalidLease,
 }
 
-/// A dropped/cancelled in-flight request retains its reservation. Only proven
-/// unsent requests or complete protocol usage release it.
-pub struct KeySpendGuard {
-    authority: Arc<dyn hiroute_domain::KeySpendAuthorityV1>,
-    id: String,
-    finished: std::sync::atomic::AtomicBool,
-    sent: bool,
-}
-impl KeySpendGuard {
-    pub fn mark_sent(&mut self) -> hiroute_domain::PortResult<()> {
-        self.authority.mark_sent(&self.id)?;
-        self.sent = true;
-        Ok(())
-    }
-    pub fn settle(&self, settlement: hiroute_domain::KeySpendSettlementV1) {
-        use std::sync::atomic::Ordering;
-        if self.finished.load(Ordering::Acquire) {
-            return;
-        }
-        if self.authority.settle(&self.id, &settlement).is_ok() {
-            self.finished.store(true, Ordering::Release);
-        }
-    }
-}
-impl Drop for KeySpendGuard {
-    fn drop(&mut self) {
-        self.settle(if self.sent {
-            hiroute_domain::KeySpendSettlementV1::Unknown
-        } else {
-            hiroute_domain::KeySpendSettlementV1::Unsent
-        });
-    }
-}
+pub use super::spending::KeySpendGuard;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hiroute_domain::{KeySpendAuthorityV1, KeySpendReservationV1, KeySpendSettlementV1};
+    use hiroute_gateway_core::runtime::attempt::RequestSendCommit;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Spending {
+        marked: AtomicUsize,
+        fail_settlement_once: AtomicBool,
+        settlements: Mutex<Vec<KeySpendSettlementV1>>,
+    }
+
+    impl KeySpendAuthorityV1 for Spending {
+        fn currency(&self, _: &str) -> hiroute_domain::PortResult<Option<String>> {
+            Ok(Some("USD".into()))
+        }
+        fn reserve(
+            &self,
+            _: &str,
+            _: u64,
+            _: Option<&hiroute_domain::KeySpendEstimateV1>,
+        ) -> Result<Option<KeySpendReservationV1>, hiroute_domain::KeyBudgetGateErrorV1> {
+            Ok(Some(KeySpendReservationV1 {
+                reservation_id: "reservation/test".into(),
+                budget_id: "budget/test".into(),
+                amount_micros: 10,
+                budget_epoch: 1,
+            }))
+        }
+        fn mark_sent(&self, _: &str) -> hiroute_domain::PortResult<()> {
+            self.marked.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn settle(&self, _: &str, value: &KeySpendSettlementV1) -> hiroute_domain::PortResult<()> {
+            self.settlements.lock().unwrap().push(value.clone());
+            if self.fail_settlement_once.swap(false, Ordering::SeqCst) {
+                return Err(hiroute_domain::PortError::new(
+                    hiroute_domain::PortErrorCode::Unavailable,
+                    "test.settlement",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    async fn reserved(spending: Arc<Spending>) -> KeySpendGuard {
+        CredentialLease::new("credential", "key", 1, "Bearer synthetic")
+            .unwrap()
+            .with_spend_authority(Some(spending))
+            .reserve_spending(
+                None,
+                &ExecutionScope::new(
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                    tokio_util::sync::CancellationToken::new(),
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn connection_wait_keeps_budget_unsent_until_the_explicit_send_commit() {
+        let spending = Arc::new(Spending::default());
+        let reservation = reserved(spending.clone()).await;
+        assert_eq!(spending.marked.load(Ordering::SeqCst), 0);
+        drop(reservation);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(
+            *spending.settlements.lock().unwrap(),
+            [KeySpendSettlementV1::Unsent]
+        );
+        assert_eq!(spending.marked.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_post_commit_guard_denial_stays_proven_unsent_across_a_settlement_retry() {
+        let spending = Arc::new(Spending::default());
+        let reservation = reserved(spending.clone()).await;
+        reservation.prepare().await.unwrap();
+        assert_eq!(spending.marked.load(Ordering::SeqCst), 1);
+        spending.fail_settlement_once.store(true, Ordering::SeqCst);
+        reservation.cancel_unsent();
+        drop(reservation);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let settlements = spending.settlements.lock().unwrap();
+        assert!(settlements.len() >= 2);
+        assert!(
+            settlements
+                .iter()
+                .all(|value| matches!(value, KeySpendSettlementV1::Unsent))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_committed_send_keeps_the_existing_unknown_reservation() {
+        let spending = Arc::new(Spending::default());
+        let reservation = reserved(spending.clone()).await;
+        reservation.prepare().await.unwrap();
+        drop(reservation);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(
+            *spending.settlements.lock().unwrap(),
+            [KeySpendSettlementV1::Unknown]
+        );
+    }
 
     struct MutatingCapability;
 

@@ -58,7 +58,7 @@ mod agent_live_check;
 mod agent_read_diagnostics;
 mod candidate_execution;
 mod client_access;
-mod clock;
+pub(super) mod clock;
 mod collaboration_installation;
 mod collaboration_status;
 mod compute_routing;
@@ -73,6 +73,8 @@ mod delegation_task_queries;
 mod delegation_tasks;
 mod delegation_worker;
 mod effects;
+pub(crate) mod enterprise_config;
+pub(crate) mod enterprise_sync;
 mod grant_attribution;
 mod hermes_management_status;
 mod model_catalog;
@@ -863,7 +865,7 @@ impl ProductionControlRuntime {
             self.adapter.clone(),
             self.adapter.clone(),
             self.observation.clone(),
-            self.adapter.clone(),
+            Arc::new(clock::HostClock),
             self.adapter.clone(),
         )
         .with_work_plans(Arc::new(

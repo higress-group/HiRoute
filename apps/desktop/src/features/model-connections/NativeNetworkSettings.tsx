@@ -4,25 +4,33 @@ import { invoke } from '../../host/index.ts';
 import { manualProxyError, networkEdit, networkFailureText, networkSummary, type NativeNetworkDraft, type NativeNetworkFailure, type NativeNetworkPolicy, type NativeNetworkRoute, type NativeNetworkTarget } from './native-network';
 import './native-network.css';
 
-export function NativeNetworkSettings({ value, onChange, language, target, disabled, reveal = 0, failure }: {
+export function ClusterNetworkSummary({ mode, language }: { mode?: NativeNetworkPolicy['mode']; language: 'zh' | 'en' }) {
+  const zh = language === 'zh';
+  const label = mode === 'direct' ? (zh ? '直连' : 'Direct')
+    : mode ? networkSummary({ mode }, zh) : (zh ? '策略未知' : 'Policy unknown');
+  return <p className="field-help">{zh ? '集群网络' : 'Cluster network'} · {label}</p>;
+}
+
+export function NativeNetworkSettings({ value, onChange, language, target, disabled, reveal = 0, failure, previewSupported = true }: {
   value: NativeNetworkDraft; onChange(value: NativeNetworkDraft): void; language: 'zh' | 'en';
   target: NativeNetworkTarget; disabled?: boolean; reveal?: number; failure?: NativeNetworkFailure | null;
+  previewSupported?: boolean;
 }) {
   const zh = language === 'zh', id = useId();
   const [open, setOpen] = useState(false), [route, setRoute] = useState<NativeNetworkRoute | null>(null), [previewFailed, setPreviewFailed] = useState(false);
   const heading = useRef<HTMLElement>(null);
   const policy = networkEdit(value).policy;
-  const invalid = manualProxyError(value);
+  const invalid = previewSupported || value.proxy_url.trim() ? manualProxyError(value) : null;
   const context = JSON.stringify({ target, policy });
   useEffect(() => {
     let current = true; setRoute(null); setPreviewFailed(false);
-    if (invalid || (target.kind === 'draft' && !target.endpoint_url)) return;
+    if (!previewSupported || invalid || (target.kind === 'draft' && !target.endpoint_url)) return;
     const timer = window.setTimeout(() => {
       void invoke<NativeNetworkRoute>('preview_native_network_route', { input: { target, policy } })
         .then(result => { if (current) setRoute(result); }).catch(() => { if (current) setPreviewFailed(true); });
     }, 250);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [context, invalid]);
+  }, [context, invalid, previewSupported]);
   useEffect(() => { if (reveal > 0) { setOpen(true); requestAnimationFrame(() => heading.current?.focus()); } }, [reveal]);
   const detail = invalid ? (zh ? '代理地址需要修正' : 'Proxy URL needs correction') : route?.failure ? networkFailureText(route.failure, zh) : route?.route === 'proxy' ? (zh ? '此地址将经过代理' : 'This destination will use the proxy') : route?.reason === 'no_proxy_configured' ? (zh ? '服务环境未配置此协议的代理，此地址将直连' : 'No service proxy is configured for this protocol; this destination will connect directly') : route?.reason === 'bypass_matched' || route?.reason === 'loopback' ? (zh ? '此地址匹配绕过规则，将直连' : 'This destination bypasses the proxy and connects directly') : route ? (zh ? '此地址将直连' : 'This destination will connect directly') : previewFailed ? (zh ? '暂时无法预览路由' : 'Route preview unavailable') : '';
   return <Disclosure className="native-network" language={language} open={open} onOpenChange={setOpen} summaryRef={heading} label={<span><strong>{zh ? '网络与代理' : 'Network and proxy'}</strong><span className="field-help">{networkSummary(policy, zh)}{detail ? ` · ${detail}` : ''}</span></span>}>
@@ -43,18 +51,40 @@ export function NativeNetworkSettings({ value, onChange, language, target, disab
       <p className="field-help">{zh ? '仅影响这份接入的请求；保存后对后续请求生效，在途请求继续使用原路径。' : 'Applies to this connection. Saving affects subsequent requests; requests in progress retain their route.'}</p>
       {failure && <p className="callout warn" role="alert">{networkFailureText(failure, zh)}</p>}
       {route && <p className="field-help" role="status">{detail} · {zh ? '路由预览，尚未检测连通性' : 'Route preview; connectivity has not been checked'}</p>}
+      {!previewSupported && <p className="field-help">{zh ? '路由预览 · 未知' : 'Route preview · Unknown'}</p>}
     </fieldset>
   </Disclosure>;
 }
 
-export function NativeNetworkImpact({ before, after, models, decisions = [], language }: { before: NativeNetworkPolicy; after: NativeNetworkPolicy; models: { display_name: string }[]; decisions?: { service_id: string; revision: number; display_name: string; model: string }[]; language: 'zh' | 'en' }) {
+type NetworkImpact = {
+  before?: NativeNetworkPolicy;
+  after: NativeNetworkPolicy;
+  models?: { display_name: string }[];
+  decisions?: { service_id: string; revision: number; display_name: string; model: string }[];
+  language: 'zh' | 'en';
+};
+
+export function NativeNetworkImpact({ before, after, models, decisions, language, review = false }: NetworkImpact & { review?: boolean }) {
   const zh = language === 'zh';
-  const describe = (policy: NativeNetworkPolicy) => <>{networkSummary(policy, zh)}{policy.mode === 'manual' && <><code>{policy.proxy_url}</code><p className="field-help">{zh ? '绕过代理：' : 'Bypass proxy: '}<code>{policy.no_proxy || (zh ? '仅回环地址' : 'Loopback only')}</code></p></>}</>;
+  const unknown = zh ? '未知' : 'Unknown';
+  const describe = (policy: NativeNetworkPolicy) => <>{networkSummary(policy, zh)}{policy.mode === 'manual' && <><code>{policy.proxy_url || unknown}</code><p className="field-help">{zh ? '绕过代理：' : 'Bypass proxy: '}<code>{policy.no_proxy || (zh ? '仅回环地址' : 'Loopback only')}</code></p></>}</>;
   return <section className="native-network-impact" aria-label={zh ? '代理变更影响' : 'Network change impact'}>
     <h3>{zh ? '确认修改这份接入的网络设置' : 'Review this connection’s network change'}</h3>
-    <dl><div><dt>{zh ? '保存前' : 'Before'}</dt><dd>{describe(before)}</dd></div><div><dt>{zh ? '本次保存' : 'Proposed'}</dt><dd>{describe(after)}</dd></div></dl>
-    <p>{zh ? `将影响此接入的 ${models.length} 个模型：` : `Affects ${models.length} models in this connection:`}</p><ul>{models.map((model, i) => <li key={i}>{model.display_name}</li>)}</ul>
-    {decisions.length > 0 && <><p>{zh ? `还会影响 ${decisions.length} 份共享接入的决策模型配置：` : `Also affects ${decisions.length} shared-source decision configurations:`}</p><ul>{decisions.map(decision => <li key={`${decision.service_id}/${decision.revision}`}>{decision.display_name} · {decision.model} · {zh ? '版本' : 'revision'} {decision.revision}</li>)}</ul></>}
-    <p className="field-help">{zh ? '后续请求立即使用新设置，在途请求保留原路径。保存配置并不代表连通性已验证。' : 'Subsequent requests use the new settings immediately; requests in progress retain their route. Saving does not verify connectivity.'}</p>
+    <dl><div><dt>{zh ? '保存前' : 'Before'}</dt><dd>{before ? describe(before) : unknown}</dd></div><div><dt>{zh ? review ? '本次草案' : '本次保存' : 'Proposed'}</dt><dd>{describe(after)}</dd></div></dl>
+    {models ? <><p>{review ? (zh ? `此接入的 ${models.length} 个模型` : `${models.length} models on this connection`)
+      : (zh ? `将影响此接入的 ${models.length} 个模型：` : `Affects ${models.length} models in this connection:`)}</p><ul>{models.map((model, i) => <li key={i}>{model.display_name}</li>)}</ul></>
+      : review && <p className="field-help">{zh ? '受影响模型 · 未知' : 'Affected models · Unknown'}</p>}
+    {!!decisions?.length && <><p>{zh ? `还会影响 ${decisions.length} 份共享接入的决策模型配置：` : `Also affects ${decisions.length} shared-source decision configurations:`}</p><ul>{decisions.map(decision => <li key={`${decision.service_id}/${decision.revision}`}>{decision.display_name} · {decision.model} · {zh ? '版本' : 'revision'} {decision.revision}</li>)}</ul></>}
+    {review && !decisions && <p className="field-help">{zh ? '受影响的决策配置 · 未知' : 'Affected decision configurations · Unknown'}</p>}
+    <p className="field-help">{review ? (zh ? '当前无法保存网络变更。' : 'Saving network changes is unavailable.')
+      : (zh ? '后续请求立即使用新设置，在途请求保留原路径。保存配置并不代表连通性已验证。' : 'Subsequent requests use the new settings immediately; requests in progress retain their route. Saving does not verify connectivity.')}</p>
   </section>;
+}
+
+export function NativeNetworkReview(props: NetworkImpact) {
+  const zh = props.language === 'zh';
+  return <Disclosure language={props.language} label={zh ? '查看网络变更影响' : 'Review network change impact'}>
+    <NativeNetworkImpact {...props} review />
+    <button className="btn" type="button" disabled>{zh ? '确认并保存' : 'Confirm and save'}</button>
+  </Disclosure>;
 }

@@ -79,6 +79,49 @@ pub(super) fn identity(file: &File) -> Result<FileIdentity, ReplayError> {
     })
 }
 
+pub(super) fn storage_identity(file: &File) -> Result<[u64; 2], ReplayError> {
+    let metadata = file.metadata()?;
+    Ok([metadata.dev(), metadata.ino()])
+}
+
+pub(super) fn validate_content_directory(file: &File) -> Result<(), ReplayError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    validate_directory(file)?;
+    let metadata = file.metadata()?;
+    if metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(ReplayError::UnsafePermissions);
+    }
+    Ok(())
+}
+
+pub(super) fn open_content_directory(parent: &File, name: &str) -> Result<File, ReplayError> {
+    let directory = File::from(os(rustix::fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ))?);
+    validate_content_directory(&directory)?;
+    Ok(directory)
+}
+
+pub(super) fn remove_content_directory(
+    directory: &super::SecureDirectory,
+) -> Result<(), ReplayError> {
+    remove_directory(
+        &directory.root.handle,
+        &directory.handle,
+        &directory.root.path,
+        &directory.path,
+        &directory.name,
+        directory.identity,
+        super::REQUEST_PREFIX,
+    )
+}
+
 pub(super) fn remove_file(
     directory: &File,
     _path: &Path,

@@ -7,6 +7,7 @@ import { nativeConnectionReadText } from '../native-connection';
 import { startupFailureText } from '../storage-recovery';
 import { randomId } from '../random-id.ts';
 import { hostCapabilities } from '../host/index.ts';
+import { logoutConsole } from '../host/console.ts';
 import { HostNotices } from '../host/ConsoleUi';
 import type { DecisionIntent, OpenDecisionConnection } from '../features/decision-services/presentation';
 import type { DecisionService } from '../features/decision-services/types';
@@ -51,6 +52,7 @@ import {
 } from './home-projections';
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
+import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
 import { useDesktopHome } from './use-desktop-home';
 import { safeDiagnosticCode } from '../error-code';
@@ -69,7 +71,7 @@ import {
   type OperationPresentation,
 } from './operation-feedback';
 
-type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'settings';
+type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'gateway' | 'settings';
 
 type ModelIntent = {
   key: string;
@@ -121,7 +123,7 @@ function failureHelp(code: string, language: 'zh' | 'en', operation?: DesktopOpe
 export function DesktopApp() {
   const preferences = usePresentationPreferences();
   const { language } = preferences;
-  const [trialIntent, setTrialIntent] = useState<{ modelId?: string; bindingId?: string } | null>(null);
+  const [trialIntent, setTrialIntent] = useState<{ modelId?: string; bindingId?: string; inspectOnly?: boolean } | null>(null);
   const [trialModelsOpen, setTrialModelsOpen] = useState(false);
   const trialOpen = Boolean(trialIntent) && !trialModelsOpen;
   const [page, setPage] = useState<Page>('home');
@@ -162,10 +164,15 @@ export function DesktopApp() {
   const pollingGeneration = useRef(0);
   const supersededPendingKey = useRef<string | null>(null);
 
+  const management = home.desktopSnapshot?.service.daemon_role === 'management';
+  const host = hostCapabilities();
+  const showGatewayConfiguration = management && host.host !== 'tauri';
   const serviceStatus = deriveHomeServiceStatus(home.reads.service);
   const servicePresentation = deriveHomeServicePresentation(home.reads.service);
   const serviceOperational = serviceStatus.operational;
-  const mutationAllowed = serviceOperational && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available);
+  const mutationAllowed = serviceOperational
+    && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available)
+    && (!management || home.reads.plans.status === 'ready');
 
   useEffect(() => {
     if (!mutationAllowed) return;
@@ -177,19 +184,21 @@ export function DesktopApp() {
 
   const text = language === 'zh'
     ? {
-        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', settings: '设置' },
+        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', gateway: '网关配置', settings: '设置' },
         settings: '设置', refresh: '刷新实际状态', close: '关闭',
-        serviceReady: '本机服务可用', serviceReadOnly: '只读连接', serviceUnavailable: '本机服务不可用', serviceUnknown: '状态待核实',
-        tasksUnavailable: '任务记录暂时无法读取，请确认本机服务后重试。',
+        serviceReady: management ? '管理服务可用' : '本机服务可用', serviceReadOnly: '只读连接', serviceUnavailable: management ? '管理服务不可用' : '本机服务不可用', serviceUnknown: '状态待核实',
+        checkingRole: '正在读取服务角色…',
+        workstationTasks: '此管理控制台无法读取工作站的任务记录或执行任务操作。请在运行任务的工作站上查看。',
         targetMissing: '原目标已不在当前实际快照中，请刷新后重试。',
         operationMissing: '当前没有与该标识匹配的可观察操作。',
         nativeThemeError: '内容主题已切换，但原生窗口外观暂时无法同步。',
       }
     : {
-        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', settings: 'Settings' },
+        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', gateway: 'Gateway configuration', settings: 'Settings' },
         settings: 'Settings', refresh: 'Refresh actual state', close: 'Close',
-        serviceReady: 'Local service ready', serviceReadOnly: 'Read-only connection', serviceUnavailable: 'Local service unavailable', serviceUnknown: 'Status unverified',
-        tasksUnavailable: 'Task history is temporarily unavailable. Check the local service and try again.',
+        serviceReady: management ? 'Management service available' : 'Local service ready', serviceReadOnly: 'Read-only connection', serviceUnavailable: management ? 'Management service unavailable' : 'Local service unavailable', serviceUnknown: 'Status unverified',
+        checkingRole: 'Reading service role…',
+        workstationTasks: 'This management Console cannot read workstation task history or act on its tasks. View them on the workstation that ran them.',
         targetMissing: 'The original target is no longer present in the current snapshot. Refresh and try again.',
         operationMissing: 'No observable operation matches that identifier.',
         nativeThemeError: 'The content theme changed, but the native window appearance could not be synchronized.',
@@ -202,6 +211,10 @@ export function DesktopApp() {
     { id: 'agents', label: text.pages.agents, icon: 'agent' },
     { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
   ];
+
+  if (showGatewayConfiguration) {
+    navigation.push({ id: 'gateway', label: text.pages.gateway, icon: 'plug' });
+  }
 
   useEffect(() => {
     const refresh = () => {
@@ -246,7 +259,7 @@ export function DesktopApp() {
     unknown: text.serviceUnknown,
   }[servicePresentation.state];
   const trustSuggestions = useTrustSuggestions(observing && serviceOperational && Boolean(home.desktopSnapshot), `${refreshVersion}:${home.desktopSnapshot?.catalog.plans.map(p => `${p.agent_plan_id}:${p.head.head_revision}`).join(',') ?? ''}`, page === 'home');
-  const navigationBaseLabel = servicePresentation.state === 'ready'
+  const navigationBaseLabel = servicePresentation.state === 'ready' && !management
       ? language === 'zh' ? '仅在本机运行' : 'Running locally'
       : serviceLabel;
   const navigationLabel = servicePresentation.checkFailed
@@ -383,7 +396,7 @@ export function DesktopApp() {
 
   // The trial wizard is a full page: entering it resolves the current page's editor, so while it is
   // open its inline connection is the only model editor. Leaving follows that editor's guard too.
-  async function openTrial(intent: { modelId?: string; bindingId?: string }) {
+  async function openTrial(intent: NonNullable<typeof trialIntent>) {
     const scope = editorScope(page);
     if (scope && !await requestEditorReplacement(scope)) return false;
     setTrialModelsOpen(false); setTrialIntent(intent);
@@ -584,9 +597,9 @@ export function DesktopApp() {
   }
 
   useEffect(() => {
-    if (!serviceOperational) return;
+    if (!serviceOperational || management) return;
     void loadTaskHistory(true).catch(() => {});
-  }, [serviceOperational, refreshVersion]);
+  }, [serviceOperational, management, refreshVersion]);
 
   async function hydrateTask(task: AgentTask) {
     return readWorkerTask(
@@ -600,11 +613,12 @@ export function DesktopApp() {
   async function openKnownTask(taskId: string, runId?: string) {
     if (!await allowPageChange('agents', true)) return;
     setNotice('');
+    setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks', taskId });
+    openPage('agents');
+    if (!home.desktopSnapshot || management) return;
     const generation = ++taskReadGeneration.current;
     taskPager.current = null;
     setTaskRead({ status: 'loading' });
-    setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks', taskId });
-    openPage('agents');
     const locator: WorkerTaskLocator = { taskId, runId };
     try {
       const task = await readWorkerTask(locator, taskPresentation);
@@ -735,7 +749,7 @@ export function DesktopApp() {
       setNotice('');
       setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks' });
       openPage('agents');
-      void loadTaskHistory(true);
+      if (home.desktopSnapshot && !management) void loadTaskHistory(true).catch(() => {});
       return;
     }
     const currentId = operation?.operation_id ?? home.desktopSnapshot?.pending?.operation_id;
@@ -758,14 +772,19 @@ export function DesktopApp() {
     const timeout = window.setTimeout(() => setDismissedOperationId(feedbackId), 4500);
     return () => window.clearTimeout(timeout);
   }, [operationView.phase, feedbackId]);
-  const host = hostCapabilities();
+  const workspaceConsole = management || host.workstation_model_tools === false;
+  const trialInspection = Boolean(trialIntent?.inspectOnly || workspaceConsole);
+  function openModelPerformance(planId: string) {
+    const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId);
+    if (plan) void showRouting({ key: `models/${randomId()}`, plan, initialView: 'performance' });
+  }
   return <PresentationRoot
     language={language}
     theme={preferences.resolvedTheme}
     textScale={preferences.textScale}
   >
     <div className={`app-window host-${host.host}${host.compositor_frame === true ? ' compositor-frame' : ''}`}>
-      {host.compositor_frame !== true && <header className="titlebar" data-tauri-drag-region="deep" onMouseDown={event => {
+      {host.host !== 'console' && host.compositor_frame !== true && <header className="titlebar" data-tauri-drag-region="deep" onMouseDown={event => {
         if (!hostCapabilities().titlebar || event.button !== 0 || event.detail !== 2) return;
         event.preventDefault();
         event.stopPropagation();
@@ -789,6 +808,7 @@ export function DesktopApp() {
         onRetryService={() => void home.refreshDesktop()}
         onNavigate={id => void navigate(id)}
         onOpenSettings={() => void openSettings()}
+        onSignOut={host.host === 'console' ? () => void logoutConsole() : undefined}
         onOpenUpdates={host.updates && updateAvailable ? () => void openSettings(true) : undefined}
       />
       <main className="main">
@@ -822,25 +842,44 @@ export function DesktopApp() {
           </div>
         </div>}
 
-        {trialIntent && <div className="trial-page-host" hidden={trialModelsOpen}><TrialQuickStart active={!trialModelsOpen} onOpenModels={() => void addTrialModel()} onOpenPerformance={plan => { setTrialIntent(null); void showRouting({ key: `trial/${randomId()}`, plan, initialView: 'performance' }); }} onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions') || !await leaveTrial()) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }} initialModelId={trialIntent.modelId} initialBindingId={trialIntent.bindingId} language={language} mutable={mutationAllowed} snapshot={home.desktopSnapshot} operation={operation} onRepresentedOperations={setTrialOperationIds} onOperation={value => acceptOperation(value, { kind: 'routing' })} onRefresh={async () => { setObserving(true); home.invalidateCatalog(); await home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onClose={() => setTrialIntent(null)} onOpenAgent={id => { setTrialIntent(null); setAgentIntent({ key: `agents/${randomId()}`, agentId: id }); openPage('agents'); }} /></div>}
+        {trialIntent && <div className="trial-page-host" hidden={trialModelsOpen}><TrialQuickStart
+          key={trialInspection ? 'inspection' : 'workstation'}
+          inspectOnly={trialInspection}
+          active={!trialModelsOpen} onOpenModels={() => void addTrialModel()} onOpenPerformance={plan => { setTrialIntent(null); void showRouting({ key: `trial/${randomId()}`, plan, initialView: 'performance' }); }} onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions') || !await leaveTrial()) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }} initialModelId={trialIntent.modelId} initialBindingId={trialIntent.bindingId} language={language} mutable={mutationAllowed} snapshot={home.desktopSnapshot} operation={operation} onRepresentedOperations={setTrialOperationIds} onOperation={value => acceptOperation(value, { kind: 'routing' })} onRefresh={async () => { setObserving(true); home.invalidateCatalog(); await home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onClose={() => setTrialIntent(null)} onOpenAgent={id => { setTrialIntent(null); setAgentIntent({ key: `agents/${randomId()}`, agentId: id }); openPage('agents'); }} /></div>}
         <div hidden={trialOpen || page !== 'home'}><Home
             language={language}
+            management={workspaceConsole}
             observationActive={homeObservationActive}
             reads={home.reads}
             operation={homeOperation}
             trustSuggestions={trustSuggestions}
             onTrustAction={(plan, branch) => void reviewTrustAction(plan, branch)}
-            newModels={<NewModels language={language} mutable={mutationAllowed} active={!trialOpen && page === 'home'} plans={home.desktopSnapshot?.catalog.plans ?? []} refreshVersion={refreshVersion} onTry={openTrial}
+            newModels={workspaceConsole ? <><section aria-labelledby="workspace-models-title">
+              <header className="home-section-head">
+                <div>
+                  <h2 id="workspace-models-title">{language === 'zh' ? '工作区模型' : 'Workspace models'}</h2>
+                  {home.reads.compute.status === 'ready' && <span>{language === 'zh'
+                    ? `已保存接入 · ${home.reads.compute.data.sources.length}`
+                    : `Saved connections · ${home.reads.compute.data.sources.length}`}</span>}
+                </div>
+                <button type="button" className="btn btn-quiet" onClick={() => void showModels()}>{language === 'zh' ? '查看模型' : 'View models'}<UiIcon name="chevronRight" /></button>
+              </header>
+            </section>
+              <NewModels language={language} active={!trialOpen && page === 'home'} refreshVersion={refreshVersion} browseOnly
+                catalog={home.desktopSnapshot?.catalog_error ? undefined : home.desktopSnapshot?.catalog}
+                onOpenPlan={openModelPerformance} onTry={intent => openTrial({ ...intent, inspectOnly: true })} />
+            </> : <NewModels language={language} mutable={mutationAllowed} active={!trialOpen && page === 'home'} plans={home.desktopSnapshot?.catalog.plans ?? []} refreshVersion={refreshVersion} onTry={openTrial}
               onSaveReplacement={({ plan, draft, editor }) => showRouting({ key: draft?.draft_id ?? plan.agent_plan_id, plan, draft, initialContent: editor, saveInitialDraft: true })}
               onOperation={value => acceptOperation({ ...value, safe_error_code: null }, { kind: 'model-connection' })}
-              onConnectionsChanged={() => { setObserving(true); home.invalidateCatalog(); void home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onOpenPlan={planId => { const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId); if (plan) void showRouting({ key: `models/${randomId()}`, plan, initialView: 'performance' }); }} />}
-            hasTasks={taskRead.status === 'ready' && taskRead.tasks.length > 0}
+              onConnectionsChanged={() => { setObserving(true); home.invalidateCatalog(); void home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onOpenPlan={openModelPerformance} />}
+            hasTasks={!workspaceConsole && taskRead.status === 'ready' && taskRead.tasks.length > 0}
             onAction={handleHomeAction}
           /></div>
         {trialIntent && trialModelsOpen && page === 'models' && <div className="trial-model-return" role="status"><span>{language === 'zh' ? '试用设置已保留，添加模型后可返回继续。' : 'Your trial setup is retained. Return after adding a model.'}</span><button type="button" className="btn" onClick={() => void returnToTrial()}>{language === 'zh' ? '返回试用' : 'Back to trial'}</button></div>}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'general'}><ModelManagementPage
             key={modelIntent.key}
             language={language}
+            workstationModelTools={!workspaceConsole}
             active={!trialOpen && page === 'models' && modelTab === 'general'}
             tabs={<>{modelTabs}{decisionDetour && <div className="decision-detour" role="note"><button type="button" className="btn" onClick={() => void switchModelTab('decisions')}><UiIcon name="arrowLeft" />{language === 'zh' ? '返回决策模型 — 草稿已保留' : 'Back to decision model — draft retained'}</button></div>}</>}
             trustedAuthority={mutationAllowed}
@@ -862,6 +901,7 @@ export function DesktopApp() {
           /></div>}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'decisions'}><DecisionServicesPage
           language={language} active={!trialOpen && page === 'models' && modelTab === 'decisions'}
+          workstationModelTools={!workspaceConsole}
           mutable={mutationAllowed}
           tabs={modelTabs} intent={decisionIntent}
           plans={home.desktopSnapshot?.catalog.plans} drafts={home.desktopSnapshot?.catalog.drafts}
@@ -891,18 +931,21 @@ export function DesktopApp() {
             onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions')) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }}
             onOperation={value => acceptOperation(value, { kind: 'routing' })}
           /></div>}
-        {visited.has('agents') && <div hidden={trialOpen || page !== 'agents'}><Agents
-            key={agentIntent.key}
+        {visited.has('agents') && <div hidden={trialOpen || page !== 'agents'}>{!home.desktopSnapshot
+          ? <ProductPage title={text.pages.agents}><p className="oc-meta" role="status">{servicePresentation.checkFailed ? navigationLabel : text.checkingRole}</p></ProductPage>
+          : <Agents
+            key={`${home.desktopSnapshot.service.daemon_role}/${agentIntent.key}`}
             language={language}
+            management={management}
             active={!trialOpen && page === 'agents'}
             operation={operation}
             initialAgentId={agentIntent.agentId}
             initialFacet={agentIntent.facet}
             initialTab={agentIntent.tab}
             initialTaskId={agentIntent.taskId}
-            taskRead={taskRead}
+            taskRead={management ? { status: 'workstation', message: text.workstationTasks } : taskRead}
             refreshVersion={refreshVersion}
-            mutationAllowed={mutationAllowed}
+            mutationAllowed={!management && mutationAllowed}
             onMutation={() => {
               setObserving(true);
               home.invalidateCatalog();
@@ -910,13 +953,13 @@ export function DesktopApp() {
             }}
             onOperation={acceptOperation}
             onUnverifiedOperation={acceptUnverifiedOperation}
-            onTaskConfirmResidual={confirmWorkerTaskResidual}
-            onTaskCancel={async (task: AgentTask, onAccepted) => cancelWorkerTask(task, onAccepted)}
-            onOpenTasks={() => void loadTaskHistory(true)}
-            onLoadMoreTasks={() => loadTaskHistory(false)}
-            onReadTask={hydrateTask}
-            onLoadTaskResult={readWorkerTaskResultPage}
-            onCreatePlan={() => void showRouting({ key: `routing/${randomId()}` })}
+            onTaskConfirmResidual={management ? undefined : confirmWorkerTaskResidual}
+            onTaskCancel={management ? undefined : cancelWorkerTask}
+            onOpenTasks={management ? undefined : () => void loadTaskHistory(true).catch(() => {})}
+            onLoadMoreTasks={management ? undefined : () => loadTaskHistory(false)}
+            onReadTask={management ? undefined : hydrateTask}
+            onLoadTaskResult={management ? undefined : readWorkerTaskResultPage}
+            onCreatePlan={management ? undefined : () => void showRouting({ key: `routing/${randomId()}` })}
             onOpenTaskSession={sessionId => {
               void (async () => {
                 if (!await allowPageChange('sessions')) return;
@@ -924,10 +967,11 @@ export function DesktopApp() {
                 openPage('sessions');
               })();
             }}
-          /></div>}
+          />}</div>}
         {visited.has('sessions') && <div hidden={trialOpen || page !== 'sessions'}>{observationConnectionLost
           ? <ProductPage title={text.pages.sessions}><p className="oc-meta" role="status">{nativeConnectionReadText('TRUSTED_AUTHORITY_UNAVAILABLE', language)}</p></ProductPage>
           : <Sessions
+            management={management}
             key={sessionIntent.key}
             active={!trialOpen && page === 'sessions'}
             initialSession={sessionIntent.sessionId ?? null}
@@ -937,7 +981,16 @@ export function DesktopApp() {
             language={language}
             onOpenAgents={() => void openPageSafely('agents')}
           />}</div>}
+        {!trialOpen && page === 'gateway' && <div>
+          <ProductPage title={text.pages.gateway} className="settings-page">
+            <div className="settings-wrap">{showGatewayConfiguration
+              ? <WorkspaceContentCaptureSettings language={language} />
+              : <p role="status">{servicePresentation.checkFailed ? navigationLabel : text.checkingRole}</p>}
+            </div>
+          </ProductPage>
+        </div>}
         <div hidden={!settingsActive}><SettingsPage
+          daemonRole={home.desktopSnapshot?.service.daemon_role ?? null}
           active={settingsActive}
           language={language}
           languagePreference={preferences.languagePreference}

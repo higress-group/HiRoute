@@ -109,7 +109,7 @@ impl ProviderRuntimePort for ObservedProductionProvider {
             .starts_with("credential/none/")
             .then(|| context.credential_ref().as_str().to_owned());
         let budget = context.budget;
-        let (request, inner) = match self.inner.materialize_attempt(logical, context).await {
+        let (request, mut inner) = match self.inner.materialize_attempt(logical, context).await {
             Ok(prepared) => prepared,
             Err(error) => {
                 // The core can handle this failure by advancing selection or
@@ -131,6 +131,9 @@ impl ProviderRuntimePort for ObservedProductionProvider {
         }
         if let (Some(observation), Some(credential_ref)) = (&observation, no_credential_ref) {
             observation.no_credential_materialized(&stable_binding_id, &credential_ref);
+        }
+        if let Some(observation) = &observation {
+            inner.register_upstream_capture(observation);
         }
         // Both credential paths now have the exact staged attempt. Report only
         // facts returned by successful authoritative request materialization.
@@ -276,19 +279,21 @@ impl ProviderRuntimePort for ObservedProductionProvider {
         })
     }
 
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         state: &mut Self::AttemptState,
         readiness: Option<&mut Self::Readiness>,
         published_facts: Option<&ProviderClassificationFacts>,
         completion: &ProviderAttemptCompletion,
     ) -> Result<ProviderClassificationFacts, Arc<str>> {
-        self.inner.finalize_attempt_facts(
-            &mut state.inner,
-            readiness.map(|readiness| &mut readiness.inner),
-            published_facts,
-            completion,
-        )
+        self.inner
+            .finalize_attempt_facts(
+                &mut state.inner,
+                readiness.map(|readiness| &mut readiness.inner),
+                published_facts,
+                completion,
+            )
+            .await
     }
 
     fn accepted_response_head(

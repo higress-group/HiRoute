@@ -1406,3 +1406,29 @@ fn completed_turn_preserves_its_opening_cause() {
         assert_eq!(closed.opening_cause, expected);
     }
 }
+
+#[test]
+fn synchronization_clears_history_and_fences_retired_request_tickets() {
+    let (_directory, replay) = replay();
+    let store = AgentTurnHistoryStore::new(64 * 1024, Duration::from_secs(60));
+    let key = store.scope_key("workspace", "deleted").unwrap();
+    let now = Instant::now();
+    let input = request(vec![text(MessageRole::User, "hello")]);
+    let (ticket, history) = new_turn(
+        store
+            .begin(key.clone(), plan(1), &input, &replay, now)
+            .unwrap(),
+    );
+    drop(history);
+    store.clear_local_mirrors();
+    assert!(store.inner.lock().entries.is_empty());
+    assert!(
+        store
+            .commit_decision(&ticket, decision("smart_saving_simple"))
+            .is_err()
+    );
+    let (next, history) = new_turn(store.begin(key, plan(1), &input, &replay, now).unwrap());
+    assert_ne!(next.entry_token, ticket.entry_token);
+    drop(history);
+    store.abort(&next);
+}

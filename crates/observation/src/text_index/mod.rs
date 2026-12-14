@@ -6,7 +6,8 @@ mod sources;
 #[cfg(test)]
 mod sources_tests;
 mod worker;
-pub(crate) use block::{fold, original_offset};
+pub use block::{fold, original_offset};
+pub use lookup::grams as literal_search_grams;
 use rusqlite::Connection;
 pub use worker::TextIndexBuilder;
 

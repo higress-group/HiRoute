@@ -3,9 +3,9 @@ use hiroute_gateway_core::runtime::attempt::{
     PublishedDisposition,
 };
 use hiroute_gateway_core::runtime::driver::{
-    AttemptCleanupOutcome, AttemptDownstreamOutcome, AttemptFailureFacts, AttemptStreamOutcome,
-    AttemptTerminationReason, CompletedAttemptObservation, RetryabilityFact, UsageDimension,
-    UsageFact, UsageProvenance,
+    AttemptCleanupOutcome, AttemptDownstreamOutcome, AttemptFailureClass, AttemptFailureFacts,
+    AttemptStreamOutcome, AttemptTerminationReason, CompletedAttemptObservation, RetryabilityFact,
+    UsageDimension, UsageFact, UsageProvenance,
 };
 
 use hiroute_diagnostics::event::{
@@ -97,7 +97,25 @@ impl RequestObservation {
             .map(|class| class.as_str())
             .unwrap_or_else(|| failure.termination_reason.as_str());
         let mut state = self.lock_state();
+        let hint = state.candidate_preparation_failure_hint.take();
+        if matches!(disposition, Disposition::Continue | Disposition::Terminate) {
+            state.pre_attempt_failure_reason = Some(match failure.termination_reason.as_str() {
+                "attempt_deadline" => "attempt_deadline",
+                "dns" if hint == Some("proxy_dns_failed") => "proxy_dns_failed",
+                "dns" | "dns_failed" => "dns_failed",
+                "proxy_dns_failed" => "proxy_dns_failed",
+                "credential" | "credential_unavailable" => "credential_unavailable",
+                "materialization" => hint
+                    .filter(|reason| *reason != "other")
+                    .unwrap_or("materialization_failed"),
+                "attempt_request_filter" => "attempt_request_filter",
+                "request_send_guard_rejected" => "request_send_guard_rejected",
+                "request_send_commit_rejected" => "request_send_commit_rejected",
+                _ => "other",
+            });
+        }
         let pending = state.pending_attempt.take();
+        state.upstream_capture = None;
         #[cfg(all(unix, debug_assertions))]
         {
             state.private_capture = None;
@@ -132,16 +150,18 @@ impl RequestObservation {
                 .as_ref()
                 .and_then(|failure| failure.provider.as_ref())
         });
-        let error_class = provider
-            .and_then(|facts| facts.error_class.as_ref())
-            .map(|class| class.as_str())
-            .or_else(|| {
-                observation
-                    .failure
-                    .as_ref()
-                    .map(|failure| failure.termination_reason.as_str())
-            })
-            .unwrap_or_else(|| termination_reason(observation.termination_reason));
+        // The provider's generic timeout class is used for retry policy. The
+        // execution fact keeps the specific deadline that ended this attempt.
+        let error_class = match observation.failure.as_ref() {
+            Some(failure) if failure.class == AttemptFailureClass::AttemptDeadline => {
+                failure.termination_reason.as_str()
+            }
+            failure => provider
+                .and_then(|facts| facts.error_class.as_ref())
+                .map(|class| class.as_str())
+                .or_else(|| failure.map(|failure| failure.termination_reason.as_str()))
+                .unwrap_or_else(|| termination_reason(observation.termination_reason)),
+        };
         let retryable = provider.and_then(|facts| match facts.retryability {
             RetryabilityFact::Retryable => Some(true),
             RetryabilityFact::NonRetryable => Some(false),
@@ -315,7 +335,16 @@ impl RequestObservation {
             .filter(|(binding, credential, _)| {
                 *binding == attempt.stable_binding_id && *credential == attempt.credential_ref
             });
+        let upstream_capture = state
+            .upstream_capture
+            .take()
+            .filter(|(binding, credential, _)| {
+                *binding == attempt.stable_binding_id && *credential == attempt.credential_ref
+            });
         drop(state);
+        if let Some((_, _, capture)) = upstream_capture {
+            capture.promoted(attempt.ordinal);
+        }
         #[cfg(all(unix, debug_assertions))]
         if let Some((_, _, capture)) = capture {
             capture.promoted(crate::runtime::stream_capture::CaptureCorrelation {

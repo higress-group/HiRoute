@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use hiroute_gateway::server::core_runtime::observation::{
-    ConversationContentEnvelopeV1, ExecutionFactEnvelopeV1, LifecycleFactEnvelopeV1,
-    OtelGenAiRecordV1,
+    ConversationContentEnvelopeV1, EXECUTION_FACT_PORT_DIGEST, ExecutionFactEnvelopeV1,
+    LifecycleFactEnvelopeV1, OtelGenAiRecordV1,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -110,7 +110,15 @@ fn valid_record_schema(
                 && digest == Some(base_digest)
         }
     } else {
-        schema == Some(base_schema) && digest == Some(base_digest)
+        let has_failure_reason = record
+            .pointer("/fact/failure_reason")
+            .is_some_and(|value| !value.is_null());
+        let expected_digest = if has_failure_reason {
+            EXECUTION_FACT_PORT_DIGEST
+        } else {
+            base_digest
+        };
+        schema == Some(base_schema) && digest == Some(expected_digest)
     }
 }
 
@@ -146,4 +154,32 @@ fn valid_sha256(value: &str) -> bool {
 
 fn collector(message: &'static str) -> ProductionError {
     ProductionError::Collector(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::p0::production::types::{CURRENT_EXECUTION_SCHEMA, CURRENT_EXECUTION_SCHEMA_DIGEST};
+
+    #[test]
+    fn current_collector_requires_failure_descriptor_only_for_failure_evidence() {
+        let mut record = serde_json::json!({
+            "schema_version": CURRENT_EXECUTION_SCHEMA,
+            "schema_digest": CURRENT_EXECUTION_SCHEMA_DIGEST,
+            "fact": {"kind": "request_finished", "outcome": "failed"}
+        });
+        let valid = |record: &Value| {
+            valid_record_schema(
+                "execution_fact",
+                record,
+                CURRENT_EXECUTION_SCHEMA,
+                CURRENT_EXECUTION_SCHEMA_DIGEST,
+            )
+        };
+        assert!(valid(&record));
+        record["fact"]["failure_reason"] = serde_json::json!("dns_failed");
+        assert!(!valid(&record));
+        record["schema_digest"] = serde_json::json!(EXECUTION_FACT_PORT_DIGEST);
+        assert!(valid(&record));
+    }
 }

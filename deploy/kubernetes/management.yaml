@@ -1,0 +1,188 @@
+# Apply only after hiroute-management-bootstrap completes successfully.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hiroute-management
+  namespace: hiroute-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hiroute-system-tokenreview
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hiroute-system-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hiroute-system-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: hiroute-management
+    namespace: hiroute-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hiroute-management-config
+  namespace: hiroute-system
+data:
+  # Bootstrap is sync-only. Add WAL authority and managed receiving to the
+  # final deployment source using the WAL registration guide. Live reload
+  # uses the complete authority volume projection and the existing /state PVC.
+  sync.json: |
+    {
+      "listen": "0.0.0.0:7443",
+      "protection_key_file": "/run/roots/protection.key",
+      "tls_directory": "/run/tls",
+      "tls_reload_interval_ms": 1000,
+      "kube_api_server": "https://kubernetes.default.svc",
+      "kube_ca_file": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+      "kube_bearer_token_file": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+      "gateway_namespace": "hiroute-system",
+      "gateway_service_account": "hiroute-gateway",
+      "token_review_timeout_ms": 3000,
+      "token_review_concurrency": 16,
+      "policy": {
+        "manifest_ttl_ms": 300000,
+        "credential_ttl_ms": 600000,
+        "hmac_ttl_ms": 600000,
+        "refresh_ahead_ms": 5000,
+        "issuance_skew_ms": 0,
+        "deletion_page_size": 128
+      }
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hiroute-management-state
+  namespace: hiroute-system
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: management
+  namespace: hiroute-system
+spec:
+  selector:
+    app.kubernetes.io/name: hiroute-management
+  ports:
+    - name: sync
+      port: 7443
+      targetPort: sync
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hiroute-management
+  namespace: hiroute-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hiroute-management
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hiroute-management
+    spec:
+      serviceAccountName: hiroute-management
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: management
+          image: example.invalid/hiroute/management:REPLACE_WITH_MATCHING_BUILD
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              mkdir -p /state/home /state/runtime /state/storage /state/project
+              chmod 700 /state/home /state/runtime /state/storage /state/project
+              cd /state/project
+              if [ ! -f /state/console-initialized ]; then
+                /usr/local/bin/hiroute console init --mode loopback --port 5838 > /state/console-init.receipt
+                touch /state/console-initialized
+              fi
+              exec /usr/local/bin/hirouted --role management \
+                --management-config /run/pg-config/runtime.json \
+                --workspace enterprise/main \
+                --storage-root /state/storage --runtime-root /state/runtime \
+                --management-console-assets /opt/hiroute/console \
+                --management-sync-config /run/config/sync.json \
+                --management-observation-key-file /run/roots/cursor.key
+          env:
+            - {name: HOME, value: /state/home}
+            - {name: HIROUTE_RUNTIME_DIR, value: /state/runtime}
+          ports:
+            - {name: sync, containerPort: 7443}
+          # The production sync listener is TLS gRPC without a health service.
+          # A transient dependency error after bind must not drive restarts.
+          startupProbe:
+            tcpSocket: {port: sync}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket: {port: sync}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+          readinessProbe:
+            tcpSocket: {port: sync}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /run/config, readOnly: true}
+            - {name: pg-config, mountPath: /run/pg-config, readOnly: true}
+            - {name: pg-ca, mountPath: /run/pg-ca, readOnly: true}
+            - {name: pg-runtime, mountPath: /run/pg-runtime, readOnly: true}
+            - {name: roots, mountPath: /run/roots, readOnly: true}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: config
+          configMap: {name: hiroute-management-config}
+        - name: pg-config
+          configMap: {name: hiroute-pg-config}
+        - name: pg-ca
+          configMap: {name: hiroute-pg-ca}
+        - name: pg-runtime
+          secret: {secretName: hiroute-pg-runtime, defaultMode: 0440}
+        - name: roots
+          secret: {secretName: hiroute-management-roots, defaultMode: 0440}
+        - name: tls
+          secret: {secretName: hiroute-management-tls, defaultMode: 0440}
+        - name: state
+          persistentVolumeClaim: {claimName: hiroute-management-state}

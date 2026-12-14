@@ -23,7 +23,7 @@ use hiroute_gateway_core::runtime::driver::{
 };
 use hiroute_gateway_core::runtime::sse::{EncodedOutputUnit, SemanticProvenance};
 use hiroute_gateway_core::transport::GatewayResponseHead;
-use http::header::CONTENT_TYPE;
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::attempt_outcome::{
@@ -101,6 +101,7 @@ pub(super) fn classify_precommit(
                         state.budget.clone(),
                     )
                     .map_err(|_| Arc::from(MATERIALIZATION_PROTOCOL_FAILED))?
+                    .with_fingerprint_mode(&state.fingerprint_mode)
                     .with_function_encoding(state.function_encoding_projection)
                     .with_omitted_thinking(state.omit_thinking)
                     .with_reasoning_capture(state.reasoning_origin.take()),
@@ -354,7 +355,7 @@ pub(super) fn normalize_attempt_local_reply(
     })
 }
 
-pub(super) fn finalize_attempt_facts(
+pub(super) async fn finalize_attempt_facts(
     state: &ProductionAttemptState,
     readiness: Option<&ProductionReadiness>,
     published_facts: Option<&ProviderClassificationFacts>,
@@ -395,7 +396,7 @@ pub(super) fn finalize_attempt_facts(
     if let Some(usage) = usage.filter(|usage| !usage.is_empty()) {
         facts.usage = Some(model_usage_fact(usage));
     }
-    super::key_spending::settle(state.spending.as_ref(), &facts, completion);
+    super::key_spending::settle(state.spending.as_deref(), &facts, completion).await;
     facts.ended_at = Some(completion.ended_at);
     facts
 }
@@ -415,6 +416,19 @@ pub(super) fn accepted_response_head(
                 CONTENT_TYPE,
                 HeaderValue::from_static(readiness.content_type),
             );
+            if !readiness.streaming {
+                // Nonstream classification has already materialized the exact
+                // rewritten client bytes. Reuse its O(1) queue count, never an
+                // upstream Content-Length that an alias rewrite can invalidate.
+                let length = readiness.terminal_body.as_ref().map_or_else(
+                    || readiness.prefix.visible_bytes(),
+                    |body| body.bytes().len(),
+                );
+                headers.insert(
+                    CONTENT_LENGTH,
+                    HeaderValue::from_str(&length.to_string()).map_err(safe_error)?,
+                );
+            }
             Ok(GatewayResponseHead {
                 status: readiness.response_status,
                 headers,
@@ -450,6 +464,7 @@ fn encode_accepted_event_inner(
         ProviderAcceptedEvent::Terminal {
             body, provenance, ..
         } => {
+            adapters::prepare_terminal_output();
             let body = readiness.terminal_body.take().or(body);
             let output = body
                 .map(|bytes| {
@@ -499,6 +514,7 @@ fn encode_accepted_event_inner(
         PrecommitEvent::EndStream
             if readiness.decoder.is_none() && readiness.projector.is_none() =>
         {
+            adapters::prepare_terminal_output();
             Ok(Some(AcceptedBodyFrame {
                 output: None,
                 end_stream: true,
@@ -570,6 +586,9 @@ pub(super) fn take_accepted_prefix(
         return None;
     }
     if let Some(bytes) = readiness.prefix.pop_front() {
+        if !readiness.streaming || readiness.prefix_terminal_chunks.is_some() {
+            adapters::prepare_terminal_output();
+        }
         let end_stream = readiness
             .prefix_terminal_chunks
             .as_mut()

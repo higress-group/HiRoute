@@ -71,6 +71,7 @@ pub struct RequestObservation {
 }
 
 pub(super) struct RequestObservationInner {
+    pub(super) shared_identity: OnceLock<crate::server::remote::bundle::SessionIdentityKeys>,
     pub(super) input_capture: OnceLock<super::content_work::InputCaptureSelection>,
     pub(super) async_content: OnceLock<Arc<super::content_work::ContentStatus>>,
     pub(super) content_spool: Arc<super::producer::ContentSpool>,
@@ -78,9 +79,14 @@ pub(super) struct RequestObservationInner {
         Arc<crate::agent_turn_history::AgentTurnHistoryStore>,
         crate::agent_turn_history::AgentTurnTicket,
     )>,
+    pub(super) hold_response: OnceLock<(
+        Mutex<crate::agent_turn_history::boundary::BoundaryCapture>,
+        hiroute_gateway_core::runtime::body::Reservation,
+    )>,
     pub(super) prices: Arc<dyn super::RequestPriceSnapshot>,
     pub(super) enabled: bool,
     pub(super) capture_content: bool,
+    content_capture_enabled: Option<bool>,
     pub(super) key: [u8; 32],
     pub(super) channels: ObservationChannels,
     pub(super) content_policy: OtelContentPolicy,
@@ -105,6 +111,8 @@ pub(super) struct RequestObservationState {
         String,
         crate::runtime::stream_capture::PendingCapture,
     )>,
+    pub(super) upstream_capture:
+        Option<(String, String, crate::runtime::wire_capture::PendingCapture)>,
     pub(super) candidates: BTreeMap<String, CandidateObservation>,
     pub(super) pending_attempt: Option<AttemptObservation>,
     pub(super) current_attempt: Option<AttemptObservation>,
@@ -126,6 +134,8 @@ pub(super) struct RequestObservationState {
     pub(super) response_content_stats: ContentCaptureStats,
     pub(super) request_result_transcript_root: Option<String>,
     pub(super) request_finished: bool,
+    pub(super) pre_attempt_failure_reason: Option<&'static str>,
+    pub(super) candidate_preparation_failure_hint: Option<&'static str>,
     pub(super) previous_attempt_id: Option<String>,
     pub(super) next_attempt_reason: Option<String>,
     pub(super) published_disposition: Option<Disposition>,
@@ -211,9 +221,40 @@ pub(super) struct AttemptObservation {
 pub(super) struct RequestObservationCapture {
     pub(super) enabled: bool,
     pub(super) content: bool,
+    pub(super) report_content_capture: bool,
 }
 
 impl RequestObservation {
+    pub(super) fn bind_shared_identity(
+        self,
+        keys: Option<crate::server::remote::bundle::SessionIdentityKeys>,
+    ) -> Self {
+        if let Some(keys) = keys {
+            let _ = self.inner.shared_identity.set(keys);
+        }
+        self
+    }
+
+    pub fn shared_identity(&self) -> Option<&crate::server::remote::bundle::SessionIdentityKeys> {
+        self.inner.shared_identity.get()
+    }
+
+    pub(crate) fn fingerprint_mode(&self) -> crate::runtime_fingerprint::FingerprintMode {
+        self.shared_identity().map_or_else(
+            crate::runtime_fingerprint::FingerprintMode::default,
+            |identity| {
+                crate::runtime_fingerprint::FingerprintMode::shared(
+                    identity.current().version().key_epoch(),
+                    self.inner.key,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn shared_fingerprint_key(&self) -> Option<[u8; 32]> {
+        self.shared_identity().map(|_| self.inner.key)
+    }
+
     pub(super) fn new(
         capture: RequestObservationCapture,
         key: [u8; 32],
@@ -231,18 +272,28 @@ impl RequestObservation {
         if let Some(timing) = &latency {
             timing.bind(request_token);
         }
+        let content_spool = Arc::new(super::producer::ContentSpool::default());
+        if let Some(factory) = &channels.content_overflow {
+            // First binding owns the Content backing for this entire request.
+            // Later capture entry points may also offer a replay factory.
+            content_spool.bind(factory.clone());
+        }
+        let capture_content = capture.enabled && capture.content;
         let value = Self {
             content_occurred_at: None,
             content_background: false,
             content_run: None,
             inner: Arc::new(RequestObservationInner {
+                shared_identity: OnceLock::new(),
                 input_capture: OnceLock::new(),
                 async_content: OnceLock::new(),
-                content_spool: Arc::new(super::producer::ContentSpool::default()),
+                content_spool,
                 agent_turn_output: OnceLock::new(),
+                hold_response: OnceLock::new(),
                 prices,
                 enabled: capture.enabled,
-                capture_content: capture.content,
+                capture_content,
+                content_capture_enabled: capture.report_content_capture.then_some(capture_content),
                 key,
                 channels,
                 content_policy,
@@ -384,7 +435,8 @@ impl RequestObservation {
     /// A binding outside this request's plan records nothing instead of guessing.
     pub(super) fn selected_candidate(&self, stable_binding_id: &str) {
         let ordinal = {
-            let state = self.lock_state();
+            let mut state = self.lock_state();
+            state.candidate_preparation_failure_hint = None;
             state
                 .candidates
                 .get(stable_binding_id)
@@ -404,11 +456,34 @@ impl RequestObservation {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.inner.enabled || self.inner.agent_turn_output.get().is_some()
+        self.inner.enabled
+            || self.inner.agent_turn_output.get().is_some()
+            || self.inner.hold_response.get().is_some()
     }
 
     pub(in crate::server::core_runtime::observation) fn tracks_attempts(&self) -> bool {
         self.is_enabled() || self.inner.context.handle().level().is_some()
+    }
+
+    pub(crate) fn bind_hold_response(
+        &self,
+        budget: &hiroute_gateway_core::runtime::body::StreamBudget,
+    ) {
+        // BoundaryCapture retains at most 128 bounded blocks and 128 digests.
+        // Optional proof admission uses the existing request memory budget.
+        let Ok(reservation) = budget.reserve(
+            hiroute_gateway_core::runtime::body::MemoryRole::OutputQueue,
+            256 * 1024,
+        ) else {
+            return;
+        };
+        let capture = crate::agent_turn_history::boundary::BoundaryCapture::with_mode(
+            &self.fingerprint_mode(),
+        );
+        let _ = self
+            .inner
+            .hold_response
+            .set((Mutex::new(capture), reservation));
     }
 
     pub(crate) fn bind_agent_turn_output(
@@ -420,7 +495,7 @@ impl RequestObservation {
     }
 
     pub(super) fn captures_content(&self) -> bool {
-        self.inner.enabled && self.inner.capture_content
+        self.inner.capture_content
     }
 
     /// Installs the projection-only half of the execution-owned Tool
@@ -652,11 +727,7 @@ impl RequestObservation {
                 state: CommitState::SemanticCommitted,
             }));
         }
-        self.emit_lifecycle(LifecycleFactV1::ResponseFrameAccepted {
-            frame_id: frame_id.into(),
-            byte_count: byte_count as u64,
-            downstream_delivery: "full_frame_transport_accepted".into(),
-        });
+        self.emit_response_frame(frame_id, byte_count, first_frame);
         Some(attempt)
     }
 
@@ -671,12 +742,13 @@ impl RequestObservation {
             }
             state.request_finished = true;
             state.pending_attempt.take();
+            state.upstream_capture = None;
             state.current_attempt.take()
         };
         if let Some(attempt) = terminal_attempt {
             self.finish_attempt(attempt, "rejected", Some("request_terminal"), Some(false));
         }
-        let (started, finished, accepted) = {
+        let (started, finished, accepted, failure_reason) = {
             let state = self.lock_state();
             (
                 state.next_attempt_ordinal.saturating_sub(1),
@@ -685,6 +757,7 @@ impl RequestObservation {
                     .accepted_attempt
                     .as_ref()
                     .map(|attempt| attempt.ordinal),
+                state.pre_attempt_failure_reason,
             )
         };
         self.emit_execution(
@@ -698,6 +771,10 @@ impl RequestObservation {
                 // the independent gap/loss channel and downgrades the stored
                 // receipt rather than making every healthy request unknown.
                 facts_completeness: "complete".into(),
+                content_capture_enabled: self.inner.content_capture_enabled,
+                failure_reason: failure_reason
+                    .filter(|_| outcome == "failed" && started == 0)
+                    .map(str::to_owned),
             },
             None,
         );
@@ -798,6 +875,7 @@ impl RequestObservation {
             cost_class: Some(candidate.cost_class),
             credential_generation: generation,
         };
+        state.upstream_capture = None;
         state.pending_attempt = Some(attempt);
     }
 

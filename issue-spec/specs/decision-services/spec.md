@@ -89,6 +89,13 @@ to repeat the save. Testing does not require publishing a route. A previous pass
 becomes stale when the tested configuration or credential state changes and cannot
 be displayed as current success.
 
+#### Scenario: An enterprise administrator tests a saved connection before publication
+
+- **GIVEN** the administrator has saved a decision connection revision in the management workspace and read back its configuration digest
+- **WHEN** the administrator explicitly tests that revision before publishing a Gateway route
+- **THEN** the management process resolves the selected revision and its authorized credential and network route, and issues the synthetic diagnostic through the production transport
+- **AND** the active Gateway publication and the routing of live requests stay unchanged, whether the diagnostic succeeds or fails
+
 #### Scenario: Save succeeds but explicit test fails
 
 - **WHEN** the exact saved service rejects the synthetic connectivity call

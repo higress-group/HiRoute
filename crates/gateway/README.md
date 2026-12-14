@@ -73,6 +73,26 @@ Production ingress moves its native tree into the canonical request; context
 identity keeps only the original `metadata` and `client_metadata` roots so
 externalizing native content cannot change Claude/Codex identity enrichment.
 
+## Enterprise Tier 2 conversation capture
+
+The Tier 2 sender requires authenticated control-plane sync, an exclusive Tier 1
+WAL, `--tier2-content-directory`, and `--tier2-timeout-ms`. With those settings
+alone, the sender announces lifecycle. The existing `--tier2-capture-content`
+option explicitly selects legacy capture. Use `--tier2-managed-content` instead
+to provision and announce both streams from startup, including while capture
+policy is OFF. These options are mutually exclusive.
+
+Managed capture samples the request's validated, pinned bundle once when
+observation starts. It requires an explicit ON value, a valid snapshot for the
+request workspace, and an installed stream pair in the snapshot's workspace and
+control epoch. The resulting bit gates request and response content and is
+recorded in the terminal Tier 1 fact. Policy changes take effect through bundle
+sync without restarting Gateway. In-flight requests keep their sampled bit.
+Stream registration and retries operate independently of body capture. Management
+still authenticates the sender, authorizes stream registration, and separately
+checks content delivery. See [management sync](../../docs/management-gateway-sync.md)
+for the transport and storage boundaries.
+
 [Optional content encoding](src/observation/content_work.rs) uses one ordered,
 bounded worker per observation channel set. After existing continuity admission,
 its immutable source retains only selected semantic messages and charged Replay
@@ -707,6 +727,207 @@ history store owns stage identity; there is no second session or execution loop.
 [decision map](../../docs/code-map/decision-foundation.md) for service persistence,
 provider references, observation and the future tool-selection boundary.
 
+## Standalone configuration sources
+
+Build this entry with `cargo build --locked -p hiroute-gateway --bin hirouted`.
+The Gateway package and the product daemon both produce a binary named
+`hirouted`, so identify the package when preparing a deployment. This entry
+accepts `--role gateway` and defaults to `--listen 127.0.0.1:8317`.
+[main.rs](src/main.rs) selects one configuration source before starting the
+listener and prints `gateway configuration source: files`, `fixture` or
+`control-plane` to stderr.
+
+| Arguments | Source and startup behavior |
+| --- | --- |
+| No source arguments | Files. Open the default `hiroute-gateway-lkg.json` in the working directory through the existing publication installer. A missing LKG retains the existing unavailable-publication behavior. |
+| `--lkg PATH` | Files. Use the explicit LKG path. |
+| `--publication PATH`, optionally with `--credentials PATH` and `--lkg PATH` | Files. Apply the sealed publication through the existing installer and use the selected LKG. Credentials retain their existing exact-key authority. |
+| `--credentials PATH` without `--publication` | Files. Use the selected/default LKG and the explicit credential authority. |
+| `--planner PATH` with file-mode arguments | Files. Retain the retired sidecar's startup rejection through `FilePlannerInputAuthority::open`, including when the file exists. Executable Planner facts come from the sealed publication. |
+| `--fixture PATH`, optionally with `--lkg PATH` | Fixture. The existing Oracle fixture selects its own inputs and ignores the LKG argument. `--publication`, `--credentials` and `--planner` conflict with `--fixture`. |
+| Complete `--redis-url` / ACL / password-file / CA / prefix group with `--control-plane` | Attach the bounded asynchronous Redis transport. Local remains the default. See the [transport contract](../../docs/gateway-redis.md). |
+| `--wal-directory ABSOLUTE_PATH` with `--control-plane` | Persist only Tier 1 execution/timeline records in a private exclusive directory. This does not cache configuration; file/fixture modes reject this argument. |
+| `--control-plane https://HOST[:PORT]` | Control plane. Use the remote assembly boundary. The implicit default LKG does not select or load a file source. |
+| `--control-plane` combined with `--fixture`, `--publication`, `--credentials`, `--planner` or explicit `--lkg` | Reject the conflicting arguments before assembly or listener startup. An explicit `--lkg hiroute-gateway-lkg.json` also conflicts. |
+
+`--control-plane` accepts an HTTPS gRPC origin. A root trailing slash and an
+explicit port, including `443`, are accepted. User information, a non-root path,
+a query and a fragment are rejected before listener startup.
+
+```sh
+hirouted --role gateway --listen 127.0.0.1:18317 \
+  --publication "$PUBLICATION_FILE" --credentials "$CREDENTIALS_FILE" \
+  --lkg "$LKG_FILE"
+
+hirouted --role gateway --listen 127.0.0.1:18317 \
+  --control-plane https://hiroute-control.hiroute.svc:8443 \
+  --wal-directory /var/lib/hiroute/wal \
+  --control-plane-ca-file /var/run/hiroute/control/ca.pem \
+  --control-plane-token-file /var/run/hiroute/control/token \
+  --pod-namespace "$POD_NAMESPACE" --service-account "$SERVICE_ACCOUNT" \
+  --pod-name "$POD_NAME" --pod-uid "$POD_UID"
+```
+
+Mount the exclusive retained WAL at the canonical path passed to `--wal-directory`.
+Mount the projected **directory** at `/var/run/hiroute/control` (omit `subPath`).
+Project the public CA bundle as `ca.pem` and a short-lived ServiceAccount token with
+audience `hiroute-control-v1` as `token`. Populate the four identity arguments
+from the Pod fields `metadata.namespace`, `spec.serviceAccountName`,
+`metadata.name` and `metadata.uid`. Use the management Service DNS name in its
+certificate SAN. The client syncs at startup, then every 5 seconds by default.
+Use `--sync-interval-ms` to change the delay and `--sync-workspace` to select a
+workspace (default `personal/default`). Supplying only the origin preserves the
+cold, unconfigured remote listener. For example, the following Pod spec fragment
+projects both credentials at the paths used above.
+
+```yaml
+volumes:
+  - name: control-identity
+    projected:
+      sources:
+        - secret:
+            name: hiroute-control-trust
+            items:
+              - key: ca.pem
+                path: ca.pem
+        - serviceAccountToken:
+            audience: hiroute-control-v1
+            expirationSeconds: 3600
+            path: token
+containers:
+  - name: gateway
+    volumeMounts:
+      - name: control-identity
+        mountPath: /var/run/hiroute/control
+        readOnly: true
+```
+
+Every call reopens both projected paths. Token rotation takes effect on the
+next call over the shared HTTP/2 connection. Changing any byte in the CA bundle
+retires that connection and requires a new TLS handshake. During root rotation,
+publish both roots first, switch the server leaf and verify a fresh connection,
+then remove the retired root.
+
+The remote adapter starts with an empty in-memory `BundleInstaller`.
+`GET /_hiroute/ready` returns HTTP 503 with `status=not_ready` until a complete,
+valid bundle has been installed. Every process creates a fresh `process_epoch`.
+Configuration, credentials and HMAC keys stay in memory. File mode continues to
+own its durable LKG through `GatewayPublicationInstaller`.
+
+[`BundleInstaller`](src/server/remote/bundle.rs) consumes the shared
+[`SyncConfigResponse`](../control-protocol/README.md). It verifies the manifest
+and component hashes, existing publication schema, complete price generation,
+native binding membership, exact credentials, SharedDecision source lineage and
+HMAC material. Worker Delegation is disabled. A rejected V2 leaves the valid V1
+root active. `confirmed_version()` changes only after the atomic root switch.
+The next authenticated request reports the installed version and any bounded
+rejection. Deletion pages are processed in order. A reset clears the local
+mirrors before the client acknowledges its watermark. While shared session state
+is unaligned, new model requests use request-local history. This Gateway clears
+the three session caches conservatively and waits for requests using them to
+drain before ACK. Configuration polling continues during that wait.
+
+The WAL reporter and configuration client share the same [`ManagementChannel`](src/server/remote/channel.rs).
+Each RPC calls `prepare` to read the projected CA and token. A token rotation
+reuses the live connection. A CA change retires it before the next RPC.
+
+`GatewayLauncher::from_control_plane` accepts injected `ProductionPorts` from
+`BundleInstaller::production_ports()`. `RuntimePublicationFeed::pin()` captures
+one immutable generation before body reads. That request carries its matching
+network, credentials, price index and HMAC through authorization, classification
+and every model attempt. Prices use the shared
+[request-price adapter](src/observation/pricing/snapshot.rs), also re-exported by
+the daemon. Renewal changes only the manifest lifetime. Credential and HMAC
+expiry remain fixed, and monotonic deadlines prevent clock rollback from
+extending them. Lower same-epoch versions and mismatched recovery transitions
+are rejected.
+
+Every first send, retry and fallback checks its pinned snapshot and credential
+again at the core request-head write boundary, after budget preparation and
+connection waits. The guard performs memory-only checks. A blocked write retains
+a clear upstream fence and zero semantic upstream calls. An already sent stream
+continues through expiry and retains its original generation's pricing.
+Key-budget intent uses a separate `RequestSendCommit` after connecting, followed
+by another pure guard check. A denied send reconciles its reservation as Unsent
+and leaves supplier AttemptStarted, usage and price records absent.
+
+The explicit `e2e-test-control` build can attach the existing sealed nonce
+endpoint to remote mode. Its enterprise command carries the same Protobuf
+response as base64 and offers a controlled bundle clock for expiry scenarios.
+It installs through the memory path and emits only bounded version metadata.
+The [synthetic producer](examples/enterprise_memory_fixture.rs) supports real
+Gateway process acceptance. The [sync process scenario](tests/sync_config_process.rs)
+exercises connection reuse and rotation against a controlled management peer.
+The integrated management process supplies TokenReview and PG-backed renewal.
+
+### 独立 Gateway 配置来源
+
+使用 `cargo build --locked -p hiroute-gateway --bin hirouted` 构建此入口。
+Gateway 包与产品 daemon 都生成名为 `hirouted` 的二进制，部署时须核对构建包。
+此入口接受 `--role gateway`，监听默认值为 `127.0.0.1:8317`。
+`main.rs` 在监听前选定配置来源，并向 stderr 输出
+`gateway configuration source: files`、`fixture` 或 `control-plane`。
+
+| 参数组合 | 配置来源与启动行为 |
+| --- | --- |
+| 省略来源参数 | 文件源。现有发布安装器打开工作目录内默认的 `hiroute-gateway-lkg.json`，缺少 LKG 时沿用发布不可用语义。 |
+| `--lkg PATH` | 文件源，使用显式指定的 LKG。 |
+| `--publication PATH`，可带 `--credentials PATH` 和 `--lkg PATH` | 文件源。现有安装器应用密封发布并使用选定的 LKG，凭据沿用现有精确键授权。 |
+| 单独使用 `--credentials PATH` | 文件源，组合选定或默认 LKG 与显式凭据授权。 |
+| `--planner PATH` 与文件源参数组合 | 文件源。保留 `FilePlannerInputAuthority::open` 对已退役 sidecar 的启动拒绝，包括文件存在时。可执行 Planner 事实来自密封发布。 |
+| `--fixture PATH`，可带 `--lkg PATH` | Fixture 源，沿用 Oracle fixture 输入并忽略 LKG 参数。`--publication`、`--credentials`、`--planner` 与 `--fixture` 冲突。 |
+| 完整 `--redis-url` / ACL 用户 / 密码文件 / CA / 前缀参数组与 `--control-plane` | 装配有界异步 Redis 连接，默认仍使用 Local。详见[连接约定](../../docs/gateway-redis.md)。 |
+| `--wal-directory ABSOLUTE_PATH` 与 `--control-plane` | 在私有独占目录持久化 Tier 1 执行和时间线事实，不缓存配置；文件和 fixture 模式拒绝该参数。 |
+| `--control-plane https://HOST[:PORT]` | 控制面源，走远程装配边界。隐式默认 LKG 不参与来源选择或文件加载。 |
+| `--control-plane` 与 `--fixture`、`--publication`、`--credentials`、`--planner` 或显式 `--lkg` 组合 | 在装配和监听前报参数冲突。显式传入 `--lkg hiroute-gateway-lkg.json` 同样冲突。 |
+
+`--control-plane` 接受 HTTPS gRPC origin，允许末尾根路径 `/` 和显式端口，
+包括 `443`。用户信息、非根路径、query 和 fragment 在监听前被拒绝。
+上例中的 `--wal-directory` 是独占持久卷的规范绝对路径。管理 Service 的 DNS 名须包含在证书 SAN 内。将公开 CA 信任束（`ca.pem`）
+和 audience 为 `hiroute-control-v1` 的短期 ServiceAccount Token（`token`）投射到
+`/var/run/hiroute/control`，挂载整个目录，省略 `subPath`。通过 Downward API
+从 `metadata.namespace`、`spec.serviceAccountName`、`metadata.name` 和 `metadata.uid`
+提供对应参数。上面的 Pod 配置片段展示了信任束和 Token 的整卷挂载方式。启动时立即同步，随后默认每 5 秒同步一次。`--sync-interval-ms` 可调整间隔，
+`--sync-workspace` 可选择 workspace，默认为 `personal/default`。仅提供 origin 会保留冷启动监听行为。
+
+每次 RPC 都重新打开 CA 与 Token 路径。Token 轮换后，下次请求在共用 HTTP/2 连接上使用新 Token。
+整份 CA 信任束内容变化即淘汰连接并重新握手。换根时先发布双根，再更换服务端叶证书并验证新握手，
+最后移除旧根。
+
+远程适配器从空的内存 `BundleInstaller` 启动。取得完整有效快照前，
+`GET /_hiroute/ready` 返回 HTTP 503，`status=not_ready`。
+每次进程启动都产生新的 `process_epoch`。配置、凭据与 HMAC 密钥仅保存在内存，
+文件模式继续由 `GatewayPublicationInstaller` 管理持久 LKG。
+
+`server/remote/bundle.rs` 直接消费共享 `SyncConfigResponse`，校验清单及各组件摘要、
+既有 publication 格式、完整价格代次、原生路由成员、精确凭据、SharedDecision 来源 lineage
+和 HMAC 材料。Worker Delegation 关闭。损坏 V2 保留仍有效的 V1，
+`confirmed_version()` 只在原子切换完成后更新。认证传输负责删除/重置回调，并在实际清理后
+确认删除游标。后续请求回报已安装版本和有界拒绝原因。游标过旧时，先清除本地镜像再确认重置水位。对齐期间，新模型请求使用请求本地历史。此实现会等待使用既有镜像的
+请求结束，清空三类会话缓存后再 ACK，等待期间继续同步配置。WAL 上报与配置同步共享
+`ManagementChannel`，每个 RPC 通过 `prepare` 重读投射的 CA 和 Token。
+Token 轮换复用连接，CA 变化会先淘汰旧连接。
+
+`GatewayLauncher::from_control_plane` 可注入 `BundleInstaller::production_ports()`。
+`RuntimePublicationFeed::pin()` 在读取请求正文前固定一个完整代次，并将配套的网络、凭据、
+价格与 HMAC 贯穿授权、分类及全部模型尝试。daemon 与企业模式共用
+`observation/pricing/snapshot.rs` 的报价适配器。同版本续期只改变清单期限，
+凭据和 HMAC 的到期点保持固定，单调时钟期限防止本机时钟回退续长旧快照。
+同代低版本及不匹配的恢复换代被拒绝。
+
+每次首次发送、同供应商重试及跨供应商回退，都在预算准备和连接等待之后、
+核心请求头写入之前再次检查固定版本的快照与凭据。该 guard 只检查内存状态。
+被拦尝试保持上游 fence 为 Clear，语义上游调用数为零。已发出的流跨期后继续完成，
+按其原代次的价格结算。
+Key 预算通过独立 `RequestSendCommit` 在连接完成后准备发送意图，并再次执行纯 guard。
+拒绝发送后按 Unsent 撤销预留，供应商 AttemptStarted、用量和价格记录保持为空。
+
+显式 `e2e-test-control` 构建可将现有受 nonce 保护的端点装配到远程模式。
+企业命令以 base64 携带同一 Protobuf 响应，并提供可控快照时钟，用于真实 Gateway 进程验收。
+它走内存安装路径，只输出受限的版本元数据。`examples/enterprise_memory_fixture.rs`
+生成合成协议输入。[同步进程用例](tests/sync_config_process.rs) 在可监听主机上验证共用连接和凭据轮换；
+TokenReview 和基于 PG 的续期需要接入真实管理进程复验。
+
 ## Representative capability tests
 
 | User capability or invariant | Existing entry |
@@ -971,3 +1192,68 @@ connections. Streaming, duplex writes, cancellation and response commitment reta
 their existing attempt owners. Real proxy/listener scenarios live in daemon
 `native_network_product.py` and `native_network_decision_product.py`; the transport's
 `proxy_loopback` tests cover independent TLS peers and HTTP/2 tunnels.
+
+### Enterprise shared identity
+
+Reliable enterprise header/body identities now use the pinned shared HMAC for
+context, reasoning and history scopes. Missing reliable identity stays local to
+the instance/request. Current-write and previous-read addresses retain explicit
+workspace/control/key epochs and original expiry. See [shared identity](../../docs/gateway-shared-identity.md)
+for the T24 boundary and later Redis Store obligations. Local/file mode keeps
+its existing identity defaults.
+
+### Enterprise Tier 1 WAL
+
+The explicit `--wal-directory /absolute/private/wal` option connects only the
+existing execution_fact, run_relation and native_continuation queues to the
+[durable adapter](src/observation/wal.rs). Its request-version sidecar is captured
+before enqueueing and does not change existing business envelopes. Foreground
+requests keep nonblocking admission even if disk writes fail; existing gap records
+identify discarded producer sequences. Local fsync ACKs release queue memory. WAL reclamation requires a matching durable PostgreSQL ACK.
+
+Recovery readers verify checksums and preserve original identities. Startup
+registers new producer epochs and possible volatile-tail gaps without decoding
+historical payloads. It remains configuration-empty
+and NotReady until a full valid sync. A single kernel-held writer lock protects
+the WAL directory. When active sync is configured, the [background reporter](src/observation/wal/reporter.rs)
+uses the same authenticated management channel, process identity and installed
+workspace/control epoch as configuration sync. Each report reopens the projected
+credentials. Send SIGTERM on Unix or Ctrl-C on Windows to drain a standalone
+production Gateway. Readiness and new model requests return 503 while admitted
+streams finish. Stderr records the local Tier 1 flush and the final reporting
+outcome. With management offline, reopen the retained WAL on the next start.
+Use disjoint private roots for `--wal-directory`, `HIROUTE_REPLAY_ROOT` and the
+optional Tier 2 Content mount. See [termination and volume ownership](../../docs/gateway-enterprise-state.md#graceful-gateway-termination).
+The [sender probe](examples/t14_wal_sender_probe.rs) and [PG receiver probe](../management-storage/examples/t14_wal_receiver_probe.rs)
+exercise the storage algorithm with a test-only framed loopback codec, independently of the production authenticated channel.
+Recovered records beyond an unresolved sequence hole remain in WAL even when PG stores them.
+See [contract 2](../../docs/gateway-enterprise-state.md)
+for PVC, shared-state, ACK, tail uncertainty and deletion rules.
+
+### 企业共享身份
+
+企业模式复用既有可靠头/正文标识解析，以请求固定的共享 HMAC 生成上下文、推理及历史
+作用域。缺少可靠标识时，观测可按同一授权和路由下首条完整用户文本的 HMAC 推断会话；共享执行状态仍按请求隔离，每次调用独立记录和计费。当前写与前代只读地址保留 workspace/control/key
+代次及原始期限。[共享身份说明](../../docs/gateway-shared-identity.md)区分 T24 身份边界
+与后续 Redis Store 接续验收；文件/Local 模式的既有身份默认行为不变。
+
+### 企业 Tier 1 WAL
+
+显式传入 `--wal-directory /absolute/private/wal`，将现有 execution_fact、
+run_relation、native_continuation 三条队列接入[持久化适配器](src/observation/wal.rs)。
+请求固定版本在入队前附为独立元数据，既有业务 envelope 不变。磁盘写入失败时，
+前台请求仍以非阻塞方式入队；既有 gap 记录声明被丢弃的生产者序号。
+本地 fsync ACK 释放队列内存。WAL 清理需要与发送批次匹配的 PG 持久 ACK。
+
+恢复读取时校验段摘要并保留原标识。启动时不解码历史载荷，注册新的 producer epoch，
+声明旧生产者可能存在未知的内存尾部缺口。配置仍为空，取得完整有效同步前保持 NotReady。
+WAL 目录通过内核锁只允许一个写入者，与 Replay/Content 临时盘隔离。
+启用主动同步后，[后台上报器](src/observation/wal/reporter.rs)复用配置同步的认证通道和进程身份，
+按已安装的工作区与控制代次发送。每次上报重新读取投射凭据。独立生产 Gateway 在 Unix 收到 SIGTERM、在 Windows 收到 Ctrl-C 后开始排空。
+就绪探针和新模型请求返回 503，已接收的流继续到终态。stderr 依次记录 Tier 1 本地刷新和最终上报结果。
+管理服务离线时，后继进程可重开保留的 WAL。为 `--wal-directory`、`HIROUTE_REPLAY_ROOT`
+与可选 Tier 2 Content 分别配置独立私有目录。见[排空时序及挂载归属](../../docs/gateway-enterprise-state.md#graceful-gateway-termination)。
+[发送探针](examples/t14_wal_sender_probe.rs)与[PG 接收探针](../management-storage/examples/t14_wal_receiver_probe.rs)
+使用独立的测试分帧端口验证存储算法，不代替生产认证通道。未获连续确认的空洞后记录即使已存 PG，也继续保留。
+PVC、共享状态、ACK、未知尾部和删除规则由
+[契约 2](../../docs/gateway-enterprise-state.md)统一定义。

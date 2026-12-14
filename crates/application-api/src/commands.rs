@@ -1243,7 +1243,7 @@ const COMMANDS: &[StaticCommandDescriptor] = &[
         ["CLI-022", "APP-022"],
         Released,
         Query,
-        "Read fact and content completeness independently."
+        "Read fact and content completeness, or opt into durable Tier 1 loss alerts."
     ),
     command!(
         "sessions.delete.preview",

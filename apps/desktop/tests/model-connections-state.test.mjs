@@ -5,6 +5,7 @@ import {
   buildSaveChange,
   buildCheckDraft,
   clientIdempotencyKey,
+  credentialContext,
   defaultSelectedModelRefs,
   modelCanBeSelected,
   modelSaveCompleted,
@@ -155,6 +156,32 @@ test('native check preserves every endpoint and the saved-source edit revision',
   assert.equal(wire.expected_source_revision, 7);
   assert.deepEqual(wire.additional_endpoints, draft.additional_endpoints);
   assert.equal('entry_kind' in wire, false);
+});
+
+test('returning to the saved protocol restores the credential context while retaining endpoint revision metadata', () => {
+  const endpoint = {
+    base_url: 'https://api.example.test', base_kind: 'api_root',
+    request_path_override: '/v1/chat/completions', inventory_path_override: '/v1/models',
+    protocol: 'chat_completions', protocol_profile_id: 'profile/custom/chat_completions',
+    protocol_profile_revision: 3, authentication: { kind: 'api_key_header', header: 'X-Api-Key' },
+  };
+  const saved = { ...endpoint, additional_endpoints: [{ ...endpoint, base_url: 'https://other.example.test' }] };
+  const toggled = { ...saved, protocol: 'responses', protocol_profile_id: 'profile/custom/responses', protocol_profile_revision: 4 };
+  const reverted = { ...toggled, protocol: saved.protocol, protocol_profile_id: saved.protocol_profile_id, protocol_profile_revision: 5,
+    additional_endpoints: [{ ...saved.additional_endpoints[0], protocol_profile_revision: 7 }] };
+
+  assert.notEqual(credentialContext(toggled), credentialContext(saved));
+  assert.equal(credentialContext(reverted), credentialContext(saved));
+  for (const change of [
+    { base_url: 'https://changed.example.test' }, { request_path_override: '/custom/chat' },
+    { inventory_path_override: null }, { authentication: { kind: 'bearer' } },
+    { authentication: { kind: 'api_key_header', header: 'X-Other-Key' } },
+    { additional_endpoints: [{ ...saved.additional_endpoints[0], request_path_override: '/other/chat' }] },
+  ]) assert.notEqual(credentialContext({ ...saved, ...change }), credentialContext(saved));
+
+  const wire = buildCheckDraft({ ...reverted, models: [], provenance: { kind: 'user_configured', configuration_revision: 2 } });
+  assert.equal(wire.protocol_profile_revision, 5);
+  assert.equal(wire.additional_endpoints[0].protocol_profile_revision, 7);
 });
 
 test('saved source edit restores exact endpoint settings and IPv6 URLs', () => {

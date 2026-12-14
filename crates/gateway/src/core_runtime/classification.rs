@@ -166,6 +166,8 @@ pub struct ClassifierNetworkDiagnostic {
 }
 
 pub(super) struct ClassificationRequest<'a> {
+    pub(super) spending_request_id: Option<&'a str>,
+    pub(super) runtime_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
     pub(super) native_network: Option<Arc<hiroute_domain::NativeNetworkSnapshotV1>>,
     pub(super) admitted_network: Option<&'a mut Option<ClassifierNetworkDiagnostic>>,
     pub(super) request: &'a ModelRequestIRV1,
@@ -375,8 +377,7 @@ impl ProductionGatewayRuntime {
             .allocate_bound_stream_budget()
             .map_err(|_| ClassifierDiagnosticError::Resource)?;
         let replay = self
-            .replay
-            .as_ref()
+            .replay_manager()
             .ok_or(ClassifierDiagnosticError::Resource)?
             .begin_request(budget)
             .map_err(|_| ClassifierDiagnosticError::Resource)?;
@@ -407,6 +408,8 @@ impl ProductionGatewayRuntime {
             .classify_for_planner(
                 &strategy,
                 ClassificationRequest {
+                    spending_request_id: None,
+                    runtime_snapshot: None,
                     native_network,
                     admitted_network: Some(network),
                     request: &request,
@@ -594,6 +597,8 @@ impl ProductionGatewayRuntime {
                                             request.admitted_credential_state.as_deref_mut(),
                                             request.native_network.as_ref(),
                                             request.admitted_network.as_deref_mut(),
+                                            request.runtime_snapshot.as_ref(),
+                                            request.spending_request_id,
                                         )
                                         .await
                                     {
@@ -743,7 +748,11 @@ impl ProductionGatewayRuntime {
         admitted_state: Option<&mut Option<hiroute_domain::CanonicalDigest>>,
         native_network: Option<&Arc<hiroute_domain::NativeNetworkSnapshotV1>>,
         mut network_diagnostic: Option<&mut Option<ClassifierNetworkDiagnostic>>,
+        runtime_snapshot: Option<&Arc<crate::server::remote::bundle::RequestSnapshot>>,
+        spending_request_id: Option<&str>,
     ) -> Result<Result<ClassifierResponse, CallFailure>, ClassificationError> {
+        let credentials =
+            runtime_snapshot.map_or(&self.ports.credentials, |snapshot| &snapshot.credentials);
         let ClassifierAuthenticationAuthorityV1::SharedDecision { binding } =
             &classifier.authentication
         else {
@@ -763,6 +772,7 @@ impl ProductionGatewayRuntime {
                     None,
                     None,
                     None,
+                    runtime_snapshot,
                 )
                 .await;
         };
@@ -779,9 +789,13 @@ impl ProductionGatewayRuntime {
                 failure: None,
             });
         }
-        let scope = ExecutionScope::new(call_deadline, cancellation.clone());
+        let mut scope = ExecutionScope::new(call_deadline, cancellation.clone())
+            .with_spending_request_id(spending_request_id);
+        if let Some(snapshot) = runtime_snapshot {
+            scope = scope.with_runtime_state_namespace(snapshot.runtime_state_namespace());
+        }
         ensure_call_active(call_deadline, overall_deadline, &cancellation)?;
-        let admission = match self.ports.credentials.admit_decision_credentials(binding) {
+        let admission = match credentials.admit_decision_credentials(binding) {
             Ok(admission) => admission,
             Err(_) => {
                 return active_failure_or_abort(
@@ -809,7 +823,7 @@ impl ProductionGatewayRuntime {
         let binding_key = RuntimeStateKey::binding(binding.consumer_binding_id.clone());
         let mut excluded = Vec::new();
         let mut last_failure = CallFailure::NoUsableCredentials;
-        let spend_estimates = std::cell::OnceCell::new();
+        let spend_estimates = std::sync::OnceLock::new();
         for key in &admission.keys {
             ensure_call_active(call_deadline, overall_deadline, &cancellation)?;
             let binding_permit =
@@ -873,9 +887,7 @@ impl ProductionGatewayRuntime {
                 excluded_key_ids: excluded.clone(),
                 key_id: key.key_id.clone(),
             };
-            let lease = self
-                .ports
-                .credentials
+            let lease = credentials
                 .lease_decision_credential(&request, &scope)
                 .await;
             let lease = if let Ok(Some(lease)) = lease {
@@ -925,13 +937,13 @@ impl ProductionGatewayRuntime {
                     Ok(Some(_)) => unreachable!(),
                 }
             };
-            let spending = match spending::reserve(&lease, || {
+            let spending = match spending::reserve(&lease, &scope, || {
                 spend_estimates.get_or_init(|| {
-                    self.ports
-                        .credentials
-                        .decision_spend_estimates(binding, spending::input_bound(&prepared))
+                    credentials.decision_spend_estimates(binding, spending::input_bound(&prepared))
                 })
-            }) {
+            })
+            .await
+            {
                 Ok(value) => value,
                 Err(failure)
                     if failure.diagnostic().detail().kind == FailureKind::BudgetUnavailable =>
@@ -966,6 +978,7 @@ impl ProductionGatewayRuntime {
                     native_network,
                     network_diagnostic.as_deref_mut(),
                     spending,
+                    runtime_snapshot,
                 )
                 .await;
             let class = match &result {
@@ -1049,8 +1062,13 @@ impl ProductionGatewayRuntime {
         admitted_state: Option<&mut Option<hiroute_domain::CanonicalDigest>>,
         native_network: Option<&Arc<hiroute_domain::NativeNetworkSnapshotV1>>,
         mut network_diagnostic: Option<&mut Option<ClassifierNetworkDiagnostic>>,
-        mut spending: Option<crate::ports::KeySpendGuard>,
+        spending: Option<crate::ports::KeySpendGuard>,
+        runtime_snapshot: Option<&Arc<crate::server::remote::bundle::RequestSnapshot>>,
     ) -> Result<Result<ClassifierResponse, CallFailure>, ClassificationError> {
+        let credentials =
+            runtime_snapshot.map_or(&self.ports.credentials, |snapshot| &snapshot.credentials);
+        let spending = spending.map(Arc::new);
+        let mut credential_send_guard = shared_lease.and_then(CredentialLease::send_guard);
         let template = &prepared.template;
         if let Some(Some(diagnostic)) = network_diagnostic.as_deref_mut() {
             diagnostic.failure = None;
@@ -1100,9 +1118,7 @@ impl ProductionGatewayRuntime {
             value_secret_ref,
         } = &classifier.authentication
         {
-            let lease = self
-                .ports
-                .credentials
+            let lease = credentials
                 .lease_header_secret(
                     HeaderSecretLeaseRequest {
                         secret_ref: value_secret_ref,
@@ -1128,6 +1144,7 @@ impl ProductionGatewayRuntime {
             {
                 return Ok(Err(CallFailure::Unavailable));
             }
+            credential_send_guard = lease.send_guard();
             if let Some(state) = admitted_state {
                 *state = hiroute_domain::decision_header_state_revision(
                     lease.credential_ref(),
@@ -1222,6 +1239,14 @@ impl ProductionGatewayRuntime {
             .as_ref()
             .is_some_and(|route| route.proxy.is_some());
         let request = PreparedAttemptHttpRequest {
+            send_commit: spending.as_ref().map(|guard| {
+                Arc::clone(guard)
+                    as Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendCommit>
+            }),
+            send_guard: crate::ports::outbound_guard(
+                runtime_snapshot.map(Arc::clone),
+                credential_send_guard,
+            ),
             network_route,
             head: PreparedRequestHead {
                 method: Method::POST,
@@ -1285,12 +1310,6 @@ impl ProductionGatewayRuntime {
         hiroute_gateway_core::runtime::timing::set_phase(
             hiroute_gateway_core::runtime::timing::LocalPhase::Decision,
         );
-        if let Some(spending) = spending.as_mut()
-            && spending.mark_sent().is_err()
-        {
-            diagnostic.phase(Phase::Budget);
-            return Ok(Err(spending::failure(FailureKind::BudgetUnavailable)));
-        }
         let exchange_result = collect_response(&mut exchange, call_deadline, &mut diagnostic).await;
         diagnostic.protocol(exchange.transport_facts().upstream_protocol);
         let (status, body) = match exchange_result {
@@ -1314,8 +1333,16 @@ impl ProductionGatewayRuntime {
                 let _ = exchange
                     .finish_or_abort_bounded(classifier_cleanup_timeout(call_deadline))
                     .await;
-                spending::unsent(spending.as_ref(), &exchange);
+                spending::unsent(
+                    spending.as_deref(),
+                    exchange.snapshot().upstream_request_fence,
+                )
+                .await;
                 drop(response_reservation);
+                if matches!(&error, AttemptError::SendCommitRejected) {
+                    diagnostic.phase(Phase::Budget);
+                    return Ok(Err(spending::failure(FailureKind::BudgetUnavailable)));
+                }
                 return map_call_error(
                     error,
                     call_deadline,
@@ -1341,7 +1368,7 @@ impl ProductionGatewayRuntime {
             }
         };
         diagnostic.phase(Phase::ResponseFinalize);
-        spending::response(spending.as_ref(), &body, classifier.wire_protocol);
+        spending::response(spending.as_deref(), &body, classifier.wire_protocol).await;
         exchange
             .submit_disposition_candidate(Disposition::Accept)
             .map_err(|_| ClassificationError::Integrity)?;

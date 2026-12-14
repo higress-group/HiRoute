@@ -1,14 +1,13 @@
 use hiroute_application::compiler::{
     AgentPlanCompilationFactsV1, CandidateCompilationFactV1, CandidateFactScope,
-    FreeCandidateEvidenceV1, OrderingPriceFactV1,
 };
 use hiroute_application::control::{
     ControlReadError, RoutingCompilationSnapshotV1, RoutingFactsPort,
 };
 use hiroute_domain::{
     AGENT_PLAN_COMPILER_REVISION_V1, AGENT_PLAN_FACTS_SCHEMA_V1, AgentPlanFactRefsV1,
-    AuthenticationKind, CanonicalDigest, ComputeManagementRepositoryPort, ControlRepositoryPort,
-    MaterializationState, PriceTrackingMode, PublicationRepositoryPort, SourceOrigin, WorkspaceId,
+    CanonicalDigest, ComputeManagementRepositoryPort, ControlRepositoryPort, MaterializationState,
+    PriceTrackingMode, PublicationRepositoryPort, SourceOrigin, WorkspaceId,
 };
 
 use super::LocalControlAdapter;
@@ -603,239 +602,63 @@ impl LocalControlAdapter {
                 let mut inventory_refs = Vec::new();
                 let mut candidates = Vec::new();
                 for (source, binding, inventory) in rows {
-                    source
-                        .validate_shape()
-                        .map_err(|_| ControlReadError::Corrupt)?;
-                    if !hiroute_domain::valid_upstream_model_id(&binding.upstream_model_id) {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::InvalidModelId);
-                        continue;
-                    }
-                    binding
-                        .validate_shape()
-                        .map_err(|_| ControlReadError::Corrupt)?;
-                    // A V2 owner is authoritative for trial admission even if its
-                    // matching legacy projection would still be executable.
-                    if trial_ownership
+                    let binding_id = binding.binding_id.clone();
+                    let skip_owned_binding = trial_ownership
                         .as_ref()
-                        .is_some_and(|owners| owners.owns(&source.source_id, &binding.binding_id))
-                    {
-                        continue;
-                    }
-                    if catalog.validate_source(&source, true).is_err()
-                        || binding.validate(&source, catalog.model_data()).is_err()
-                    {
-                        // A structurally valid durable projection can legitimately become stale when a
-                        // newer client-bundled catalog removes or revises its exact connector/model/Offer facts.
-                        // Exclude only that candidate; persisted corruption was already rejected above.
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    }
-                    let Some(model) = catalog
-                        .model_data()
-                        .model(&binding.model_configuration_id)
-                        .cloned()
-                    else {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    };
-                    let Some(capability) = catalog
-                        .model_data()
-                        .model_endpoint_capabilities
-                        .iter()
-                        .find(|capability| capability.capability_id == binding.capability_id)
-                        .cloned()
-                    else {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    };
-                    let Ok(resolved) =
-                        catalog.resolve_connection_option(&source.connection_option_id)
-                    else {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    };
-                    let Some(protocol_endpoint) = resolved
-                        .endpoint_profile
-                        .protocol_endpoints
-                        .iter()
-                        .find(|endpoint| {
-                            endpoint.protocol_endpoint_id == capability.protocol_endpoint_id
-                        })
-                        .cloned()
-                    else {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    };
-                    let Some(offer) = catalog.model_data().offer(&binding.offer_ref) else {
-                        diagnostics
-                            .legacy_reason(&binding.binding_id, UnavailableReason::CatalogMismatch);
-                        continue;
-                    };
-                    let mut pool = binding
-                        .credential_pool_id
-                        .as_deref()
-                        .map(|pool_id| control.credential_pool(pool_id))
-                        .transpose()
-                        .map_err(super::map_port)?
-                        .flatten();
-                    if pool.is_none() && source.origin == SourceOrigin::Cpa {
-                        pool = cpa_sources
-                            .iter()
-                            .find(|(registered, model_id)| {
-                                registered.source.source_id == source.source_id
-                                    && model_id == &binding.model_configuration_id
-                            })
-                            .and_then(|(registered, _)| {
-                                catalog
-                                    .transient_cpa_credential_pool(registered, &source, &binding)
-                                    .ok()
-                            });
-                    }
-                    if let Some(pool) = &pool
-                        && (catalog.validate_pool(pool, &source).is_err()
-                            || pool.validate_against_binding(&binding).is_err())
-                    {
-                        diagnostics.legacy_reason(
-                            &binding.binding_id,
-                            UnavailableReason::CredentialUnavailable,
-                        );
-                        continue;
-                    }
-                    let Some(reasoning) = catalog
-                        .native_reasoning()
-                        .iter()
-                        .find(|reasoning| {
-                            reasoning.model_configuration_id == binding.model_configuration_id
-                        })
-                        .cloned()
-                    else {
-                        diagnostics.legacy_reason(
-                            &binding.binding_id,
-                            UnavailableReason::CapabilityUnavailable,
-                        );
-                        continue;
-                    };
-                    let source_state = match resolved.connector.authentication {
-                        AuthenticationKind::None => source.state,
-                        _ if source.state == MaterializationState::Disabled => source.state,
-                        _ if pool.as_ref().is_some_and(|pool| {
-                            pool.credentials.iter().any(|entry| entry.enabled)
-                        }) =>
-                        {
-                            MaterializationState::Ready
-                        }
-                        _ => MaterializationState::NeedsCredential,
-                    };
-                    let Some(execution) =
-                        super::candidate_execution::materialize_candidate_execution(
-                            &resolved,
-                            &model,
-                            &capability,
-                            &protocol_endpoint,
-                            &reasoning,
-                            pool.as_ref(),
-                            cpa_targets,
-                        )
-                    else {
-                        let reason = if source.origin == SourceOrigin::Cpa && cpa_targets.is_none()
-                        {
-                            UnavailableReason::RuntimeUnavailable
-                        } else if source_state == MaterializationState::NeedsCredential {
-                            UnavailableReason::CredentialUnavailable
-                        } else {
-                            UnavailableReason::InvalidConfiguration
-                        };
-                        diagnostics.legacy_reason(&binding.binding_id, reason);
-                        continue;
-                    };
-                    // The current catalog keeps configuration-scoped ratings separate. Explicit
-                    // compilation must not collapse them into this legacy model-level field.
-                    let rating = None;
-                    let ordering_price = catalog
-                        .model_data()
-                        .price_rates
-                        .iter()
-                        .find(|price| {
-                            price.offer_ref == binding.offer_ref
-                                && price.model_configuration_id == binding.model_configuration_id
-                        })
-                        .map(|price| {
-                            Ok(OrderingPriceFactV1 {
-                                price_rate_id: price.price_rate_id.clone(),
-                                price_rate_revision: price.revision,
-                                offer_ref: price.offer_ref.clone(),
-                                model_configuration_id: price.model_configuration_id.clone(),
-                                currency: price.currency.clone(),
-                                input_micros_per_million: price.input_micros_per_million,
-                                output_micros_per_million: price.output_micros_per_million,
-                                frozen_digest: CanonicalDigest::of(price)
-                                    .map_err(|_| ControlReadError::Corrupt)?,
-                            })
-                        })
-                        .transpose()?;
-                    let free_evidence = if binding.billing_class
-                        == hiroute_domain::BillingClass::Free
-                    {
-                        let Some(free) = catalog.model_data().free_offers.iter().find(|free| {
-                            free.offer_ref == binding.offer_ref
-                                && free
-                                    .model_configuration_ids
-                                    .contains(&binding.model_configuration_id)
-                        }) else {
+                        .is_some_and(|owners| owners.owns(&source.source_id, &binding_id));
+                    let compiled = super::candidate_execution::materialize_saved_candidate(
+                        &catalog,
+                        &source,
+                        binding,
+                        &inventory,
+                        skip_owned_binding,
+                        |source, binding| {
+                            let mut pool = binding
+                                .credential_pool_id
+                                .as_deref()
+                                .map(|id| control.credential_pool(id))
+                                .transpose()?
+                                .flatten();
+                            if pool.is_none() && source.origin == SourceOrigin::Cpa {
+                                pool = cpa_sources
+                                    .iter()
+                                    .find(|(registered, model_id)| {
+                                        registered.source.source_id == source.source_id
+                                            && model_id == &binding.model_configuration_id
+                                    })
+                                    .and_then(|(registered, _)| {
+                                        catalog
+                                            .transient_cpa_credential_pool(
+                                                registered, source, binding,
+                                            )
+                                            .ok()
+                                    });
+                            }
+                            Ok(pool)
+                        },
+                        cpa_targets,
+                    );
+                    let compiled = match compiled {
+                        Ok(Some(compiled)) => compiled,
+                        Ok(None) => continue,
+                        Err(super::candidate_execution::SavedCandidateError::Unavailable(
+                            reason,
+                        )) => {
+                            diagnostics.legacy_reason(&binding_id, reason);
                             continue;
-                        };
-                        Some(FreeCandidateEvidenceV1 {
-                            free_offer_id: free.free_offer_id.clone(),
-                            free_offer_revision: free.revision,
-                            offer_ref: free.offer_ref.clone(),
-                            access: free.access,
-                            evidence_digest: free
-                                .direct_verification_evidence
-                                .as_ref()
-                                .map(|value| CanonicalDigest::of_bytes(value.as_bytes()))
-                                .unwrap_or_else(|| CanonicalDigest::of_bytes(b"api-key-required")),
-                        })
-                    } else {
-                        None
+                        }
+                        Err(super::candidate_execution::SavedCandidateError::Read(error)) => {
+                            return Err(error);
+                        }
                     };
+                    let candidate = compiled.candidate;
+                    let resolved = compiled.resolved;
                     inventory_refs.push((
                         inventory.source_id.clone(),
                         inventory.endpoint_profile_id.clone(),
                         inventory.inventory_revision,
                         inventory.inventory_digest.clone(),
                     ));
-                    let inventory_model_matched = inventory
-                        .observed_models
-                        .iter()
-                        .any(|model| model.upstream_model_id == binding.upstream_model_id);
-                    let candidate = CandidateCompilationFactV1 {
-                authority:
-                    hiroute_application::compiler::CandidateFactAuthorityV1::RegisteredCatalog,
-                connection_option_id: source.connection_option_id.clone(),
-                offer_revision: offer.revision,
-                binding,
-                model,
-                capability,
-                protocol_endpoint,
-                connector_runtime: execution.connector_runtime,
-                operational_target: execution.operational_target,
-                native_transport_model: execution.native_transport_model,
-                protocol_profiles: execution.protocol_profiles,
-                credential_refs: execution.credential_refs,
-                credential_destination_ref: None,
-                source_state,
-                inventory_model_matched,
-                reasoning: reasoning.capability,
-                rating,
-                ordering_price,
-                free_evidence,
-            };
                     if let Some(ownership) = &trial_ownership
                         && let Some(connection) =
                             trial::retained_api(&source, &candidate, &resolved, ownership)

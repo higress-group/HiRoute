@@ -294,3 +294,18 @@ impl FrozenPriceQuoteV1 {
 }
 #[cfg(test)]
 mod tests;
+
+/// Read-only price projections used by management; implementations retain workspace authority.
+pub trait SourcePriceReadPort {
+    fn source_price_override(
+        &self,
+        target: &PriceTargetV1,
+    ) -> crate::PortResult<Option<SourcePriceOverrideV1>>;
+    fn source_price_overrides(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> crate::PortResult<Vec<SourcePriceOverrideV1>>;
+    fn price_source_bindings(
+        &self,
+    ) -> crate::PortResult<Vec<(super::ComputeSourceV1, super::SourceBindingV1)>>;
+}

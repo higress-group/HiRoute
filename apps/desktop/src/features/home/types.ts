@@ -12,9 +12,10 @@ export type HomeRead<T> =
   | { status: 'error'; code: string; message?: string; previous?: T; retryable?: boolean };
 
 export type HomeService = {
+  management?: true;
   nativeConnectionLost?: boolean;
   daemon: 'running' | 'starting' | 'unavailable' | 'read_only' | 'unknown';
-  gateway: 'ready' | 'empty' | 'no_new_calls' | 'unavailable' | 'unknown';
+  gateway: 'ready' | 'empty' | 'no_new_calls' | 'unavailable' | 'not_composed' | 'unknown';
   recoveryReady: boolean | null;
 };
 

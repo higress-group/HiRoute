@@ -61,6 +61,7 @@ mod artifact_heads;
 mod artifact_validation;
 mod completed_operation_cache;
 mod native_targets;
+pub(crate) mod offline_import;
 pub use agent_locator_lookup::{
     AgentLocatorCapture, AgentLocatorResult, AgentLocatorScope, AgentLocatorSizes,
     AgentLocatorSummary, AgentLocatorWitness, CapturedAgentLocator,
@@ -2325,6 +2326,17 @@ impl ManagedArtifactStore {
     }
 
     fn validate_marker_shape(&self, marker: &ArtifactMarker) -> Result<(), LocalStorageError> {
+        self.validate_marker_shape_with_path_digest(
+            marker,
+            self.external_path_digest(&marker.target)?,
+        )
+    }
+
+    fn validate_marker_shape_with_path_digest(
+        &self,
+        marker: &ArtifactMarker,
+        expected_path_digest: Option<CanonicalDigest>,
+    ) -> Result<(), LocalStorageError> {
         match (
             marker.before_exists,
             marker.before_digest.as_ref(),
@@ -2351,7 +2363,7 @@ impl ManagedArtifactStore {
                 && (!marker.rendered || marker.kind != OwnedEffectKind::AgentArtifact))
             || !supported_artifact_mode(marker.after_mode)
             || (marker.sensitive && marker.after_mode != 0o600)
-            || marker.external_path_digest != self.external_path_digest(&marker.target)?
+            || marker.external_path_digest != expected_path_digest
             || marker.native_restoration.is_some()
                 && (!marker.rendered
                     || !marker.activated
@@ -2398,6 +2410,13 @@ impl ManagedArtifactStore {
         marker: &ArtifactMarker,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, LocalStorageError> {
         self.validate_marker_shape(marker)?;
+        self.read_validated_backup(marker)
+    }
+
+    fn read_validated_backup(
+        &self,
+        marker: &ArtifactMarker,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, LocalStorageError> {
         let Some(name) = marker.backup_name.as_deref() else {
             return Ok(None);
         };
@@ -3225,39 +3244,7 @@ fn load_or_create_restore_key(
     restore_root: &Path,
 ) -> Result<RestoreKeyMaterial, LocalStorageError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            validate_owner_regular_file(&metadata).map_err(|_| LocalStorageError::Locked)?;
-            let mut file = hiroute_platform::private_fs::open_private_file(path)?;
-            let mut header = [0_u8; 8];
-            file.read_exact(&mut header)?;
-            if &header != RESTORE_KEY_HEADER {
-                return Err(LocalStorageError::Locked);
-            }
-            let mut store_uuid = vec![0_u8; RESTORE_STORE_UUID_BYTES * 2];
-            let mut key_id = vec![0_u8; 71];
-            let mut bytes = Zeroizing::new(vec![0_u8; RESTORE_KEY_BYTES]);
-            file.read_exact(&mut store_uuid)?;
-            file.read_exact(&mut key_id)?;
-            file.read_exact(&mut bytes)?;
-            let mut trailing = [0_u8; 1];
-            if file.read(&mut trailing)? != 0 {
-                return Err(LocalStorageError::Locked);
-            }
-            let store_uuid =
-                String::from_utf8(store_uuid).map_err(|_| LocalStorageError::Locked)?;
-            let key_id = CanonicalDigest::parse(
-                String::from_utf8(key_id).map_err(|_| LocalStorageError::Locked)?,
-            )
-            .map_err(|_| LocalStorageError::Locked)?;
-            if restore_key_id(&bytes) != key_id {
-                return Err(LocalStorageError::Locked);
-            }
-            Ok(RestoreKeyMaterial {
-                bytes,
-                store_uuid,
-                key_id,
-            })
-        }
+        Ok(_) => read_restore_key(path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if fs::read_dir(restore_root)?.next().is_some() {
                 return Err(LocalStorageError::Locked);
@@ -3283,6 +3270,39 @@ fn load_or_create_restore_key(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+fn read_restore_key(path: &Path) -> Result<RestoreKeyMaterial, LocalStorageError> {
+    validate_owner_regular_file(&fs::symlink_metadata(path)?)
+        .map_err(|_| LocalStorageError::Locked)?;
+    let mut file = hiroute_platform::private_fs::open_private_file(path)?;
+    let mut header = [0_u8; 8];
+    file.read_exact(&mut header)?;
+    if &header != RESTORE_KEY_HEADER {
+        return Err(LocalStorageError::Locked);
+    }
+    let mut store_uuid = vec![0_u8; RESTORE_STORE_UUID_BYTES * 2];
+    let mut key_id = vec![0_u8; 71];
+    let mut bytes = Zeroizing::new(vec![0_u8; RESTORE_KEY_BYTES]);
+    file.read_exact(&mut store_uuid)?;
+    file.read_exact(&mut key_id)?;
+    file.read_exact(&mut bytes)?;
+    let mut trailing = [0_u8; 1];
+    if file.read(&mut trailing)? != 0 {
+        return Err(LocalStorageError::Locked);
+    }
+    let store_uuid = String::from_utf8(store_uuid).map_err(|_| LocalStorageError::Locked)?;
+    let key_id =
+        CanonicalDigest::parse(String::from_utf8(key_id).map_err(|_| LocalStorageError::Locked)?)
+            .map_err(|_| LocalStorageError::Locked)?;
+    if restore_key_id(&bytes) != key_id {
+        return Err(LocalStorageError::Locked);
+    }
+    Ok(RestoreKeyMaterial {
+        bytes,
+        store_uuid,
+        key_id,
+    })
 }
 
 fn restore_key_id(bytes: &[u8]) -> CanonicalDigest {

@@ -70,7 +70,7 @@ function Harness() {
       <div className="detail-pane" style={{ height: '100%' }}><section className="editor-section quality-performance-panel" data-fixture-generation={generation}>
         {fixture.view === 'quality' ? <PlanQuality key={generation} planId="plan/fixture" planRevision={8} currentModels={fixture.models} language={fixture.language} onThreshold={() => {}} onDivision={() => {}} />
           : fixture.view === 'editor' ? <PlanEditor key={generation} plan={fixture.editorPlan} initialView="performance" language={fixture.language} onDone={async () => {}} onClose={() => {}} />
-            : <RoutingTimeline key={generation} session="session/fixture" language={fixture.language} active displayed refreshVersion={0} requestId={null} contentCleared onSelectRequest={() => {}} onOpenPerformance={() => {}} />}
+            : <RoutingTimeline key={generation} session="session/fixture" language={fixture.language} active displayed refreshVersion={0} requestId={null} contentStateForRequest={() => 'cleared'} onSelectRequest={() => {}} onOpenPerformance={() => {}} />}
       </section></div>
     </main></div>
   </PresentationRoot>;

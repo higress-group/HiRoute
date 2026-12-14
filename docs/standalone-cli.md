@@ -16,6 +16,108 @@ nor runtime downloads or automatic updates. Windows has a separate
 headless installation. macOS can use the same candidate-package mechanism, but this
 page and the Quickstart are validated for Linux.
 
+## Enterprise management process
+
+An enterprise candidate provides an explicit foreground management role. Prepare the
+PostgreSQL schema with the migration identity described in the
+[management PostgreSQL guide](management-postgres.md), including `bootstrap-control`.
+Run the management process with the runtime database identity, a workspace and console
+assets built from the same source revision as the CLI and daemon.
+
+```sh
+hiroute console init --mode loopback --port 5838
+hirouted --role management \
+  --management-config /absolute/path/runtime-pg.json \
+  --workspace enterprise/main \
+  --storage-root /absolute/path/management-state \
+  --runtime-root /absolute/path/management-run \
+  --management-console-assets /absolute/path/console
+```
+
+Use the same user and HOME for console initialization and the daemon. While it runs,
+set `HIROUTE_RUNTIME_DIR=/absolute/path/management-run` for `hiroute console open`,
+`hiroute console token` and ordinary CLI management commands. The console uses the
+existing login and Plan editor. The management role reports `daemon_role=management`,
+stores workspace configuration and Plans in PostgreSQL, and serves Local Control
+and the configured console listener. It starts in the foreground and exits cleanly
+on SIGINT/SIGTERM on Unix, or on EOF of an optional inherited `--shutdown-fd` pipe.
+Use one management process per workspace and keep its ownership lock directory and the console owner’s credential files across restarts. The active publication and its recoverable predecessor live in PostgreSQL.
+
+To enable the optional internal SyncConfig listener, prepare `bootstrap-gateway-sync` and add
+`--management-sync-config /absolute/path/sync.json`. Its explicit TLS, TokenReview, protected
+root and lease-policy inputs are described in [management Gateway synchronization](management-gateway-sync.md).
+The Sync-only composition refuses usage ACKs until a durable receiver is attached.
+For PostgreSQL session, cost and quality reads, provision the T95 query schema and add
+`--management-observation-key-file /absolute/path/observation-cursor.key` alongside
+`--management-sync-config`. The cursor file contains a separate nonzero 32-byte binary
+deployment secret, shared by query replicas and preserved across restart. The accounting
+epoch comes from the protected PG workspace, never a command-line value. Missing or
+incompatible schema, an unavailable key mount, or a different cursor key for the same
+workspace/epoch stops startup. See the [shared observation configuration contract](management-postgres.md#management-observation-configuration).
+Omitting the observation key retains the explicit unavailable query state. Enterprise process qualification and the same-candidate
+role-all upgrade replay remain required before deployment.
+
+### First ordinary Native provider on a new enterprise cluster
+
+Install `bootstrap-gateway-sync` with the migration identity and start management
+with `--management-sync-config`. Its same protected root key initializes the PG
+provider credential owner; no second secret database, inline SQL credential insert
+or fixture bootstrap is used. Set `HIROUTE_RUNTIME_DIR` to this management process's
+runtime root before running the CLI. The same protected-input socket and authenticated
+console input route feed one in-memory input owner.
+
+Reuse the ordinary [model connection commands](#connect-a-native-api-model-source): read
+`compute connection options` and the installed `compute.connection.test` contract,
+register a raw provider key using `protected-input register --candidate ... --secret-fd ...`
+(or the existing hidden prompt), then explicitly test a fresh Native or registered
+ordinary Native API endpoint. Checks may call the requested provider; Preview/Apply
+never performs another probe. Use its exact backend-issued candidate/revision for
+the existing `compute connection preview` and `compute connection apply`, retaining
+the Apply file/idempotency key and observing its Operation until succeeded.
+
+The admitted source saves models, exact destination scope, HMAC fingerprint,
+credential generation and an explicit Direct network policy in PG. Secret bytes
+remain staged until the real Operation activation. An ambiguous reply/restart uses
+that durable journal, not a new token or direct material overwrite. Failure after
+activation revokes only that Operation's first generation and preserves monotonic
+absence authority. Snapshot/bundle readers keep their existing exact binding.
+
+Read catalog/effective prices through the existing price commands. When a manual
+price is required, use `prices.override.preview` and its normal Apply contract with
+the exact returned target/edit-context revisions; the management role now commits
+that existing price journal and builds its verified generation. Then use the normal
+`routing preview`/`routing apply` path to publish a Plan. A configured source alone
+does not publish a Plan or issue an employee access grant.
+
+This first-setup path supports fresh credential `Upsert(expected_generation=0)` and
+Direct ordinary Native APIs. Saved-source credential rotation/deletion/rebind,
+subscriptions, Token Plans requiring explicit materialization and inherited/manual
+proxy authority remain refused by this bounded entry. Management model-list health
+stays unknown when it has no Gateway runtime evidence. Original role-all/file
+deployments keep their own paths. Employee grant issuance and actual Gateway/PG
+acceptance are separate required steps, not supplied by a provider check.
+
+中文：全新企业集群先执行受控 `bootstrap-gateway-sync`，管理进程使用同一 SyncConfig
+保护密钥接入普通 Native 首配。沿用保护输入、检查、Preview/Apply、价格与 Plan 发布命令，
+不使用 fixture SQL 或另一套配置权威。当前仅支持新凭据和显式 Direct；成功保存源不等于
+发布 Plan，也不等于签发员工授权。构建、测试与真实集群验收须在合流后的候选统一执行。
+
+For a reverse proxy, set `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` in the management
+daemon environment before startup, for example
+`https://console.corp.example,https://admin.corp.example:8443`. Each entry is
+an HTTP or HTTPS origin with an exact ASCII DNS name and optional port. Omit
+paths, wildcards and trailing slashes. An invalid entry fails management startup.
+The proxy must serve the configured scheme, preserve the browser's Host (including
+any nondefault port) and pass Origin through. Forwarding headers do not establish
+the browser origin. Open the configured URL and sign in with a named
+`hiroute console token create` credential. A CLI launch code stays tied to its
+original listener URL.
+
+An unset or empty list keeps direct access as configured. For a loopback console
+on port 5838, run `kubectl port-forward pod/<management-pod> 5838:5838` and use
+the fresh URL from `hiroute console open --loopback-only` on the forwarded port.
+The list applies only to the management role's primary listener.
+
 ## Model connection timeout
 
 Model TCP/TLS connection establishment defaults to 10 seconds. Operators can set
@@ -636,6 +738,15 @@ printf '%s\n' '{}' | hiroute compute budgets get --request-stdin --output json
 hiroute schema show --command-id compute.budgets.preview --include-schema --output json
 ```
 
+Enterprise management uses this same command and result contract. The operator
+must provision the ledger and configure the separate
+[management budget reader](management-gateway-sync.md#optional-key-budget-reads).
+Balances and current spending come from its verified execution account; lifetime
+spending includes verified historical periods. Missing or untrusted account/history
+evidence returns `Unavailable`, including old imports without a verifiable lifetime
+baseline; it does not display zero or a partial total. A policy edit alone does
+not provision credit or renew a period.
+
 Use the installed template and current source, model, Key and revision data to
 prepare `key-budget-preview.json`. To edit an existing allowance, query the
 source for the Key's binding and copy the linked definition's `budget_id`,
@@ -962,10 +1073,41 @@ hiroute sessions list --include-unlinked --limit 50 --output json
 hiroute sessions show SESSION_ID --output json
 hiroute sessions receipt RECEIPT_ID --output json
 hiroute sessions status --output json
+hiroute sessions status --tier1-loss --output json
+hiroute sessions status --tier2-coverage --output json
 hiroute value show --routing PLAN_ID --session SESSION_ID --output json
 hiroute observation plan-quality samples --plan-id PLAN_ID --output json
 hiroute observation plan-quality samples --session-id SESSION_ID --limit 50 --output json
 ```
+
+Enterprise management's `sessions status --tier1-loss` returns the original producer
+identity and PVC, durable watermarks, declarations and current loss alerts. `exact`
+counts missing stream sequences. `possible_tail` has unknown count and upper bound.
+Recovered ordinary records can clear exact alerts while the declarations remain
+available for audit. Use independent upstream evidence to reconcile supplier usage
+and fees. When `data.next` is present, submit
+`{"view":"tier1_loss_alerts","after":<data.next>}` through
+`sessions status --request-file PATH` or `--request-stdin` until `next` is absent.
+An accounting epoch change requires a fresh initial query. A partial stream carries detail offsets and totals.
+Append its declarations and ranges at the supplied offsets and keep the full
+`exact.count` once per stream. Restart if a detail cursor reports a stale projection.
+
+Enterprise management's `sessions status --tier2-coverage` reads Tier 2
+`accounted_prefix` coverage metadata for the service's current workspace and
+accounting epoch. It returns the frozen `hiroute.observation.tier2-coverage/v1`
+report directly, without conversation bodies. Received records and explicitly
+declared losses are separate counts; unknown gaps or an uncertain tail keep
+`coverage_ratio` null. These counts do not measure supplier tokens or fees.
+The ordinary Local adapter reports this management-only view as unavailable.
+
+The flag uses the default limit of 100 streams. To request 1–200 streams, save
+`{"view":"tier2_coverage","limit":200}` as `tier2-coverage.json` and run
+`hiroute sessions status --request-file tier2-coverage.json --output json`;
+`--request-stdin` accepts the same strict request. No `--limit` human option,
+workspace, epoch, time or cursor override is accepted. `truncated` and
+`gaps_truncated` indicate bounded output; the report has no continuation cursor.
+Select one status view or one JSON input source per command. The default
+`sessions status` summary and Tier 1 continuation remain unchanged.
 
 A positional `sessions receipt RECEIPT_ID` retains the v1 RoutingReceipt query.
 To read a v2 Facts page, use the exact logical `request_id` returned by the v2
@@ -985,6 +1127,14 @@ Save this as `facts-request.json`, then run
 `hiroute sessions receipt --request-file facts-request.json --output json`.
 `--request-stdin` accepts the identical request. The response is a v2 Facts page;
 use its returned cursor with the same request ID to read further pages.
+
+Set `intent.query.include_failure_evidence` to `true` to include recorded failure
+details. `request_finished.failure_reason` is a bounded code for a failed request
+with zero recorded attempts. `attempt_finished.attempt_failure` carries an
+observed upstream HTTP error or a confirmed interruption after sending, including
+the timeout when recorded. Missing fields mean the evidence is unavailable. Keep
+the option unchanged while following a cursor. Omitting it returns the released
+Facts response shape.
 
 `sessions show` returns facts and timeline by default, not conversation bodies. Ordered
 RoutingReceipt facts such as `route_decision`, `attempt_started`, and `usage_and_cache` record

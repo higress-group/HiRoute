@@ -20,6 +20,7 @@ const inWindow = (startedAt: number, query: Record<string, any>) => startedAt >=
 
 const control = {
   language: 'zh' as 'zh' | 'en',
+  management: false,
   theme: 'dark' as 'light' | 'dark',
   requests: {} as Record<string, RequestRow[]>,
   catalog: {} as Record<string, any[]>,
@@ -58,7 +59,7 @@ const control = {
 // and its aggregates are computed over those in-window requests alone.
 function sessionSummaries(query: Record<string, any>): Summary[] {
   return Object.keys(control.requests).flatMap(sessionId => {
-    const rows = control.requests[sessionId].filter(row => inWindow(row.started_at_ms, query));
+    const rows = control.requests[sessionId].filter(row => inWindow(row.started_at_ms, query) && (!query.request_id || row.request_id === query.request_id));
     if (!rows.length || (query.session_id && query.session_id !== sessionId)) return [];
     const fallback = rows.filter(row => row.within_request_fallback === true).length;
     if (query.only_model_switch && !fallback) return [];
@@ -110,7 +111,11 @@ function observationRead(view: string, query: Record<string, any>) {
     }
     case 'catalog': return { contents: control.catalog[query.request_id] ?? [], transcript_roots: [], roots_partial: false, next_cursor: null,
       ...(query.include_input_selection && control.inputSelections[query.request_id] ? { input_selection: control.inputSelections[query.request_id] } : {}) };
-    case 'content': return { state: 'complete', chunks: [{ text: control.texts[query.content_id] ?? '', original_byte_offset: 0 }], next_cursor: null };
+    case 'content': {
+      const item = control.catalog[query.request_id]?.find(part => part.content_id === query.content_id);
+      return { request_id: query.request_id, content_id: query.content_id, message_occurrence_id: item?.message_occurrence_id,
+        direction: item?.direction, state: 'complete', chunks: [{ text: control.texts[query.content_id] ?? '', original_byte_offset: 0 }], next_cursor: null };
+    }
     case 'facts': return { facts: [], projection_partial: false, next_cursor: null };
     case 'plan_quality': return { samples: [], summary: { models: [], scored_stage_count: 0, unrated_stage_count: 0, session_count: 0, available_revisions: [] }, next_cursor: null };
     case 'routing_timeline': return { turns: [], watermark: `routing/${query.session_id ?? ''}`, complete: true };
@@ -185,6 +190,7 @@ function Harness() {
     control.qualityPlanRevision = 1;
     control.language = 'zh';
     control.theme = 'dark';
+    control.management = false;
     setQualityVisible(false);
     setHomeVisible(false);
     setRequestExcerpt(null);
@@ -217,7 +223,7 @@ function Harness() {
         {homeVisible && <Home language={control.language} reads={homeReads} onAction={() => {}} />}
         {qualityVisible && <PlanQuality key={'quality-' + generation} planId="plan/quality" planRevision={control.qualityPlanRevision} currentModels={control.qualityModels} active={!homeVisible} refreshVersion={refresh} language={control.language} />}
         {requestExcerpt && <blockquote className="routing-quote"><ContentExcerpt request={requestExcerpt} language={control.language} fallback="这一轮的消息暂不可用" /></blockquote>}
-        <div hidden={homeVisible || qualityVisible || requestExcerpt !== null}><Sessions key={generation} active={!homeVisible && !qualityVisible && requestExcerpt === null} language={control.language} refreshVersion={refresh} onOpenAgents={() => {}} /></div>
+        <div hidden={homeVisible || qualityVisible || requestExcerpt !== null}><Sessions key={generation} management={control.management} active={!homeVisible && !qualityVisible && requestExcerpt === null} language={control.language} refreshVersion={refresh} onOpenAgents={() => {}} /></div>
       </div></main>
     </div>
   </PresentationRoot>;

@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 hiroute-diagnostics = { path = "../diagnostics" }
 hiroute-host-runtime = { path = "../host-runtime" }
+hiroute-observation = { path = "../observation" }
 hiroute-platform = { path = "../platform" }
 aes-gcm.workspace = true
 getrandom.workspace = true

@@ -64,6 +64,10 @@ impl QueuedRecord {
         self.stamp.sequence
     }
 
+    pub(super) fn bundle_version(&self) -> Option<Arc<super::super::super::wal::WalBundleVersion>> {
+        self.stamp.bundle_version.clone()
+    }
+
     pub(super) fn accounted_bytes(&self) -> usize {
         self.accounted_bytes
     }

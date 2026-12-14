@@ -26,6 +26,15 @@ pub(super) struct RecordCredit {
 
 impl Drop for RecordCredit {
     fn drop(&mut self) {
+        // Enterprise lifecycle admission never installs credit waiters.
+        if self.shared.bound_lifecycle().is_some() {
+            let previous = self
+                .shared
+                .queued_bytes
+                .fetch_sub(self.bytes, Ordering::AcqRel);
+            debug_assert!(previous >= self.bytes);
+            return;
+        }
         let _gate = lock(&self.shared.credit_gate);
         let previous = self
             .shared

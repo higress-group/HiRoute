@@ -280,42 +280,7 @@ impl LocalObservationStore {
         &self,
         e: &NativeContinuationEvidenceV1,
     ) -> Result<(), Error> {
-        if e.schema_version != NATIVE_CONTINUATION_SCHEMA_V1
-            || WorkspaceId::parse(&e.workspace_id).is_err()
-            || LogicalRequestId::parse(&e.request_id).is_err()
-            || e.ids.is_empty()
-            || e.ids.len() > 32
-            || e.ids.last() != Some(&e.current_session_id)
-            || e.proof_observation
-                .as_ref()
-                .is_some_and(|p| !valid_stamp(p))
-            || e.proof_observation.is_none()
-                && (e.ids.len() != 1
-                    || e.complete
-                    || e.current_state.is_some()
-                    || e.invalid_edges.is_some())
-            || e.ingress_at_ms < 0
-            || e.ids.iter().any(|id| SessionId::parse(id).is_err())
-            || e.ids
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != e.ids.len()
-        {
-            return Err(Error::Invalid);
-        }
-        if e.current_state
-            .as_ref()
-            .is_some_and(|s| !valid_stamp(&s.observation) || s.observation.age_ms > 1000)
-            || e.invalid_edges
-                .as_ref()
-                .is_some_and(|n| !valid_stamp(&n.observation) || n.edges.len() > 31)
-        {
-            return Err(Error::Invalid);
-        }
-        if serde_json::to_vec(e).map_err(|_| Error::Invalid)?.len() > 32 * 1024 {
-            return Err(Error::Invalid);
-        }
+        validate_native_continuation(e)?;
         let mut db = self.connection.lock();
         if !schema::available(&db) {
             return Err(Error::Unavailable);
@@ -506,4 +471,44 @@ pub(super) fn redact_events(
         }
     }
     Ok(count)
+}
+
+pub fn validate_native_continuation(e: &NativeContinuationEvidenceV1) -> Result<(), Error> {
+    if e.schema_version != NATIVE_CONTINUATION_SCHEMA_V1
+        || WorkspaceId::parse(&e.workspace_id).is_err()
+        || LogicalRequestId::parse(&e.request_id).is_err()
+        || e.ids.is_empty()
+        || e.ids.len() > 32
+        || e.ids.last() != Some(&e.current_session_id)
+        || e.proof_observation
+            .as_ref()
+            .is_some_and(|p| !valid_stamp(p))
+        || e.proof_observation.is_none()
+            && (e.ids.len() != 1
+                || e.complete
+                || e.current_state.is_some()
+                || e.invalid_edges.is_some())
+        || e.ingress_at_ms < 0
+        || e.ids.iter().any(|id| SessionId::parse(id).is_err())
+        || e.ids
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != e.ids.len()
+    {
+        return Err(Error::Invalid);
+    }
+    if e.current_state
+        .as_ref()
+        .is_some_and(|s| !valid_stamp(&s.observation) || s.observation.age_ms > 1000)
+        || e.invalid_edges
+            .as_ref()
+            .is_some_and(|n| !valid_stamp(&n.observation) || n.edges.len() > 31)
+    {
+        return Err(Error::Invalid);
+    }
+    if serde_json::to_vec(e).map_err(|_| Error::Invalid)?.len() > 32 * 1024 {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }

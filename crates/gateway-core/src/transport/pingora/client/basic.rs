@@ -12,6 +12,7 @@ impl PingoraClientSession {
             connected: None,
             request_head_written: false,
             response_eos_emitted: false,
+            response_observer: None,
         }
     }
 

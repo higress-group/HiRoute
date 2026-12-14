@@ -119,6 +119,11 @@ impl PriceSnapshot {
     pub fn generation_ref(&self) -> &PriceGenerationRefV1 {
         &self.generation
     }
+
+    /// Export the already validated index in its stable target order.
+    pub fn entries(&self) -> impl Iterator<Item = &PriceIndexEntryV1> {
+        self.entries.values()
+    }
 }
 
 #[derive(Clone, Debug)]

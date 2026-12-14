@@ -13,13 +13,14 @@ import type {
 
 export function CodexModelEditor({
   agent: selected, values: editorValues, plans, language, disabled, codexMode: activeCodexMode,
-  onCodexMode, onChange: setEditorValues, onEdited, onCreatePlan, invalid: modelFormInvalid,
+  onCodexMode, onChange: setEditorValues, onEdited, onCreatePlan, invalid: modelFormInvalid, workstationReview = false,
 }: AgentModelEditorProps) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   const enabledPlans = plans.filter(plan => plan.head.status === 'enabled');
   const planName = (id: string) => plans.find(plan => plan.agent_plan_id === id)?.desired.display_name;
   const planEnabled = (id: string) => enabledPlans.some(plan => plan.agent_plan_id === id);
   const protectedNativeModelIds = new Set(agentModelStatus(selected)?.protected_native_model_ids ?? []);
+  const discoveryUnknown = workstationReview && !selected.available_surfaces;
   const codexSurfaces = codexSurfaceFacts(activeCodexMode, selected.available_surfaces ?? [])
     .filter(fact => selected.agent_id !== 'agent_codex_desktop' || fact.surface === 'codex_desktop');
   const catalogModels = (selected.native_model_catalog?.models ?? [])
@@ -193,7 +194,8 @@ export function CodexModelEditor({
       })}
     </fieldset>}
     <Disclosure label={text('高级设置', 'Advanced settings')} language={language}>
-      {selected.codex_access && <CodexAccessSettings access={selected.codex_access} mode={activeCodexMode} language={language} disabled={disabled} onMode={onCodexMode} />}
+      {(selected.codex_access || (workstationReview && selected.agent_id === 'agent_codex_default')) &&
+        <CodexAccessSettings access={selected.codex_access} mode={activeCodexMode} language={language} disabled={disabled} onMode={onCodexMode} />}
     <fieldset data-agent-native-mode><legend className="field-label">{text('Codex 可用模型', 'Models available in Codex')}</legend>
       <label className="check-row"><input type="radio" name="codex-native-mode" value="hiroute_only" checked={editorValues.nativeModelMode === 'hiroute_only'} onChange={() => selectNativeModelMode('hiroute_only')} /><div><strong>{text('只使用已配置的 HiRoute 模型', 'Use configured HiRoute models only')}</strong><small>{text('无需接入原 Codex 账号；关闭时恢复原配置。', 'No original Codex account connection required; disabling restores the original configuration.')}</small></div></label>
       <label className="check-row"><input type="radio" name="codex-native-mode" value="preserve_available" checked={editorValues.nativeModelMode === 'preserve_available'} onChange={() => selectNativeModelMode('preserve_available')} /><div><strong>{text('同时保留 Codex 原有模型', 'Also keep native Codex models')}</strong><small>{text('先在“模型”接入原订阅账号或 API 来源；只保留能证明同账号可调用的模型。缓存目录不是账号权限。', 'Connect the original subscription account or API source under Models first. Only proven same-account models are kept; the cache is not entitlement.')}</small></div></label>
@@ -203,7 +205,10 @@ export function CodexModelEditor({
       : activeCodexMode === 'profile'
       ? text('本次保存只作用于指定 profile 的 Codex CLI。Desktop 继续使用原来的默认配置。', 'This save applies only to Codex CLI using the selected profile. Desktop keeps its original default configuration.')
       : text('保存一次即作用于共享此配置作用域与 CODEX_HOME 的 Codex CLI 和 Desktop。', 'One save applies to Codex CLI and Desktop when they share this configuration scope and CODEX_HOME.')}</p>{codexSurfaces.map(({surface, detected, applicable}) => {
-      return <span className="field-help" key={surface} data-agent-surface-fact={surface} data-agent-surface-detected={detected ? 'true' : 'false'} data-agent-surface-applicable={applicable ? 'true' : 'false'}>{surfaceName(surface)} · {detected ? text('当前已发现可执行入口', 'currently detected as runnable') : text('当前未发现可执行入口', 'not currently detected as runnable')} · {applicable ? text('适用当前模式', 'applies to this mode') : text('不适用当前模式', 'does not apply to this mode')}</span>;
+      const detectionLabel = discoveryUnknown
+        ? text('工作站入口未核实', 'workstation entry unverified')
+        : detected ? text('当前已发现可执行入口', 'currently detected as runnable') : text('当前未发现可执行入口', 'not currently detected as runnable');
+      return <span className="field-help" key={surface} data-agent-surface-fact={surface} data-agent-surface-detected={discoveryUnknown ? undefined : String(detected)} data-agent-surface-applicable={applicable ? 'true' : 'false'}>{surfaceName(surface)} · {detectionLabel} · {applicable ? text('适用当前模式', 'applies to this mode') : text('不适用当前模式', 'does not apply to this mode')}</span>;
     })}</div></div>
       <p className="field-help" data-agent-plan-compatibility>{text('保存时会核对路由的 Codex Responses 能力。', 'Saving checks the routes’ Codex Responses capabilities.')}</p>
     </Disclosure>

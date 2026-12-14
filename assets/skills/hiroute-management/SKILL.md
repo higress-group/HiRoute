@@ -139,6 +139,16 @@ hiroute agents restore apply --request-file restore.json
 Repeat --facet for model/collaboration or a set. Fill root/selection flags; give native follow-up and
 inspect conflicts. Backups prove neither restoration nor reload.
 
+## Inspect enterprise loss alerts
+
+For enterprise Tier 1 loss, run `hiroute sessions status --tier1-loss --output json`.
+Read every page using `sessions status --request-file PATH` with
+`{"view":"tier1_loss_alerts","after":<data.next>}` until `next` is absent. Append partial stream details by offset, keep its total count once, and restart stale continuations.
+Retain workspace/control epoch, PVC, full producer identity, declarations and durable
+watermarks. Replace current alerts per identity on refresh. Recovered ordinary records
+can shrink exact sequence ranges. `possible_tail` has unknown count and upper bound.
+Use independent supplier evidence for request/usage/fee reconciliation.
+
 ## Review competence and routing suggestions
 
 Resolve authorized Plan/context IDs:

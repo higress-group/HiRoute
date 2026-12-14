@@ -61,9 +61,11 @@ pub enum PublicationFailpoint {
 #[derive(Debug)]
 pub struct PublishedGatewayPublication {
     snapshot: Arc<GatewayPublicationSnapshotV3>,
-    pub(crate) aliases: BTreeMap<Arc<str>, CompiledAlias>,
+    pub(crate) aliases: Arc<BTreeMap<Arc<str>, CompiledAlias>>,
     pub(crate) grants: Arc<[CompiledGrant]>,
     pub(crate) core: Arc<ActivePublication>,
+    pub(crate) request_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
+    memory_owner: Option<Arc<PublicationInstaller>>,
 }
 
 impl PublishedGatewayPublication {
@@ -78,10 +80,52 @@ impl PublishedGatewayPublication {
     ) -> Self {
         Self {
             snapshot,
-            aliases,
+            aliases: Arc::new(aliases),
             grants,
             core,
+            request_snapshot: None,
+            memory_owner: None,
         }
+    }
+
+    pub(crate) fn compile_memory(
+        snapshot: GatewayPublicationSnapshotV3,
+        context: Arc<crate::server::remote::bundle::RequestSnapshot>,
+    ) -> Result<Arc<Self>, PublicationInstallError> {
+        snapshot.validate()?;
+        let compiled = compile(&snapshot)?;
+        let owner = Arc::new(PublicationInstaller::new());
+        let prepared = match owner
+            .prepare_uncancelled(compiled.envelope, Instant::now() + CORE_INSTALL_DEADLINE)?
+        {
+            PrepareOutcome::Prepared(prepared) => prepared,
+            PrepareOutcome::Duplicate(_) => {
+                return Err(PublicationInstallError::CoreDuplicateWithoutAggregate);
+            }
+        };
+        let core = owner.publish_uncancelled(prepared, Instant::now() + CORE_INSTALL_DEADLINE)?;
+        Ok(Arc::new(Self {
+            snapshot: Arc::new(snapshot),
+            aliases: Arc::new(compiled.aliases),
+            grants: compiled.grants,
+            core,
+            request_snapshot: Some(context),
+            memory_owner: Some(owner),
+        }))
+    }
+
+    pub(crate) fn with_request_snapshot(
+        &self,
+        context: Arc<crate::server::remote::bundle::RequestSnapshot>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            snapshot: Arc::clone(&self.snapshot),
+            aliases: Arc::clone(&self.aliases),
+            grants: Arc::clone(&self.grants),
+            core: Arc::clone(&self.core),
+            request_snapshot: Some(context),
+            memory_owner: self.memory_owner.as_ref().map(Arc::clone),
+        })
     }
 
     pub fn workspace_id(&self) -> &str {
@@ -124,7 +168,7 @@ impl PublishedGatewayPublication {
         {
             return Err(PublicationInstallError::InvalidDurableState);
         }
-        let mut aliases = self.aliases.clone();
+        let mut aliases = self.aliases.as_ref().clone();
         for (alias_id, compiled) in &mut aliases {
             let source_alias = source
                 .aliases
@@ -136,9 +180,11 @@ impl PublishedGatewayPublication {
         }
         Ok(Arc::new(Self {
             snapshot: Arc::clone(&self.snapshot),
-            aliases,
+            aliases: Arc::new(aliases),
             grants: Arc::clone(&self.grants),
             core: Arc::clone(&self.core),
+            request_snapshot: self.request_snapshot.as_ref().map(Arc::clone),
+            memory_owner: self.memory_owner.as_ref().map(Arc::clone),
         }))
     }
 
@@ -377,15 +423,19 @@ impl GatewayPublicationInstaller {
                 .snapshot
                 .take()
                 .ok_or(PublicationInstallError::ConsumedPrepared)?,
-            aliases: prepared
-                .aliases
-                .take()
-                .ok_or(PublicationInstallError::ConsumedPrepared)?,
+            aliases: Arc::new(
+                prepared
+                    .aliases
+                    .take()
+                    .ok_or(PublicationInstallError::ConsumedPrepared)?,
+            ),
             grants: prepared
                 .grants
                 .take()
                 .ok_or(PublicationInstallError::ConsumedPrepared)?,
             core,
+            request_snapshot: None,
+            memory_owner: None,
         });
         // This is the sole externally visible linearization point. Requests
         // never consult the core installer independently.

@@ -1,0 +1,1025 @@
+{
+  "schema": "hiroute.enterprise-acceptance-plan/v1",
+  "scope": "Fresh HiRoute management and Gateway capability acceptance; no legacy upgrade, offline import, Higress, Desktop or release qualification",
+  "source_binding": "Each final run and receipt must identify the actual final merged source and feature/binary hashes; no historical verdict is relabelled",
+  "not_a_pass_receipt": true,
+  "fresh_scope_override": "Original task clauses referencing T01/T02/T96, Higress, Desktop or release are retained for traceability but excluded from this fresh-deployment execution scope; they are never counted as executed by this inventory.",
+  "smoke_entry": "scripts/enterprise-acceptance.py",
+  "operator_reference": "docs/enterprise-deployment-acceptance.md",
+  "excluded_task_ids": [
+    "T01",
+    "T02",
+    "T96"
+  ],
+  "cases": [
+    {
+      "id": "T03",
+      "capability": "企业管理装配",
+      "production_owners": [
+        "crates/daemon/src/control/management_entry.rs"
+      ],
+      "required_behavior": "真实管理进程登录原控制台，将 Plan 写入 PG 并在重启后读回；检查无 SQLite 配置库和模型监听。以 T01 样本复核原部署升级。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "MGMT",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T04",
+      "capability": "配置来源隔离",
+      "production_owners": [
+        "crates/gateway/src/main.rs",
+        "crates/gateway/tests/config_source.rs"
+      ],
+      "required_behavior": "旧命令经过 T02。控制面地址与本地策略或凭据任一混用时，在监听前返回明确冲突；配置单一控制面来源时走远程装配边界。留存启动结果与各模式的配置来源诊断，远程供给可用替身。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "GW",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T05",
+      "capability": "冻结控制协议",
+      "production_owners": [
+        "crates/control-protocol/proto/hiroute/control/v1/control.proto",
+        "crates/control-protocol/build.rs"
+      ],
+      "required_behavior": "客户端和服务端用同一 schema 通过样本互解。保留认证身份与载荷不一致、首次未确认、错开版本、同代回退、合法恢复换代、提交与重传状态向量及对应预期结果。 以缺 Pod extras、TokenReview 超时、错误签发材料和跨页遗漏屏障为负例；保留身份兼容矩阵、删除状态图及签发清单。",
+      "evidence_kind": "contract_or_component_with_consumers",
+      "command_group": "PROTO",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T06",
+      "capability": "WAL/Redis状态契约",
+      "production_owners": [
+        "docs/gateway-enterprise-state.md"
+      ],
+      "required_behavior": "用样本逐项推演 WAL 接管、ACK 丢失、过期重建、超窗操作、四类 Store 恢复、公共前缀不足以辨别版本、已发送未知用量和三个请求级结束点。留存键/状态表、预期返回及待标定的 N、TTL 和超时条目。 用迟到 CAS、失联镜像和恢复旧库三个向量核对完成点。",
+      "evidence_kind": "contract_or_component_with_consumers",
+      "command_group": "CONTRACT",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T07",
+      "capability": "PG发布完整同步快照",
+      "production_owners": [
+        "crates/daemon/src/control/runtime/enterprise_sync",
+        "crates/management-storage/src/repository/snapshot"
+      ],
+      "required_behavior": "真实管理进程发布 V1/V2，通过内部适配验收返回版本各自配齐其引用依赖。凭据经 TLS 同步的取证在 T10/T15。留存脱敏清单摘要、依赖校验和 RPC 记录，分别造缺失依赖与无新版本响应核对协议行为。 跨页、重复 ACK 和旧代游标不会漏过删除。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "MGMT",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T08",
+      "capability": "原子快照/请求固定版本",
+      "production_owners": [
+        "crates/gateway/src/server/remote/bundle"
+      ],
+      "required_behavior": "投递缺凭据或摘要不符的 V2 时 V1 继续服务。有效 V2 切换后 V1 在途请求仍用 V1，生效回报只从完成切换的实例状态读取。留存请求级版本/价格/凭据标识、拒收诊断和企业授权断言。输入清单可用替身。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "GW",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T09",
+      "capability": "TLS/逐RPC TokenReview",
+      "production_owners": [
+        "crates/management-rpc/src/auth.rs",
+        "crates/management-rpc/src/tls.rs"
+      ],
+      "required_behavior": "真实 gRPC 服务接受合法身份，两个 RPC 均拒绝错误签发者、受众、过期、无权限 SA 和不匹配 UID 的请求，拒绝时无配置泄露、实例更新或入账。留存正负鉴权回执及副作用查询。受控签发可用于局部验收，集群投射证据见 T50。 服务 PID 不变，新连接读到新序列号；错配证钥保留仍有效的旧证并告警，过期停止受信握手。API 不可达或缺 UID 时拒绝并无副作用。 分别注入 apiserver 慢响应、短于配置上限的入站 deadline 和调用方取消。记录等待时长、在途计数回落及后续合法 RPC 成功；迟到的鉴权结果不下发配置、不更新实例、不入账。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "AUTH",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T10",
+      "capability": "Gateway同步客户端",
+      "production_owners": [
+        "crates/gateway/src/server/remote/sync.rs",
+        "crates/gateway/tests/sync_config_process.rs"
+      ],
+      "required_behavior": "真实双进程记录同连接多次同步、经接受的新 Token、已应用后回报和错配证书拒绝。错误 CA 或名称无法就绪，损坏清单不会被回报为生效。保存 TLS/连接记录与版本序列，证书和 Token 签发环境可受控。 双信任、换叶、除旧根分别以新握手取证；换根后仍只装旧根的客户端握手失败，客户端撤旧根后拒绝旧根签发的服务证书。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "AUTH",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T11",
+      "capability": "内存TTL/防倒退",
+      "production_owners": [
+        "crates/gateway/src/server/remote/bundle",
+        "crates/gateway/src/server/remote/sync_service.rs"
+      ],
+      "required_behavior": "双实例请求分别固定 V1/V2，损坏 V2 保留有效 V1。在控制面或 PG 断连时模拟热进程、进程重启和新 Pod：热进程按快照与凭据 TTL 服务，超期拒绝受影响请求；冷进程即使挂回旧 WAL 仍 NotReady。恢复后首次全量同步才接流。检查相关卷和日志无快照，T02 旧文件模式仍可用。 用可控时钟在 V1 受理后安装 V2，分别跨越目标凭据到期点；核对已发流完成，待发尝试未使用 V2 凭据且上游未收到请求。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "GW",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T12",
+      "capability": "Tier1接收与持久ACK",
+      "production_owners": [
+        "crates/management-rpc/src/usage",
+        "crates/management-storage/src/tier1"
+      ],
+      "required_behavior": "在真实 PostgreSQL 注入失败提交，客户端收不到对应持久 ACK；提交成功后断开 ACK，再发同批次，重开数据库后只有一份费用与完整时间线关系。留存事务边界、ACK 跟踪和去重查询。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T13",
+      "capability": "Tier1持久WAL",
+      "production_owners": [
+        "crates/gateway/src/observation/wal.rs",
+        "crates/gateway/src/observation/wal"
+      ],
+      "required_behavior": "将 WAL 落在实际本地卷目录，阻断后台磁盘写入时模型前台仍完成输出；强制重启可恢复已持久化记录及其原流/序号/事件 ID。留存前后 WAL 游标、请求时间与文件脱敏扫描，凭据从未写入。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "WAL",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T14",
+      "capability": "异步上报与回收",
+      "production_owners": [
+        "crates/gateway/src/observation/wal/reporter.rs"
+      ],
+      "required_behavior": "真实双进程中断管理服务后完成模型调用，未 ACK 记录仍在 WAL；服务恢复后重传原 ID。覆盖 ACK 丢失和部分确认，只有已确认记录能清理且费用不重复，旧代积压不会作为新代重传。留存队列/WAL 水位、RPC 回执及数据库计数。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "WAL",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T15",
+      "capability": "双进程最小闭环",
+      "production_owners": [
+        "crates/daemon/src/management/sync.rs"
+      ],
+      "required_behavior": "两个真实 PID 下，从管理员发布到 Gateway 同步、完整应用并回报 V1，凭员工模型凭据经 Gateway 访问真实 HTTPS 供应商，WAL 提交后管理台按请求 ID 查到模型、策略、用量和费用。保留监听、认证、调用与账务证据并标注身份签发环境。用候选复跑 T01/T02，分别留存回归结果。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "FRESH_SMOKE_PLUS_SYNC_WAL_PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T16",
+      "capability": "PG迁移协调",
+      "production_owners": [
+        "crates/management-storage/src/migration.rs"
+      ],
+      "required_behavior": "让两个管理/迁移进程竞争同一数据库；任意时刻只有一方能执行迁移。锁连接中止后可重新取得；失败事务回滚，错误 schema 阻止管理就绪。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T17",
+      "capability": "生产停写/备份/恢复",
+      "production_owners": [
+        "crates/management-storage/src/backup_gate.rs",
+        "scripts/management-backup-cut.py"
+      ],
+      "required_behavior": "停写并排尽事务后取得备份，注入失败迁移，备份后不返回新 ACK。在隔离库恢复后比较表计数、版本和账务，保留可执行的应用与 schema 回滚步骤。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "BACKUP",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T18",
+      "capability": "旧备份恢复换代",
+      "production_owners": [
+        "scripts/management-epoch-recovery.py",
+        "crates/management-storage/tests/tier1_recovery.rs"
+      ],
+      "required_behavior": "双进程恢复前后比对 Plan、计费事实、正文、删除标记与内部授权，恢复结果等于所选备份；旧代 WAL 延迟到达不混入，新代可调用和入账。留存分代回执、隔离水位及库对照。外部供应商凭据效力按供应商实际状态核验。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "BACKUP",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T19",
+      "capability": "可信实例登记",
+      "production_owners": [
+        "crates/management-storage/src/repository/snapshot/sync.rs"
+      ],
+      "required_behavior": "真实服务发送 A/B 错位确认、B 超窗、同名换 UID 与旧 UID 延迟请求；查询仅显示成功联系者，版本及联系时间只受当前认证实例更新，未确认/状态未知按契约出现。留存状态轨迹和权限清单，实例列表无需查询 Kubernetes Pod 列表。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REGISTRY",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T21",
+      "capability": "管理端模型诊断",
+      "production_owners": [
+        "crates/daemon/src/management/probe.rs"
+      ],
+      "required_behavior": "管理服务从自身出站完成最小请求，记录测试来源、供应商、模型与结果。交付指定 Gateway Pod `port-forward` 和经 Higress 发同类请求的操作说明，按请求 ID 对照副本实际执行。留存出站记录及 role all 对照，Pod 联调见 T57。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "MGMT",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T22",
+      "capability": "Console反代允许列表",
+      "production_owners": [
+        "crates/daemon/src/console/origin.rs"
+      ],
+      "required_behavior": "真实控制台监听验证允许域正常登录、未配置域和冲突 Host/Origin 被拒、默认本地与 `port-forward` 路径可用。记录 HTTP 状态及登录回执，管理员认证沿用既有机制。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "MGMT",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T23",
+      "capability": "Redis传输/装配",
+      "production_owners": [
+        "crates/gateway/src/shared_state/mod.rs"
+      ],
+      "required_behavior": "真实单主 Redis 暂断时，健康模型监听继续就绪，同时明确报告 Redis 同步降级；重连后恢复正常。用允许/错误 ACL、前缀及 TLS 配置核对隔离状态，保存探针、连接和键读写证据。 清脚本缓存后重试保留同一 op_id；连接耗尽不拖死模型探针。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T24",
+      "capability": "共享HMAC/key_epoch",
+      "production_owners": [
+        "crates/gateway/src/context_hold/identity.rs"
+      ],
+      "required_behavior": "两个真实 Gateway 对纯头及纯正文的同一可靠身份生成一致标识，新代写、过渡读旧代、旧代拒绝覆盖新代；无标识请求仍有独立 ID。留存脱敏键、版本轨迹及磁盘扫描，不输出密钥。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T25",
+      "capability": "共享AgentTurnHistory",
+      "production_owners": [
+        "crates/gateway/src/agent_turn_history/shared"
+      ],
+      "required_behavior": "两实例在真实 Redis 上覆盖首建锚点、ACK 丢失后四元组/近期 `op_id` 去重、并发冲突、过期重建与超窗拒写。断连时核对客户端轮次/历史指纹，连续才读本地镜像，否则标 `gap`；重连后按结果补写或留缺口。留存状态/TTL/冲突轨迹及 Local 对照。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T26",
+      "capability": "共享ContextHold",
+      "production_owners": [
+        "crates/gateway/src/context_hold/shared.rs"
+      ],
+      "required_behavior": "真实 Redis 上跨实例复用合法粘性；断连后仅在客户端指纹可证连续时复用本机数据，恢复冲突失效并重建。保存选路、键 TTL、指纹检查与冲突记录；检查 Redis 值只有摘要/指纹。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T27",
+      "capability": "共享Reasoning",
+      "production_owners": [
+        "crates/gateway/src/responses_reasoning/store.rs"
+      ],
+      "required_behavior": "混合源 Responses 经两个实例仍识别已有来源；断连或淘汰时，可信镜像可用，镜像丢失走未知来源保守路径。有界淘汰和路由结果可复验，Redis 仅含指纹/摘要，保留脱敏键与请求轨迹。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T28",
+      "capability": "RuntimeState",
+      "production_owners": [
+        "crates/gateway/src/runtime_state/redis.rs"
+      ],
+      "required_behavior": "两个实例共享冷却及单一有效探活租约。断连各自熔断，重连只读远端最新代次和冷却，旧本机值无法覆写全局。保存 Redis TTL、变更历史、上游并发次数和 Local 对照。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T29",
+      "capability": "额度reserve/settle",
+      "production_owners": [
+        "crates/gateway/src/key_spending/redis.rs",
+        "crates/daemon/src/quota_provision/main.rs"
+      ],
+      "required_behavior": "两实例竞争最后一笔额度，发送数不超额度；未发送的预留可释放，`Settlement::Unknown` 经崩溃/租约到期仍占用。断连时受限 Key 新请求在出站前被拦，普通 Key 继续，主动 Local 用本地权限。留存 Redis 变更与上游替身独立计数。 覆盖任务取消、进程中断、mark_sent 确认丢失与迟到结算；未知占额仍可对账。 到期拦截的尝试不产生用量或费用；若已有可证明未发送的预留，按既有规则释放。已发但用量未知的预留仍按未知结算处理。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "QUOTA",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T30",
+      "capability": "终态前prepared",
+      "production_owners": [
+        "crates/gateway/src/agent_turn_history/shared/prepared.rs"
+      ],
+      "required_behavior": "在真实监听上先观察 Redis `prepared` 再观察下游终态；阻断写入后仍按有界超时完成原流，本机镜像保留，供应商请求计数不增加。保存时间序列、Redis 记录和上游替身日志。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "DELIVERY",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T31",
+      "capability": "本跳delivered",
+      "production_owners": [
+        "crates/gateway/src/agent_turn_history/shared/delivery.rs"
+      ],
+      "required_behavior": "原生协议监听逐一在边界前、中、后断开，只有完成对应边界的请求可晋升；HTTP/2 并发流逐请求独立，持续连接可确认已完成流。留存线级帧/字节证据与 CAS 时间线。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "DELIVERY",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T32",
+      "capability": "prepared/delivered接续",
+      "production_owners": [
+        "crates/gateway/src/agent_turn_history/shared/takeover.rs"
+      ],
+      "required_behavior": "注入晋升延迟、终态写失败与无持久记录情形。存在可校验独立证据时接续，只有公共前缀、普通文本证据不足或无可靠状态时标 `gap`；`delivered` 只证明 Gateway 完成本跳，工具实际消费另由客户端证据确认。保留两实例状态、输入判定及供应商零重放计数。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "TAKEOVER",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T33",
+      "capability": "Redis会话治理",
+      "production_owners": [
+        "crates/gateway/src/shared_state/governance.rs",
+        "crates/gateway/src/bin/hiroute-session-governance.rs"
+      ],
+      "required_behavior": "在真实 Redis 上交叉执行管理失效、旧代写与重连回灌；三类会话键及旧 HMAC 分支均可定位和清理，迟到写被拒绝。保留内容字段/加密抽样与屏障轨迹，断联镜像和管理回执由 T34 验收。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "TAKEOVER",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T34",
+      "capability": "持久删除补偿",
+      "production_owners": [
+        "crates/management-storage/src/compensation",
+        "crates/daemon/src/management/deletion.rs"
+      ],
+      "required_behavior": "Redis 断连时本地查询已删除，普通 Key 仍可用；重启管理服务，恢复后补偿幂等。让 B 离线持旧镜像，再重连先清除后接续，旧 CAS/WAL 不复活。恢复旧备份只续办备份内待办，旧代不改新数据。留存管理回执、DB/Redis、双实例 ACK 和代次轨迹。 另断开 PG：删除事务未提交时不返回本地成功；PG 恢复后同一操作 ID 重试可查到唯一状态。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "DELETE",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T35",
+      "capability": "Tier2接收/覆盖率",
+      "production_owners": [
+        "crates/management-storage/src/observation_query/tier2",
+        "crates/management-rpc/src/tier2.rs"
+      ],
+      "required_behavior": "用受控批次在真实管理服务核对报告的 gap 和覆盖率，关闭内容观测无正文、密文排除、删除屏障阻止迟到内容。按保留策略清理后检查查询和备份，不影响 Tier 1 计费。留存查询与报表样本。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "TIER2",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T36",
+      "capability": "Tier2发送/512MiB溢出",
+      "production_owners": [
+        "crates/gateway/src/observation/tier2.rs",
+        "crates/gateway/src/server/remote/tier2_service.rs"
+      ],
+      "required_behavior": "在候选 Gateway 使队列满并替换进程/临时盘，管理端得到相应 gap 与覆盖率；关闭内容观测时无正文传输，密文仍排除。检查 Tier 1 WAL 写入未被 Content 占用，留存水位、报表和磁盘用量。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "TIER2",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T37",
+      "capability": "精确丢失/未知tail",
+      "production_owners": [
+        "crates/gateway/src/observation/wal/loss.rs",
+        "crates/management-rpc/src/loss.rs",
+        "crates/management-storage/src/tier1/loss"
+      ],
+      "required_behavior": "分别压满队列、写满 WAL 和在首份持久证据前 `SIGKILL`。存活时前两类给出精确序列区间/数量及告警，后者只报告该代次可能有不可精确计数的尾缺口。保留持久水位、告警和独立上游对账样本。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "LOSS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T38",
+      "capability": "排空/三盘隔离",
+      "production_owners": [
+        "crates/gateway/src/server/drain.rs",
+        "crates/gateway/tests/sync_config_process/drain.rs"
+      ],
+      "required_behavior": "真实进程排空时已收 SSE 到达终态，观察 WAL 刷新和 `drain_execution_facts` 回执；管理不可达时未确认记录保留，重开后可读。留存流时间线、退出码和目录归属供 Helm 挂载验收。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "DRAIN",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T69",
+      "capability": "gRPC离线构建链",
+      "production_owners": [
+        "crates/control-protocol/build.rs",
+        "crates/control-protocol/tests/wire_roundtrip.rs"
+      ],
+      "required_behavior": "净环境断网生成、编译并实际互解请求/响应，归档工具链版本与生成物校验。",
+      "evidence_kind": "contract_or_component_with_consumers",
+      "command_group": "PROTO",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T70",
+      "capability": "真实Redis夹具",
+      "production_owners": [
+        "scripts/redis-fixture.py"
+      ],
+      "required_behavior": "从独立客户端核对分域授权、TLS 和断开/重连，可重复生成 NOSCRIPT 并还原现场。",
+      "evidence_kind": "isolated_real_redis_fixture",
+      "command_group": "REDIS",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T71",
+      "capability": "异步迁移原型",
+      "production_owners": [
+        "docs/gateway-async-migration.md"
+      ],
+      "required_behavior": "延期网络操作期间其他 Tokio 任务仍可运行；覆盖取消、未发送及发送未知三条路径。用实测差异复核 T23–T29，超出预算重排。",
+      "evidence_kind": "contract_or_component_with_consumers",
+      "command_group": "GW",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T91",
+      "capability": "PG连接/权限/池",
+      "production_owners": [
+        "crates/management-storage/src/pool.rs",
+        "crates/management-storage/src/config.rs"
+      ],
+      "required_behavior": "真实 PG 验证连接、身份、超时与可重连；运行身份无法越权变更 schema。错误身份或地址有诊断，日志不含 DSN 密码。编译输入可离线取得。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T92",
+      "capability": "企业配置仓储",
+      "production_owners": [
+        "crates/management-storage/src/repository"
+      ],
+      "required_behavior": "管理写入、发布编译与重启查询使用同一 PG workspace。比对原配置语义、价格和授权；竞争修订、事务回滚、相同操作 ID 重提及数据库不可达均有回执；无需业务 SQLite。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T93",
+      "capability": "PG不可变发布仓储",
+      "production_owners": [
+        "crates/management-storage/src/repository/publication.rs"
+      ],
+      "required_behavior": "真实 PG 上并发发布，重复同版本同摘要幂等，陈旧预期版本或同版本异内容被拒。准备后中断不会被 Gateway 读为 active；控制面重启读回相同发布头。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T94",
+      "capability": "PG观测持久化",
+      "production_owners": [
+        "crates/management-storage/src/tier1"
+      ],
+      "required_behavior": "按 workspace/producer_epoch/流与事件标识建立唯一性；真实 PG 注入事务中止、提交后断连和重复批次，接收端不多记费用。实现供 T15 依请求 ID 核对模型、版本、用量和费用的最小 PG 查询；其余分析查询由 T95 交付。以测试适配调用，RPC 集成由 T12 验收。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "PG",
+      "execution": "not_executed",
+      "receipt": null
+    },
+    {
+      "id": "T95",
+      "capability": "PG完整观测查询",
+      "production_owners": [
+        "crates/management-storage/src/observation_query",
+        "crates/daemon/src/control/enterprise_observation"
+      ],
+      "required_behavior": "真实 PG 与本地实现以同一组脱敏输入对照时间线、权限、聚合费用、评分、保留与缺口；重建管理进程后结果可读，未创建本地观测库或正文文件。",
+      "evidence_kind": "production_fault_or_boundary",
+      "command_group": "QUERY",
+      "execution": "not_executed",
+      "receipt": null
+    }
+  ],
+  "runner_contract": {
+    "cargo": "Use scripts/validation.py backend run on the final committed ref with explicit plan/phase. Freeze source before execution; keep separate Gateway and daemon hirouted build outputs.",
+    "fixtures": "Create new explicitly owned PG/Redis roots. Include ignored native cases deliberately, require nonzero selected counts, preserve business receipts, and stop owned services. These commands are not production provisioning.",
+    "completion": "Each case needs observed business assertions and exact source/feature/binary identities. A component process exit, fixture-only pass or two-request smoke does not fill missing product gates."
+  },
+  "command_groups": {
+    "PROTO": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-control-protocol",
+          "--all-targets"
+        ]
+      ],
+      "real_effects_required": [
+        "Frozen original control descriptor and two-RPC clients preserved alongside independent loss/tier2 wire generation",
+        "Clean offline generation with pinned tools; second deterministic generation has no diff"
+      ]
+    },
+    "CONTRACT": {
+      "local_payloads": [
+        [
+          "python3",
+          "scripts/check-contract-convergence.py"
+        ]
+      ],
+      "real_effects_required": [
+        "Current contract state/key/ACK/end-point vectors agree with their production consumers; no runtime pass inferred from documents"
+      ]
+    },
+    "GW": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-gateway",
+          "--features",
+          "e2e-test-control",
+          "--all-targets"
+        ]
+      ],
+      "real_effects_required": [
+        "Two actual Gateways exercise damaged/new bundles, in-flight fixed V1 pricing/credentials and per-send credential expiry",
+        "Cold restart stays NotReady until authenticated full sync; no snapshot secrets persisted"
+      ]
+    },
+    "MGMT": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-daemon",
+          "--test",
+          "management_arguments"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-daemon",
+          "--lib",
+          "management::"
+        ]
+      ],
+      "real_effects_required": [
+        "Normal admin source/price/Plan operation and restart/readback in one PG workspace",
+        "Actual management-origin model diagnostic versus Gateway-origin request; allowed/denied Console Host-Origin"
+      ]
+    },
+    "AUTH": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-daemon",
+          "--test",
+          "management_rpc",
+          "real_management_process_auth_rotation_and_shutdown",
+          "--",
+          "--ignored",
+          "--exact",
+          "--nocapture",
+          "--test-threads=1"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-gateway",
+          "--features",
+          "e2e-test-control",
+          "--test",
+          "sync_config_process",
+          "sync_config_real_gateway_tls_rotation",
+          "--",
+          "--exact",
+          "--nocapture"
+        ]
+      ],
+      "fixture_inputs": [
+        "HIROUTE_PG_FIXTURE_MANIFEST"
+      ],
+      "real_effects_required": [
+        "Actual per-RPC identity/deadline/cancellation/TLS rotation with side-effect queries",
+        "Controlled issuer is labelled; actual Kubernetes projection/Pod extras require separate deployment authority"
+      ]
+    },
+    "PG": {
+      "cargo_targets_with_fresh_fixture_each": [
+        "config",
+        "postgres",
+        "repository",
+        "queries",
+        "publication_repository",
+        "publication_faults",
+        "snapshot",
+        "migration",
+        "tier1_postgres",
+        "tier1_recovery"
+      ],
+      "cargo_template": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "hiroute-management-storage",
+        "--test",
+        "${TARGET}",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "fixture_inputs": [
+        "HIROUTE_PG_FIXTURE_MANIFEST",
+        "Per-target additional inputs declared in its source; do not select all ignored targets without preparing them"
+      ],
+      "real_effects_required": [
+        "Concurrency, rollback, interrupted commit/replay, permission denial, incompatible schema, restart and outage do not invent active data or ACKs"
+      ]
+    },
+    "WAL": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-gateway",
+          "--features",
+          "e2e-test-control",
+          "--lib",
+          "observation::wal"
+        ]
+      ],
+      "real_effects_required": [
+        "Actual model output completes while background disk/report path is stalled",
+        "Original immutable coordinates survive restart, partial/lost ACKs only reclaim durable confirmed prefixes",
+        "Use the archived source-bound T13/T14 native driver with final-source executables; no fabricated supplier counts"
+      ]
+    },
+    "BACKUP": {
+      "local_payloads": [
+        [
+          "python3",
+          "-B",
+          "scripts/test-management-backup-cut.py",
+          "-v"
+        ],
+        [
+          "python3",
+          "-B",
+          "scripts/test-management-epoch-integration.py",
+          "--pg-bin-dir",
+          "${PG_BIN}",
+          "--compensation-schema",
+          "crates/management-storage/src/compensation/schema.sql",
+          "--output",
+          "${NEW_EVIDENCE}"
+        ]
+      ],
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-storage",
+          "--test",
+          "backup_gate",
+          "--",
+          "--ignored",
+          "--nocapture",
+          "--test-threads=1"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-storage",
+          "--test",
+          "tier1_recovery",
+          "--",
+          "--ignored",
+          "--nocapture",
+          "--test-threads=1"
+        ]
+      ],
+      "real_effects_required": [
+        "Actual production RPC/Console/background writers and held post-COMMIT response drain before backup",
+        "Unknown COMMIT, failed boot/crash, frozen restart, failed dump, unchanged/changed cut release and actual ready restore owner receipts",
+        "Coordinator tests with simulated owner receipts never replace production drain/Redis/deletion evidence"
+      ]
+    },
+    "REGISTRY": {
+      "local_payloads": [
+        [
+          "python3",
+          "scripts/test-instance-registry.py",
+          "--pg-bin-dir",
+          "${PG_BIN}",
+          "--evidence",
+          "${NEW_EVIDENCE}"
+        ]
+      ],
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-storage",
+          "--test",
+          "instance_registry",
+          "--",
+          "--ignored",
+          "--nocapture",
+          "--test-threads=1"
+        ]
+      ],
+      "real_effects_required": [
+        "Actual management RPC A/B staggered confirmations, stale contact, same name new UID, same Pod new process and delayed old callers",
+        "Only authenticated current process updates PG contact/version; list is read-only"
+      ]
+    },
+    "REDIS": {
+      "local_payloads": [
+        [
+          "python3",
+          "scripts/redis-fixture.py",
+          "--root",
+          "${NEW_OWNED_REDIS_ROOT}",
+          "verify"
+        ]
+      ],
+      "real_effects_required": [
+        "Two final-source Gateways and genuine TLS Redis/ACL perform HMAC epoch, AgentTurnHistory, ContextHold, Reasoning and runtime cooldown/lease paths",
+        "A-to-B continuation, NOSCRIPT, timeouts/disconnect/reconnect, TTL, late CAS, stale mirror and common-prefix negatives",
+        "Verify archived T23–28 native driver provenance; its fixture environment is not a production deployment command"
+      ]
+    },
+    "QUOTA": {
+      "local_payloads": [
+        [
+          "python3",
+          "scripts/test-quota-fresh-host.py",
+          "--root",
+          "${NEW_EVIDENCE}",
+          "--binary",
+          "${FINAL_QUOTA_PROVISION}",
+          "--authorizer",
+          "${FINAL_QUOTA_AUTHORIZE}",
+          "--management-db",
+          "${FINAL_MANAGEMENT_DB}",
+          "--pg-bin-dir",
+          "${PG_BIN}",
+          "--redis-bin-dir",
+          "${REDIS_BIN}"
+        ]
+      ],
+      "real_effects_required": [
+        "Production issuer inspect/issue and real Redis provision/publish yield the same definition/period/epoch/address",
+        "Actual A/B last-credit race, mark_sent lost response with zero outbound, proven Unsent release, persistent Unknown and independent decision/execution budgets",
+        "No policy-limit initialisation or duplicate credit after uncertain commit"
+      ]
+    },
+    "DELIVERY": {
+      "real_effects_required": [
+        "Final-source hop_completion_client plus two Gateways and Redis run actual H1 chunked/fixed and H2 END_STREAM/flush cases",
+        "Prepared before terminal; writer zero/mid/flush faults, disconnect before/during/after EOS, H2 streams1/3 isolation",
+        "Retain original tuple/hash/payload/TTL and supplier counts; delivered proves only this hop write/flush, not employee consumption"
+      ],
+      "native_driver": "Retained T29/T31 source-bound 24-gate driver, with new independent fixture roots and matching-source Gateway/producer/H2 client"
+    },
+    "TAKEOVER": {
+      "real_effects_required": [
+        "Strong prepared original-turn positive without a finalized main cell",
+        "Ordinary text/common-prefix/ambiguous sibling/changed latest negatives, delayed promotion and ABC continuation",
+        "Actual encrypted three-Store index/barrier cleanup and late-write refusal with A/B mirror behavior"
+      ],
+      "native_driver": "Retained T32 strong/takeover matrix and T33 governance driver; original old-red stays source-bound"
+    },
+    "DELETE": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-storage",
+          "--test",
+          "managed_deletion",
+          "--",
+          "--ignored",
+          "--nocapture",
+          "--test-threads=1"
+        ]
+      ],
+      "real_effects_required": [
+        "PG erasure/tombstone/outbox and Tier2 staged/chunk accounting roll back atomically",
+        "Real post-commit Redis timeout/retry/restart and accepted Sync clear ACK update exact current process obligations",
+        "Offline mirrors remain pending without authoritative destruction/expiry proof"
+      ]
+    },
+    "TIER2": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-gateway",
+          "--features",
+          "e2e-test-control",
+          "--lib",
+          "observation::tier2"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-rpc",
+          "--lib",
+          "tier2::"
+        ]
+      ],
+      "real_effects_required": [
+        "Actual sender/receiver/PG content+lifecycle, committed response loss, late prerequisites, stable stream/source bytes and exactly-once effects",
+        "Real queue saturation and Content pressure near512MiB while Tier1 and model service remain valid",
+        "Replaced scratch/new process, content disabled and opaque-material exclusion; unknown tail is never a guessed loss count"
+      ]
+    },
+    "LOSS": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-management-storage",
+          "--test",
+          "tier1_loss_postgres",
+          "--",
+          "--ignored",
+          "--nocapture",
+          "--test-threads=1"
+        ]
+      ],
+      "real_effects_required": [
+        "Actual queue refusal, controlled test-volume ENOSPC and kill before first durable evidence",
+        "Original exact sequence ranges and unknown tails, authenticated replay/PG alerts, recovered records retract exact losses",
+        "Loss receipt cannot bill, advance ordinary ACK or reclaim WAL; stream counts are not provider calls"
+      ]
+    },
+    "DRAIN": {
+      "cargo_payloads": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-e2e",
+          "--features",
+          "serde_json/preserve_order",
+          "--test",
+          "p0_gateway_runtime",
+          "drain::sigterm_finishes_an_accepted_sse_before_gateway_exit",
+          "--",
+          "--exact",
+          "--nocapture"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "hiroute-gateway",
+          "--features",
+          "e2e-test-control",
+          "--test",
+          "sync_config_process",
+          "drain::sigterm_preserves_unacknowledged_facts_for_the_production_wal_reader",
+          "--",
+          "--exact",
+          "--nocapture"
+        ]
+      ],
+      "real_effects_required": [
+        "SIGTERM after accepted SSE text rejects new ingress but completes original framing and facts",
+        "Management offline retains original unACKed WAL; production reader reopens same records twice; private roots do not overlap"
+      ]
+    },
+    "QUERY": {
+      "cargo_targets_with_fresh_fixture_each": [
+        "observation_query_postgres",
+        "observation_query_analysis",
+        "observation_query_value_quality"
+      ],
+      "cargo_template": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "hiroute-management-storage",
+        "--test",
+        "${TARGET}",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "fixture_inputs": [
+        "HIROUTE_PG_FIXTURE_MANIFEST",
+        "HIROUTE_WAL_CAPTURE: original pinned T94/T95 63-record input for its fixture-specific assertions, not a new15-record smoke capture"
+      ],
+      "real_effects_required": [
+        "Current-query same-key replica/reopen, wrong-key refusal and complete fact pagination",
+        "Local/PG six-view differential, quality, lease expiry, u64 amounts, automatic retention/archive/delete and no replay resurrection"
+      ]
+    },
+    "FRESH_SMOKE_PLUS_SYNC_WAL_PG": {
+      "local_payloads": [
+        [
+          "python3",
+          "scripts/enterprise-acceptance.py",
+          "--config",
+          "${PRIVATE_INPUT}",
+          "--output",
+          "${NEW_EVIDENCE}"
+        ]
+      ],
+      "real_effects_required": [
+        "Normal production source/price/Plan/employee issuance and trusted volume registration from empty dedicated PG",
+        "Actual full bundle receive/install and separate confirmation for A/B",
+        "Actual HTTPS provider requests, original WAL/report/ACK/PG/source-wire evidence and management query join",
+        "Smoke proves only the explicit projections documented by its result; stronger wire/supplier/Sync proofs retain separate receipts"
+      ]
+    }
+  }
+}

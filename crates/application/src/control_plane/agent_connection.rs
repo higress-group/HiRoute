@@ -82,6 +82,7 @@ pub(crate) fn dispatch_apply_agent_connection(
     };
     if let Some(replay) = super::replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         hiroute_application_api::PrincipalKind::InteractiveUser,
         APPLY_OPERATION,
         &payload.idempotency_key,

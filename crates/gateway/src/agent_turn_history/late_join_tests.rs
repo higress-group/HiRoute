@@ -207,6 +207,7 @@ fn late_join_responses_preserves_full_boundary_priority_over_tool_batch() {
                 &first,
                 "first-request",
                 RequestCompletion {
+                    downstream_delivered: true,
                     terminal: false,
                     tool_batch: Some(Arc::clone(&batch))
                 },

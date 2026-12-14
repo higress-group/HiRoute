@@ -102,6 +102,9 @@ impl GatewayObservation {
             }
             _ => None,
         };
+        let key = authorized
+            .request_snapshot()
+            .map_or(self.key, |snapshot| snapshot.correlation_key());
         let receipt = authorized.receipt();
         let route = match &authorized.planner_policy().identity {
             crate::server::core_runtime::profiles::PlannerRouteIdentityV2::Plan {
@@ -118,7 +121,7 @@ impl GatewayObservation {
         };
         let hmac = |id: &str| {
             reliable_observation_session_id(
-                &self.key,
+                &key,
                 receipt.workspace_id.as_ref(),
                 receipt.authority_id.as_ref(),
                 receipt.grant_id.as_ref(),
@@ -155,10 +158,12 @@ impl GatewayObservation {
         let workspace = receipt.workspace_id.to_string();
         let request = request_id.to_owned();
         let current = current_hmac.to_owned();
-        let key = self.key;
         let ingress_at_ms = i64::try_from(unix_nanos() / 1_000_000).unwrap_or(i64::MAX);
         self.channels
             .native_continuation
+            .in_bundle(authorized.request_snapshot().map(|snapshot| {
+                std::sync::Arc::new(super::wal::WalBundleVersion::from(&snapshot.version))
+            }))
             .publish(
                 move |producer, sequence, _loss| NativeContinuationEvidenceV1 {
                     schema_version: NATIVE_CONTINUATION_SCHEMA_V1.into(),

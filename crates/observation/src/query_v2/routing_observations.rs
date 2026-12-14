@@ -42,29 +42,9 @@ pub(super) fn summarize(
     to_ms: i64,
     runs: &Option<String>,
 ) -> Result<RoutingObservationsSummaryV1, ObservationV2Error> {
-    let mut result = RoutingObservationsSummaryV1 {
-        schema: "hiroute.routing-observations/v1".into(),
-        plan_id: query.plan_id.clone(),
-        session_id: query.session_id.clone(),
-        plan_revision: query.plan_revision,
-        requested_from_ms: query.from_ms,
-        requested_to_ms: query.to_ms,
-        covered_from_ms: from_ms,
-        covered_to_ms: to_ms,
-        coverage: "complete".into(),
-        retained_decisions: 0,
-        known_non_c_decisions: 0,
-        legacy_or_unknown_decisions: 0,
-        unknown_scope_decisions: 0,
-        missing_projection_events: 0,
-        scan_limited: false,
-        cohorts: vec![],
-    };
-    let mut cohorts: BTreeMap<RoutingObservationCohortV1, RoutingObservationCountsV1> =
-        BTreeMap::new();
-    let mut seen = BTreeSet::new();
+    let mut accumulator = RoutingAccumulator::new(query, from_ms, to_ms);
     let mut statement = transaction.prepare(SUMMARY_SQL)?;
-    let mut rows = statement.query(named_params! { ":workspace":reader.workspace().as_str(),":from":from_ms,":to":to_ms,":session":query.session_id,":plan":query.plan_id,":revision":query.plan_revision,":runs":runs })?;
+    let mut rows=statement.query(named_params! { ":workspace":reader.workspace().as_str(),":from":from_ms,":to":to_ms,":session":query.session_id,":plan":query.plan_id,":revision":query.plan_revision,":runs":runs })?;
     let mut bytes = 0;
     let mut scanned = 0;
     while let Some(row) = rows.next()? {
@@ -72,17 +52,66 @@ pub(super) fn summarize(
         bytes += body.len();
         scanned += 1;
         if scanned > MAX_DECISIONS || bytes > MAX_SAFE_BYTES {
-            result.scan_limited = true;
+            accumulator.result.scan_limited = true;
             break;
         }
-        // The UNIQUE producer/epoch/stream/event key makes rowid an equivalent
-        // identity within this snapshot; the narrow request index covers it.
-        let identity = row.get::<_, i64>(1)?;
-        if !seen.insert(identity) {
-            continue;
-        }
+        let identity = row.get::<_, i64>(1)?.to_string();
         let fact: ObservationSafeFactV2 =
             serde_json::from_str(&body).map_err(|_| ObservationV2Error::Unavailable)?;
+        accumulator.observe(fact, identity, query);
+    }
+    let missing=transaction.query_row("SELECT COUNT(*) FROM execution_fact_events e INDEXED BY execution_facts_request_payload JOIN logical_requests r INDEXED BY requests_observation_fields ON r.workspace_id=e.workspace_id AND r.request_id=e.request_id
+        LEFT JOIN observation_run_links l ON l.workspace_id=r.workspace_id AND l.request_id=r.request_id
+        WHERE e.workspace_id=:workspace AND r.started_at_ms>=:from AND r.started_at_ms<:to AND (:session IS NULL OR r.session_id=:session)
+          AND (:runs IS NULL OR (l.conflicted=0 AND l.run_id IN(SELECT value FROM json_each(:runs))))
+          AND NOT EXISTS(SELECT 1 FROM observation_safe_facts_v2 f INDEXED BY observation_safe_kind_fields WHERE f.workspace_id=e.workspace_id AND f.request_id=e.request_id AND f.original_digest=e.envelope_digest)",
+        named_params! {":workspace":reader.workspace().as_str(),":from":from_ms,":to":to_ms,":session":query.session_id,":runs":runs}, |r| r.get(0))?;
+    Ok(accumulator.finish(missing))
+}
+
+struct RoutingAccumulator {
+    result: RoutingObservationsSummaryV1,
+    cohorts: BTreeMap<RoutingObservationCohortV1, RoutingObservationCountsV1>,
+    seen: BTreeSet<String>,
+}
+impl RoutingAccumulator {
+    fn new(query: &PlanQualitySamplesQuery, from_ms: i64, to_ms: i64) -> Self {
+        let result = RoutingObservationsSummaryV1 {
+            schema: "hiroute.routing-observations/v1".into(),
+            plan_id: query.plan_id.clone(),
+            session_id: query.session_id.clone(),
+            plan_revision: query.plan_revision,
+            requested_from_ms: query.from_ms,
+            requested_to_ms: query.to_ms,
+            covered_from_ms: from_ms,
+            covered_to_ms: to_ms,
+            coverage: "complete".into(),
+            retained_decisions: 0,
+            known_non_c_decisions: 0,
+            legacy_or_unknown_decisions: 0,
+            unknown_scope_decisions: 0,
+            missing_projection_events: 0,
+            scan_limited: false,
+            cohorts: vec![],
+        };
+        let cohorts: BTreeMap<RoutingObservationCohortV1, RoutingObservationCountsV1> =
+            BTreeMap::new();
+        let seen = BTreeSet::new();
+        Self {
+            result,
+            cohorts,
+            seen,
+        }
+    }
+    fn observe(
+        &mut self,
+        fact: ObservationSafeFactV2,
+        identity: String,
+        query: &PlanQualitySamplesQuery,
+    ) {
+        if !self.seen.insert(identity) {
+            return;
+        }
         let plan_id = fact
             .routing_observation
             .as_ref()
@@ -104,19 +133,19 @@ pub(super) fn summarize(
         if (query.plan_id.is_some() && plan_id.is_none())
             || (query.plan_revision.is_some() && revision.is_none())
         {
-            result.unknown_scope_decisions += 1;
-            continue;
+            self.result.unknown_scope_decisions += 1;
+            return;
         }
-        result.retained_decisions += 1;
+        self.result.retained_decisions += 1;
         if fact.occurred_at_ms.is_none() {
-            result.legacy_or_unknown_decisions += 1;
-            continue;
+            self.result.legacy_or_unknown_decisions += 1;
+            return;
         }
         match fact.decision_protocol {
             Some(DecisionProtocolV1::SystemOneC) => {}
             Some(_) => {
-                result.known_non_c_decisions += 1;
-                continue;
+                self.result.known_non_c_decisions += 1;
+                return;
             }
             None if fact.routing_observation.is_none()
                 && fact
@@ -124,22 +153,22 @@ pub(super) fn summarize(
                     .as_deref()
                     .is_some_and(is_pre_applicability_execution_digest) =>
             {
-                result.known_non_c_decisions += 1;
-                continue;
+                self.result.known_non_c_decisions += 1;
+                return;
             }
             None => {
-                result.legacy_or_unknown_decisions += 1;
-                continue;
+                self.result.legacy_or_unknown_decisions += 1;
+                return;
             }
         }
         let Some(record) = fact.routing_observation else {
-            result.legacy_or_unknown_decisions += 1;
-            continue;
+            self.result.legacy_or_unknown_decisions += 1;
+            return;
         };
         let o = &record.observation;
         if !o.validate() {
-            result.legacy_or_unknown_decisions += 1;
-            continue;
+            self.result.legacy_or_unknown_decisions += 1;
+            return;
         }
         let cohort = RoutingObservationCohortV1 {
             protocol: o.protocol.clone(),
@@ -152,10 +181,10 @@ pub(super) fn summarize(
             simple_threshold_millis: o.simple_threshold_millis,
             competence_floor_millis: o.competence_floor_millis,
         };
-        let counts = cohorts.entry(cohort).or_default();
+        let counts = self.cohorts.entry(cohort).or_default();
         if record.inherited {
             counts.inherited += 1;
-            continue;
+            return;
         }
         counts.c_decisions += 1;
         if o.applicability_requested {
@@ -188,36 +217,63 @@ pub(super) fn summarize(
             counts.suppressed += 1;
         }
     }
-    // Missing safe projections are observable gaps. With no safe Plan identity their Plan
-    // membership is uncertain, so conservatively withhold exact-population rates.
-    result.missing_projection_events = transaction.query_row("SELECT COUNT(*) FROM execution_fact_events e INDEXED BY execution_facts_request_payload JOIN logical_requests r INDEXED BY requests_observation_fields ON r.workspace_id=e.workspace_id AND r.request_id=e.request_id
-        LEFT JOIN observation_run_links l ON l.workspace_id=r.workspace_id AND l.request_id=r.request_id
-        WHERE e.workspace_id=:workspace AND r.started_at_ms>=:from AND r.started_at_ms<:to AND (:session IS NULL OR r.session_id=:session)
-          AND (:runs IS NULL OR (l.conflicted=0 AND l.run_id IN(SELECT value FROM json_each(:runs))))
-          AND NOT EXISTS(SELECT 1 FROM observation_safe_facts_v2 f INDEXED BY observation_safe_kind_fields WHERE f.workspace_id=e.workspace_id AND f.request_id=e.request_id AND f.original_digest=e.envelope_digest)",
-        named_params! {":workspace":reader.workspace().as_str(),":from":from_ms,":to":to_ms,":session":query.session_id,":runs":runs}, |r| r.get(0))?;
-    let complete = !result.scan_limited
-        && result.missing_projection_events == 0
-        && result.legacy_or_unknown_decisions == 0
-        && result.unknown_scope_decisions == 0;
-    if !complete {
-        result.coverage = "partial".into();
-    }
-    let rate = |n, d| {
-        if complete && d > 0 {
-            Some(n as f64 / d as f64)
-        } else {
-            None
+    fn finish(mut self, missing: u64) -> RoutingObservationsSummaryV1 {
+        self.result.missing_projection_events = missing;
+        let complete = !self.result.scan_limited
+            && self.result.missing_projection_events == 0
+            && self.result.legacy_or_unknown_decisions == 0
+            && self.result.unknown_scope_decisions == 0;
+        if !complete {
+            self.result.coverage = "partial".into();
         }
-    };
-    result.cohorts = cohorts
-        .into_iter()
-        .map(|(cohort, mut counts)| {
-            counts.unavailable_per_requested = rate(counts.unavailable, counts.requested);
-            counts.suppressed_per_opportunity = rate(counts.suppressed, counts.gate_opportunities);
-            counts.suppressed_per_c_decision = rate(counts.suppressed, counts.c_decisions);
-            RoutingObservationCohortSummaryV1 { cohort, counts }
-        })
-        .collect();
-    Ok(result)
+        let rate = |n, d| {
+            if complete && d > 0 {
+                Some(n as f64 / d as f64)
+            } else {
+                None
+            }
+        };
+        self.result.cohorts = self
+            .cohorts
+            .into_iter()
+            .map(|(cohort, mut counts)| {
+                counts.unavailable_per_requested = rate(counts.unavailable, counts.requested);
+                counts.suppressed_per_opportunity =
+                    rate(counts.suppressed, counts.gate_opportunities);
+                counts.suppressed_per_c_decision = rate(counts.suppressed, counts.c_decisions);
+                RoutingObservationCohortSummaryV1 { cohort, counts }
+            })
+            .collect();
+        self.result
+    }
+}
+
+/// Pure cohort/rate calculation shared by SQLite and committed PostgreSQL safe
+/// facts. Storage owners authenticate the population and report missing indexes.
+pub fn summarize_projected_routing_observations(
+    facts: &[ObservationSafeFactV2],
+    query: &PlanQualitySamplesQuery,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<RoutingObservationsSummaryV1, ObservationQueryError> {
+    let mut accumulator = RoutingAccumulator::new(query, from_ms, to_ms);
+    let mut bytes = 0;
+    for (index, fact) in facts.iter().enumerate() {
+        bytes += serde_json::to_vec(fact)
+            .map_err(|_| ObservationQueryError::Corrupt)?
+            .len();
+        if index >= MAX_DECISIONS || bytes > MAX_SAFE_BYTES {
+            accumulator.result.scan_limited = true;
+            break;
+        }
+        if fact.event_kind != "route_decision"
+            || fact
+                .occurred_at_ms
+                .is_some_and(|at| at < from_ms || at >= to_ms)
+        {
+            continue;
+        }
+        accumulator.observe(fact.clone(), fact.original_digest.clone(), query);
+    }
+    Ok(accumulator.finish(0))
 }

@@ -1,9 +1,11 @@
 import { RuntimeFacts, type SafeFact } from './RuntimeFacts';
+import { UpstreamCaptureRecords } from './UpstreamCaptureRecords';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '../host/index.ts';
 import { Dialog, Disclosure, formatMoney, ProductPage, Toast, UiIcon, useTransientToast } from '../ui';
 import { sessionAgentLabel, type CorrelationKind } from './session-correlation';
 import { readableEvent, excerpt, excerptAround, groupToolEvents, contentDisplayRuns, coalesceResponseText, isPrivateContentKind, isTechnicalContentKind, summarizeToolArguments, type ReadableEvent } from './session-content';
+import { contentCaptureState, contentStateLabel, isCleared, requestContentState, type ContentState } from './session-content-status';
 import { firstRealUserText, splitLeadingAgentContext } from './session-title';
 import { formatCacheHit, formatCacheHitCoverage, formatTokenCount, usageValue, type CacheHitSummary, type UsageMetric } from './usage-presentation';
 import { nativeConnectionReadText } from '../native-connection';
@@ -15,19 +17,24 @@ import { PlanQuality } from './PlanQuality';
 import { RoutingTimeline, type TimelineAvailability, type TimelineRequest } from './RoutingTimeline';
 import { useModelLabels } from './use-model-labels';
 type Page<T> = { next_cursor: string | null } & T;
-type Summary = { session_id: string; agent_id: string; executor?: string | null; request_count: number; fallback_request_count: number; last_request_at_ms: number; correlation_kind: CorrelationKind; content_completeness: string };
+type Summary = { session_id: string; agent_id: string; executor?: string | null; request_count: number; fallback_request_count: number; last_request_at_ms: number; correlation_kind: CorrelationKind; content_completeness?: string | null };
 type RoutingContext = { state: 'recorded' | 'unavailable' | 'conflicted'; display_name: string | null; name_state: 'recorded' | 'unavailable'; plan_id?: string | null; plan_revision?: string | null };
 type Request = { request_id: string; started_at_ms: number; outcome: string | null; native_turn_id: string | null; within_request_fallback: boolean | null; final_native_model: string | null; between_turn_model_change: boolean | null; previous_native_turn_id: string | null; previous_turn_model: string | null; turn_final_native_model: string | null; routing_context?: RoutingContext; native_auxiliary?: boolean | null };
-type Content = { content_id: string; role: string; kind: string; state: string; direction: string; media_type: string; message_occurrence_id: string; message_ordinal?: number; part_ordinal?: number; fork_id?: string; downstream_delivery?: string | null; attempt_id?: string; capture?: { context_only: boolean; boundary_verified: boolean } };
+type Content = { content_id: string; role: string; kind: string; state: string; direction: string; media_type: string; message_occurrence_id: string; message_ordinal?: number; part_ordinal?: number; fork_id?: string; downstream_delivery?: string | null; attempt_id?: string; capture?: { context_only: boolean; boundary_verified: boolean; input_anchor_id?: string | null } };
 type Hit = { session_id: string; request_id: string; content_id: string; original_text_offset: number };
-type Ancestry = { roots: { state: string }[]; gap: string | null };
-type ContentState = 'recorded' | 'partial' | 'cleared';
-const isCleared = (completeness?: string) => completeness === 'deleted' || completeness === 'expired';
+type CatalogPage = Page<{ contents: Content[]; transcript_roots: string[]; content_completeness?: string | null }>;
 const errorCode = (error: unknown) => observationFailureCode(error) ?? safeDiagnosticCode(error, 'LOCAL_SERVICE_UNAVAILABLE');
 const uniqueBy = <T,>(items: T[], id: (item: T) => string | number) => [...new Map(items.map(item => [id(item), item])).values()];
 function ReadingRecovery({ status, language }: { status: ObservationRecoveryStatus | undefined; language: 'zh' | 'en' }) {
   if (!status) return null;
   return <p className="oc-meta session-local-feedback" role="status" data-observation-recovery={status}>{observationRecoveryText(status, language)}</p>;
+}
+function SessionContentBadge({ state, language }: { state: ContentState; language: 'zh' | 'en' }) {
+  if (state === 'complete') return null;
+  return <span className={`badge ${state === 'partial' || state === 'cleared' ? 'warn ' : ''}no-dot`}
+    title={language === 'zh' ? '会话汇总。各请求的正文状态可在运行记录中查看。' : 'Session summary. See the run record for each request’s content status.'}>
+    {contentStateLabel(state, language)}
+  </span>;
 }
 function updateReadableEvent(events: Record<string, ReadableEvent>, id: string, event: ReadableEvent | null) {
   if (event) return JSON.stringify(events[id]) === JSON.stringify(event) ? events : { ...events, [id]: event };
@@ -51,7 +58,7 @@ function currentWindow(): ObservationQueryWindow {
   const now = Date.now();
   return { from_ms: now - 7 * 86400000, to_ms: now + 1 };
 }
-export function Sessions({ initialSession = null, initialRequest = null, language = 'zh', refreshVersion = 0, active = true, onOpenAgents, onReturnToQuality }: { initialSession?: string | null; initialRequest?: string | null; language?: 'zh' | 'en'; refreshVersion?: number; active?: boolean; onOpenAgents?: () => void; onReturnToQuality?: () => void }) {
+export function Sessions({ management = false, initialSession = null, initialRequest = null, language = 'zh', refreshVersion = 0, active = true, onOpenAgents, onReturnToQuality }: { management?: boolean; initialSession?: string | null; initialRequest?: string | null; language?: 'zh' | 'en'; refreshVersion?: number; active?: boolean; onOpenAgents?: () => void; onReturnToQuality?: () => void }) {
   const text = (cn: string, en: string) => language === 'zh' ? cn : en;
   const [reload, setReload] = useState(0);
   const modelLabels = useModelLabels(active, refreshVersion + reload);
@@ -79,8 +86,9 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
   const [listError, setListError] = useState('');
   const [timelineError, setTimelineError] = useState('');
   const { toast, showToast } = useTransientToast();
-  const [sessionContentStates, setSessionContentStates] = useState<Record<string, ContentState>>({});
-  const [requestContentStates, setRequestContentStates] = useState<Record<string, ContentState>>({});
+  const [sessionContentStates, setSessionContentStates] = useState<Partial<Record<string, 'cleared'>>>({});
+  const [requestCaptureStates, setRequestCaptureStates] = useState<Partial<Record<string, ContentState>>>({});
+  const [requestContentStates, setRequestContentStates] = useState<Partial<Record<string, ContentState>>>({});
   const [sessionModels, setSessionModels] = useState<Record<string, string>>({});
   const [sessionRoutes, setSessionRoutes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -88,8 +96,14 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
   const [factsRequest, setFactsRequest] = useState<string | null>(null);
   const [factsOpen, setFactsOpen] = useState(false);
   const [sessionView, setSessionView] = useState<'timeline' | 'conversation' | null>(null);
-  const [requestPicked, setRequestPicked] = useState(false);
+  const [pickedRequest, setPickedRequest] = useState<string | null>(null);
   const [routing, setRouting] = useState<TimelineAvailability>('loading');
+  const [displayedRoutingRequest, setDisplayedRoutingRequest] = useState<TimelineRequest | null>(null);
+  // While routing is loading, an unpinned session will open on the latest turn.
+  const routed = routing === 'turns' || routing === 'blocked' || routing === 'unavailable';
+  const pane = routed ? sessionView ?? 'timeline' : 'conversation';
+  const runRequest = pane === 'timeline' ? displayedRoutingRequest?.request_id ?? null
+    : routing === 'loading' && sessionView === null ? null : request;
   const [qualityPlan, setQualityPlan] = useState<string | null>(null);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -150,9 +164,10 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     timelineGeneration.current++;
     setBusy(false); setTimelineError('');
     setRequestsRebuilding(false);
+    setRouting('loading'); setDisplayedRoutingRequest(null);
     setSession(null); setRequests([]); setReadingRequests([]); setRequest(null);
     setRequestCursor(null); setFocusedRequest(null); setAnchor(null); setFactsOpen(false);
-    setRequestPicked(false);
+    setPickedRequest(null);
   }
   function changeOnlySwitch(value: boolean) {
     if (keywordTimer.current !== null) { window.clearTimeout(keywordTimer.current); keywordTimer.current = null; }
@@ -241,6 +256,10 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     };
   }, [reload, refreshVersion, active]);
   useLayoutEffect(() => {
+    setRequestCaptureStates({});
+    setRequestContentStates(current => Object.fromEntries(Object.entries(current).filter(([, state]) => state === 'cleared')));
+  }, [reload, refreshVersion]);
+  useLayoutEffect(() => {
     const pane = listPane.current, anchor = listAnchor.current;
     if (listRebuilding || !pane || !anchor) return;
     const row = [...pane.querySelectorAll<HTMLElement>('[data-session-id]')].find(item => item.dataset.sessionId === anchor.id);
@@ -305,13 +324,14 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     const signal = startRead('timeline');
     const epoch = ++timelineGeneration.current; setBusy(true); setTimelineError('');
     if (!cursor) {
+      if (id !== session) { setRouting('loading'); setDisplayedRoutingRequest(null); }
       loadedPages.current.timeline = 0;
       setRequestsRebuilding(false);
       pendingReads.current.facts?.abort();
       timelineQuery.current = { from_ms: 0, to_ms: Date.now() + 1, request_id: exactRequest ?? null };
       const initialRequest = hit?.request_id ?? exactRequest ?? null;
       setFocusedRequest(exactRequest ?? null); setSessionView(hit || exactRequest ? 'conversation' : null);
-      setRequestPicked(false);
+      setPickedRequest(null);
       setSession(id); setRequests([]); setReadingRequests(initialRequest ? [initialRequest] : []); setRequest(initialRequest); setAnchor(hit ?? null);
       setFactsOpen(false); setFacts([]); setFactsError(''); setFactCursor(null); setFactPartial(false);
       setFocusedSummary(sessions.find(item => item.session_id === id) ?? null);
@@ -340,8 +360,8 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
         setAnchor(current => current && valid.has(current.request_id) ? current : null);
       } else if (!cursor && !hit && !exactRequest) {
         const first = rows[0]?.request_id ?? null;
-        setRequest(first);
-        setReadingRequests(first ? [first] : []);
+        setRequest(current => current ?? first);
+        setReadingRequests(current => current.length || !first ? current : [first]);
       }
     } catch (e) {
       if (!observationCancelled(e, signal) && epoch === timelineGeneration.current) {
@@ -354,9 +374,9 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     }
   }
   async function loadFacts(next: string | null = null) {
-    if (!active || !request || requestsRebuilding || listRebuilding || (next && pendingReads.current.facts)) return;
+    if (!active || !runRequest || requestsRebuilding || listRebuilding || (next && pendingReads.current.facts)) return;
     const signal = startRead('facts');
-    const selectedRequest = request;
+    const selectedRequest = runRequest;
     if (!next) { setFactsRequest(selectedRequest); loadedPages.current.facts = 0; }
     const epoch = ++factGeneration.current; setFactsBusy(true); setFactsError('');
     try {
@@ -364,7 +384,7 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
         'facts', { request_id: selectedRequest, limit: 50, cursor: next }, loadedPages.current.facts,
         recoveryOptions('facts', signal, () => { setFacts([]); setFactCursor(null); }),
       );
-      if (signal.aborted || epoch !== factGeneration.current || request !== selectedRequest) return;
+      if (signal.aborted || epoch !== factGeneration.current) return;
       const items = pages.flatMap(page => page.facts);
       loadedPages.current.facts = (rebuilt ? 0 : loadedPages.current.facts) + pages.length;
       setFacts(current => uniqueBy(next && !rebuilt ? [...current, ...items] : items, item => item.sequence));
@@ -429,7 +449,8 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
   }
   const selectedSummary = sessions.find(item => item.session_id === session)
     ?? (focusedSummary?.session_id === session ? focusedSummary : undefined);
-  const selectedContentCleared = Boolean(session && sessionContentStates[session] === 'cleared') || isCleared(selectedSummary?.content_completeness);
+  const selectedSessionContent = (session ? sessionContentStates[session] : undefined) ?? contentCaptureState(selectedSummary?.content_completeness);
+  const selectedContentCleared = selectedSessionContent === 'cleared';
   const agentName = (summary?: Summary) => sessionAgentLabel(summary, language);
   const emptyFirstUse = listLoaded && !listBusy && !listError && !keyword.trim() && !onlySwitch && sessions.length === 0;
   const selectedRequest = requests.find(item => item.request_id === request);
@@ -443,8 +464,19 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
       .map(fact => fact.native_model as string)
       .filter((model, index, models) => index === 0 || model !== models[index - 1])
     : [];
-  const selectedContentState = request ? requestContentStates[request] ?? 'recorded' : 'recorded';
-  const reportRequestContentState = useCallback((requestId: string, state: ContentState) => {
+  const contentStateForRequest = (id: string): ContentState | undefined => selectedContentCleared ? 'cleared' : requestContentState(requestContentStates[id], requestCaptureStates[id]);
+  const inspectorRequest = active && !listRebuilding && !requestsRebuilding && factsOpen ? runRequest : null;
+  const inspectorOpen = Boolean(inspectorRequest);
+  const runSummary = requests.find(item => item.request_id === runRequest);
+  const shouldLoadFacts = factsOpen || runSummary?.within_request_fallback === true;
+  const runContentState = runRequest ? contentStateForRequest(runRequest) ?? 'unknown' : 'unknown';
+  const currentFacts = factsRequest === runRequest;
+  const runRecordSummary = runSummary
+    ? { outcome: runSummary.outcome, finalModel: runSummary.final_native_model, modelFallback: runSummary.within_request_fallback }
+    : pane === 'timeline' && displayedRoutingRequest
+      ? { outcome: displayedRoutingRequest.outcome, finalModel: displayedRoutingRequest.native_model, modelFallback: null }
+      : undefined;
+  const reportRequestContentState = useCallback((requestId: string, state?: ContentState) => {
     setRequestContentStates(current => current[requestId] === state ? current : { ...current, [requestId]: state });
   }, []);
 
@@ -457,17 +489,45 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     setFacts([]); setFactsError(''); setFactCursor(null); setFactPartial(false);
     setFactsRequest(null);
     factGeneration.current++;
-    if (active && !requestsRebuilding && !listRebuilding && (factsOpen || selectedRequest?.within_request_fallback === true) && request) void loadFacts();
+    if (active && !requestsRebuilding && !listRebuilding && shouldLoadFacts && runRequest) void loadFacts();
     return () => pendingReads.current.facts?.abort();
-  }, [active, factsOpen, request, selectedRequest?.within_request_fallback, listRebuilding, requestsRebuilding]);
+  }, [active, shouldLoadFacts, runRequest, listRebuilding, requestsRebuilding]);
 
-  // A failed read keeps the tab so its explanation and Retry stay reachable; only a confirmed empty read hides it.
-  const routed = routing === 'turns' || routing === 'blocked' || routing === 'unavailable';
-  const pane = routed ? sessionView ?? 'timeline' : 'conversation';
+  const captureRequest = inspectorRequest && requestContentStates[inspectorRequest] === undefined ? inspectorRequest : null;
+  useEffect(() => {
+    if (!active || !session || !captureRequest || selectedContentCleared || cleanupOpen) return;
+    const requestId = captureRequest;
+    const controller = new AbortController();
+    const { signal } = controller;
+    function loadCaptureState() {
+      if (signal.aborted || document.hidden) return;
+      document.removeEventListener('visibilitychange', loadCaptureState);
+      // The inspector can open before any body lookup. Group one authorized
+      // request through the same projection as Sessions in that case.
+      void readObservation<Page<{ sessions: Summary[] }>>('sessions', {
+        session_id: session, request_id: requestId, from_ms: 0, to_ms: Date.now() + 1, limit: 1, cursor: null,
+        agent_id: null, plan_id: null, native_model: null, outcome: null, only_model_switch: false,
+      }, { signal }).then(page => {
+        if (signal.aborted) return;
+        const row = page.sessions.find(item => item.session_id === session && item.request_count === 1);
+        const state = row ? contentCaptureState(row.content_completeness) : undefined;
+        setRequestCaptureStates(current => current[requestId] === state ? current : { ...current, [requestId]: state });
+      }).catch(() => { /* A metadata read failure supplies no new capture evidence. */ });
+    }
+    const invalidate = () => controller.abort();
+    document.addEventListener('visibilitychange', loadCaptureState);
+    window.addEventListener('hiroute-content-invalidated', invalidate);
+    loadCaptureState();
+    return () => {
+      document.removeEventListener('visibilitychange', loadCaptureState);
+      window.removeEventListener('hiroute-content-invalidated', invalidate);
+      controller.abort();
+    };
+  }, [active, session, captureRequest, selectedSessionContent, selectedContentCleared, cleanupOpen, refreshVersion, reload]);
   // Loading the first conversation request does not mean the person picked a timeline turn.
-  const routingRequestId = requestPicked ? request : focusedRequest ?? anchor?.request_id ?? (sessionView === 'conversation' ? request : null);
+  const routingRequestId = pickedRequest ?? focusedRequest ?? anchor?.request_id ?? null;
   const selectTimelineRequest = (item: TimelineRequest) => {
-    setRequestPicked(true); setRequest(item.request_id); setReadingRequests([item.request_id]); setAnchor(null);
+    setPickedRequest(item.request_id); setRequest(item.request_id); setReadingRequests([item.request_id]); setAnchor(null);
     setRequests(current => current.some(r => r.request_id === item.request_id) ? current : [...current, { request_id: item.request_id, started_at_ms: item.started_at_ms, outcome: item.outcome, native_turn_id: null, within_request_fallback: null, final_native_model: item.native_model, between_turn_model_change: null, previous_native_turn_id: null, previous_turn_model: null, turn_final_native_model: null }].sort((a, b) => a.started_at_ms - b.started_at_ms));
   };
   return <ProductPage
@@ -479,9 +539,9 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
   >
     <Toast notice={toast} />
     {!listLoaded && listBusy && <div className="empty-state" role="status"><div><span className="oc-spinner" /><p>{recovering.list ? observationRecoveryText(recovering.list, language) : text('正在读取本机会话…', 'Reading local sessions…')}</p></div></div>}
-    {active && <MaintenanceStatus key={reload} language={language} />}
+    {active && <MaintenanceStatus key={reload} language={language} management={management} />}
 
-    {!listLoaded && listError && !keyword.trim() ? <div className="empty-state"><div><span className="empty-icon"><UiIcon name="warning" /></span><h3>{text('暂时无法读取会话', 'Sessions are temporarily unavailable')}</h3><p>{nativeConnectionReadText(listError, language) ?? text('请确认本机服务正在运行，然后重试。', 'Make sure the local service is running, then retry.')}</p><button className="btn btn-primary" type="button" onClick={refresh}>{text('重试', 'Retry')}</button></div></div> : !listLoaded && listBusy ? null : emptyFirstUse ? <div className="empty-state"><div><span className="empty-icon"><UiIcon name="sessions" /></span><h3>{text('还没有会话记录', 'No sessions yet')}</h3><p>{text('在已接入的 Agent 中开始使用，经过 HiRoute 的会话会显示在这里。', 'Start in a connected Agent. Sessions routed through HiRoute will appear here.')}</p>{onOpenAgents && <button className="btn btn-primary" type="button" onClick={onOpenAgents}>{text('查看 Agent 接入', 'View Agent connections')}</button>}</div></div> : <div className={`session-layout${session ? ' has-selection' : ''}${factsOpen ? ' with-inspector' : ''}${keyword.trim() ? ' is-searching' : ''}${listError ? ' with-list-error' : ''}`}>
+    {!listLoaded && listError && !keyword.trim() ? <div className="empty-state"><div><span className="empty-icon"><UiIcon name="warning" /></span><h3>{text('暂时无法读取会话', 'Sessions are temporarily unavailable')}</h3><p>{nativeConnectionReadText(listError, language) ?? text('请确认本机服务正在运行，然后重试。', 'Make sure the local service is running, then retry.')}</p><button className="btn btn-primary" type="button" onClick={refresh}>{text('重试', 'Retry')}</button></div></div> : !listLoaded && listBusy ? null : emptyFirstUse ? <div className="empty-state"><div><span className="empty-icon"><UiIcon name="sessions" /></span><h3>{text('还没有会话记录', 'No sessions yet')}</h3><p>{text('在已接入的 Agent 中开始使用，经过 HiRoute 的会话会显示在这里。', 'Start in a connected Agent. Sessions routed through HiRoute will appear here.')}</p>{onOpenAgents && <button className="btn btn-primary" type="button" onClick={onOpenAgents}>{text('查看 Agent 接入', 'View Agent connections')}</button>}</div></div> : <div className={`session-layout${session ? ' has-selection' : ''}${inspectorOpen ? ' with-inspector' : ''}${keyword.trim() ? ' is-searching' : ''}${listError ? ' with-list-error' : ''}`}>
       <aside className="session-master" aria-label={text('会话列表', 'Session list')}>
         <form onSubmit={event => { event.preventDefault(); void load(); }} className="session-filters">
           <label className="search-box"><span className="sr-only">{text('搜索会话正文', 'Search session content')}</span><UiIcon name="search" /><input className="input" value={keyword} maxLength={256} onChange={event => { pendingReads.current.list?.abort(); generation.current++; setListRebuilding(false); clearTimelineSelection(); setSearchCursor(null); setSessionCursor(null); setHits([]); setPartial(false); setListError(''); setListBusy(true); setKeyword(event.target.value); }} placeholder={text('搜索会话正文', 'Search session content')} /></label>
@@ -501,28 +561,43 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
               </button>;
             })}
             {searchCursor && !listError && <button className="btn session-more" disabled={listBusy} onClick={() => void load(searchCursor)}>{text('加载更多结果', 'Load more results')}</button>}
-            {!listBusy && !listError && !hits.length && <div className="empty-state session-list-empty"><div><span className="empty-icon"><UiIcon name="search" /></span><h3>{partial ? text('尚未找到匹配', 'No match found yet') : text('没有匹配的会话', 'No matching sessions')}</h3><p>{partial ? text('部分正文暂不可搜索，可稍后刷新。', 'Some content is not searchable yet. Refresh later.') : text('试试其他关键词。', 'Try another keyword.')}</p></div></div>}
-          </> : <>{sessions.map(item => { const contentState = sessionContentStates[item.session_id] ?? (isCleared(item.content_completeness) ? 'cleared' : item.content_completeness === 'complete' ? 'recorded' : 'partial'); return <button className={`session-item${session === item.session_id ? ' active' : ''}`} key={item.session_id} data-session-id={item.session_id} aria-current={session === item.session_id ? 'page' : undefined} onClick={() => void timeline(item.session_id)}><div className="session-item-top"><span className="muted session-item-time">{sessionTimeLabel(item.last_request_at_ms, language)}</span>{contentState === 'cleared' ? <span className="badge warn no-dot">{text('正文已清理', 'Content cleared')}</span> : contentState === 'partial' ? <span className="badge warn no-dot">{text('记录不完整', 'Incomplete record')}</span> : item.fallback_request_count > 0 && <span className="badge warn no-dot">{text('请求内回退', 'Request fallback')}</span>}</div><div className="session-item-title"><ContentExcerpt recoverReads active={active} contentCleared={contentState === 'cleared'} session={item.session_id} language={language} fallback={text('会话记录', 'Session')} limit={48} revision={`${refreshVersion + reload}:${item.last_request_at_ms}:${item.request_count}`} onModel={model => setSessionModels(current => current[item.session_id] === model ? current : { ...current, [item.session_id]: model })} onRoute={route => setSessionRoutes(current => current[item.session_id] === route ? current : { ...current, [item.session_id]: route })} /></div><div className="session-item-meta"><span>{agentName(item)}</span>{sessionRoutes[item.session_id] && <><span>·</span><span>Plan: {sessionRoutes[item.session_id]}</span></>}{sessionModels[item.session_id] && <><span>·</span><span>{sessionModels[item.session_id]}</span></>}{!sessionRoutes[item.session_id] && !sessionModels[item.session_id] && <><span>·</span><span>{item.request_count} {text('个请求', 'requests')}</span></>}</div></button>; })}{sessionCursor && !listError && <button className="btn session-more" disabled={listBusy} onClick={() => void load(sessionCursor)}>{text('加载更多会话', 'Load more sessions')}</button>}{!listBusy && !busy && !listError && listLoaded && !sessions.length && <div className="empty-state session-list-empty"><div><h3>{text('当前筛选没有会话', 'No sessions match this filter')}</h3><p>{text('切换到全部会话。', 'Show all sessions.')}</p></div></div>}</>}
+            {!listBusy && !listError && !hits.length && <div className="empty-state session-list-empty"><div><span className="empty-icon"><UiIcon name="search" /></span><h3>{partial ? text('尚未找到匹配', 'No match found yet') : text('没有匹配的会话', 'No matching sessions')}</h3><p>{partial ? text('部分正文暂不可搜索，可稍后刷新。', 'Some content is not searchable yet. Refresh later.') : text('搜索仅匹配已保存的正文。试试其他关键词。', 'Search matches saved content only. Try another keyword.')}</p></div></div>}
+          </> : <>{sessions.map(item => {
+            const contentState = sessionContentStates[item.session_id] ?? contentCaptureState(item.content_completeness);
+            return <button className={`session-item${session === item.session_id ? ' active' : ''}`} key={item.session_id} data-session-id={item.session_id} aria-current={session === item.session_id ? 'page' : undefined} onClick={() => void timeline(item.session_id)}>
+              <div className="session-item-top">
+                <span className="muted session-item-time">{sessionTimeLabel(item.last_request_at_ms, language)}</span>
+                {contentState === 'complete' && item.fallback_request_count > 0
+                  ? <span className="badge warn no-dot">{text('请求内回退', 'Request fallback')}</span>
+                  : <SessionContentBadge state={contentState} language={language} />}
+              </div>
+              <div className="session-item-title"><ContentExcerpt recoverReads active={active} contentState={contentState} session={item.session_id} language={language} fallback={text('会话记录', 'Session')} limit={48} revision={`${refreshVersion + reload}:${item.last_request_at_ms}:${item.request_count}`} onModel={model => setSessionModels(current => current[item.session_id] === model ? current : { ...current, [item.session_id]: model })} onRoute={route => setSessionRoutes(current => current[item.session_id] === route ? current : { ...current, [item.session_id]: route })} /></div>
+              <div className="session-item-meta">
+                <span>{agentName(item)}</span>{sessionRoutes[item.session_id] && <><span>·</span><span>Plan: {sessionRoutes[item.session_id]}</span></>}{sessionModels[item.session_id] && <><span>·</span><span>{sessionModels[item.session_id]}</span></>}{!sessionRoutes[item.session_id] && !sessionModels[item.session_id] && <><span>·</span><span>{item.request_count} {text('个请求', 'requests')}</span></>}
+              </div>
+              {contentState === 'unknown' && item.fallback_request_count > 0 && <div className="session-item-meta">{text('请求内回退', 'Request fallback')}</div>}
+            </button>;
+          })}{sessionCursor && !listError && <button className="btn session-more" disabled={listBusy} onClick={() => void load(sessionCursor)}>{text('加载更多会话', 'Load more sessions')}</button>}{!listBusy && !busy && !listError && listLoaded && !sessions.length && <div className="empty-state session-list-empty"><div><h3>{text('当前筛选没有会话', 'No sessions match this filter')}</h3><p>{text('切换到全部会话。', 'Show all sessions.')}</p></div></div>}</>}
         </div>
       </aside>
 
       <section className="session-transcript">
         {listRebuilding ? <ReadingRecovery status={recovering.list ?? 'rebuilding'} language={language} /> : session ? <article className="session-detail">
           <div className="oc-model-back"><button className="btn btn-quiet" type="button" onClick={() => { clearTimelineSelection(); if (!listLoaded) void load(); }}><UiIcon name="arrowLeft" />{text('返回会话列表', 'Back to sessions')}</button></div>
-          <header className="transcript-head"><div><h2><ContentExcerpt recoverReads active={active} contentCleared={selectedContentCleared} session={session} language={language} fallback={text('会话正文', 'Conversation')} limit={56} revision={`${refreshVersion + reload}:${selectedSummary?.last_request_at_ms}:${selectedSummary?.request_count}`} onModel={model => setSessionModels(current => current[session] === model ? current : { ...current, [session]: model })} onRoute={route => setSessionRoutes(current => current[session] === route ? current : { ...current, [session]: route })} /></h2><p>{[agentName(selectedSummary), sessionRoutes[session] ? `Plan: ${sessionRoutes[session]}` : undefined, selectedSummary ? sessionTimeLabel(selectedSummary.last_request_at_ms, language) : undefined].filter(Boolean).join(' · ')}</p></div><div className="transcript-actions">{routed && <div className="segmented session-view-tabs" role="group" aria-label={text('会话视图', 'Session view')}>{([['timeline', text('路由时间线', 'Routing timeline')], ['conversation', text('对话', 'Conversation')]] as const).map(([value, label]) => <button key={value} type="button" className={`segment${pane === value ? ' active' : ''}`} aria-pressed={pane === value} onClick={() => setSessionView(value)}>{label}</button>)}</div>}<button className="btn" type="button" disabled={!request} onClick={() => factsOpen ? setFactsOpen(false) : openFacts()}><UiIcon name="activity" />{factsOpen ? text('收起运行记录', 'Hide run record') : text('运行记录', 'Run record')}</button>{!factsOpen && <button className="icon-btn" type="button" aria-label={text('清理此会话', 'Clear this session')} disabled={busy} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}><UiIcon name="trash" /></button>}</div></header>
-          {focusedRequest && focusedRequest === request && <div className="callout session-detail-feedback session-request-focus" data-request-id={focusedRequest} role="status"><UiIcon name="activity" /><div><strong>{selectedRequest ? text('已定位所选请求', 'Selected request') : timelineError ? text('所选请求不可用', 'Selected request unavailable') : text('正在定位所选请求…', 'Locating selected request…')}</strong>{selectedRequest && <p>{new Date(selectedRequest.started_at_ms).toLocaleString(language === 'zh' ? 'zh-CN' : 'en')}{selectedRequest.final_native_model && ' · ' + selectedRequest.final_native_model}<br />{text('下方包含本次请求的历史对话和回复。', 'The content below includes this request’s conversation history and response.')}</p>}</div><button className="btn" type="button" onClick={() => void timeline(session)}>{text('查看完整会话', 'View full session')}</button></div>}
+          <header className="transcript-head"><div><h2><ContentExcerpt recoverReads active={active} contentState={selectedSessionContent} session={session} language={language} fallback={text('会话正文', 'Conversation')} limit={56} revision={`${refreshVersion + reload}:${selectedSummary?.last_request_at_ms}:${selectedSummary?.request_count}`} onModel={model => setSessionModels(current => current[session] === model ? current : { ...current, [session]: model })} onRoute={route => setSessionRoutes(current => current[session] === route ? current : { ...current, [session]: route })} /></h2><p>{[agentName(selectedSummary), sessionRoutes[session] ? `Plan: ${sessionRoutes[session]}` : undefined, selectedSummary ? sessionTimeLabel(selectedSummary.last_request_at_ms, language) : undefined].filter(Boolean).join(' · ')}</p>{selectedSummary && !selectedContentCleared && <SessionContentBadge state={selectedSessionContent} language={language} />}</div><div className="transcript-actions">{routed && <div className="segmented session-view-tabs" role="group" aria-label={text('会话视图', 'Session view')}>{([['timeline', text('路由时间线', 'Routing timeline')], ['conversation', text('对话', 'Conversation')]] as const).map(([value, label]) => <button key={value} type="button" className={`segment${pane === value ? ' active' : ''}`} aria-pressed={pane === value} onClick={() => setSessionView(value)}>{label}</button>)}</div>}<button className="btn" type="button" disabled={!runRequest || requestsRebuilding} onClick={() => inspectorOpen ? setFactsOpen(false) : openFacts()}><UiIcon name="activity" />{inspectorOpen ? text('收起运行记录', 'Hide run record') : text('运行记录', 'Run record')}</button>{!inspectorOpen && <button className="icon-btn" type="button" aria-label={text('清理此会话', 'Clear this session')} disabled={busy} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}><UiIcon name="trash" /></button>}</div></header>
+          {focusedRequest && focusedRequest === request && <div className="callout session-detail-feedback session-request-focus" data-request-id={focusedRequest} role="status"><UiIcon name="activity" /><div><strong>{selectedRequest ? text('已定位所选请求', 'Selected request') : timelineError ? text('所选请求不可用', 'Selected request unavailable') : text('正在定位所选请求…', 'Locating selected request…')}</strong>{selectedRequest && <p>{new Date(selectedRequest.started_at_ms).toLocaleString(language === 'zh' ? 'zh-CN' : 'en')}{selectedRequest.final_native_model && ' · ' + selectedRequest.final_native_model}</p>}</div><button className="btn" type="button" onClick={() => void timeline(session)}>{text('查看完整会话', 'View full session')}</button></div>}
           <ReadingRecovery status={recovering.timeline} language={language} />
           {timelineError && <div className="callout bad session-detail-feedback" role="alert" data-error-code={timelineError}><UiIcon name="warning" /><div><strong>{text('会话详情没有刷新', 'The session details were not refreshed')}</strong><p>{nativeConnectionReadText(timelineError, language) ?? (requests.length ? text('已加载的请求仍然保留。', 'Previously loaded requests are still available.') : text('暂时无法读取这条会话。', 'This session is temporarily unavailable.'))}</p><button className="btn" type="button" onClick={() => void timeline(session, null, undefined, focusedRequest)}>{text('重试', 'Retry')}</button></div></div>}
           <div className={`session-routing-and-conversation show-${pane}`}>
           <Disclosure className="native-details session-model-performance" label={text('本会话的模型表现', 'Model performance in this session')} language={language} onOpenChange={setQualityOpen}><PlanQuality key={session} sessionId={session} language={language} compact active={active && qualityOpen} refreshVersion={refreshVersion + reload} onOpenEvidence={(targetSession, targetRequest) => void timeline(targetSession, null, undefined, targetRequest)} /></Disclosure>
-          <div className="session-pane" hidden={pane !== 'timeline'}><RoutingTimeline key={session} session={session} modelLabels={modelLabels} contentCleared={selectedContentCleared} clearedRequestIds={Object.keys(requestContentStates).filter(id => requestContentStates[id] === 'cleared')} language={language} active={active} displayed={pane === 'timeline'} refreshVersion={refreshVersion + reload} requestId={routingRequestId} onOpenPerformance={setQualityPlan} onAvailability={setRouting} onSelectRequest={selectTimelineRequest} onViewConversation={item => { selectTimelineRequest(item); setSessionView('conversation'); }} /></div>
+          <div className="session-pane" hidden={pane !== 'timeline'}><RoutingTimeline key={session} session={session} modelLabels={modelLabels} contentStateForRequest={contentStateForRequest} onExcerptContentState={reportRequestContentState} language={language} active={active} displayed={pane === 'timeline'} refreshVersion={refreshVersion + reload} requestId={routingRequestId} onOpenPerformance={setQualityPlan} onAvailability={setRouting} onDisplayedRequest={setDisplayedRoutingRequest} onSelectRequest={selectTimelineRequest} onViewConversation={item => { selectTimelineRequest(item); setSessionView('conversation'); }} /></div>
           <section className="routing-conversation" hidden={pane !== 'conversation'} aria-label={text('对话', 'Conversation')}>
-          {requests.length > 1 && <Disclosure className="native-details request-timeline" label={text(`请求记录（${requests.length}）`, `Requests (${requests.length})`)} language={language}><nav className="native-list" aria-label={text('请求时间线', 'Request timeline')}>{requests.map((item, index) => <button className={`list-row${request === item.request_id ? ' active' : ''}`} key={item.request_id} aria-current={request === item.request_id ? 'true' : undefined} onClick={() => { setRequestPicked(true); setRequest(item.request_id); setReadingRequests([item.request_id]); setAnchor(null); }}><span className="row-main"><span className="row-title">{text('请求', 'Request')} {index + 1}</span><span className="row-meta">{item.routing_context?.state === 'recorded' && item.routing_context.display_name ? item.routing_context.display_name : item.final_native_model ?? text('路由未记录', 'Route not recorded')}{item.within_request_fallback === true ? text(' · 请求内回退', ' · Request fallback') : item.between_turn_model_change === true ? text(' · 跨轮切换', ' · Turn change') : ''}</span></span></button>)}{requestCursor && <button className="btn" disabled={busy} onClick={() => void timeline(session, requestCursor)}>{text('加载更多请求', 'Load more requests')}</button>}</nav></Disclosure>}
-          {active && !requestsRebuilding && displayedRequestIds.length ? displayedRequestIds.map((id, index) => <div key={id} className="request-chapter">{index > 0 && <h3>{text('后续请求', 'Following request')} {requests.findIndex(item => item.request_id === id) + 1}</h3>}<RequestBody active={pane === 'conversation'} contentCleared={selectedContentCleared || requestContentStates[id] === 'cleared'} request={id} summary={requests.find(item => item.request_id === id)} attemptModels={id === request ? attemptModels : []} anchor={id === request ? anchor : null} language={language} onOpenFacts={openFacts} onContentState={reportRequestContentState} onNextRequest={index === displayedRequestIds.length - 1 && nextRequestId ? () => { setRequestPicked(true); setReadingRequests(current => [...current, nextRequestId]); setRequest(nextRequestId); setAnchor(null); } : undefined} onMoreRequests={index === displayedRequestIds.length - 1 && !nextRequestId && requestCursor && !busy ? () => void timeline(session, requestCursor) : undefined} /></div>) : !busy && <div className="empty-state transcript-empty"><div><p>{text('此会话尚未取得可显示的请求。', 'No displayable request was retrieved for this session.')}</p></div></div>}
+          {requests.length > 1 && <Disclosure className="native-details request-timeline" label={text(`请求记录（${requests.length}）`, `Requests (${requests.length})`)} language={language}><nav className="native-list" aria-label={text('请求时间线', 'Request timeline')}>{requests.map((item, index) => <button className={`list-row${request === item.request_id ? ' active' : ''}`} key={item.request_id} aria-current={request === item.request_id ? 'true' : undefined} onClick={() => { setPickedRequest(item.request_id); setRequest(item.request_id); setReadingRequests([item.request_id]); setAnchor(null); }}><span className="row-main"><span className="row-title">{text('请求', 'Request')} {index + 1}</span><span className="row-meta">{item.routing_context?.state === 'recorded' && item.routing_context.display_name ? item.routing_context.display_name : item.final_native_model ?? text('路由未记录', 'Route not recorded')}{item.within_request_fallback === true ? text(' · 请求内回退', ' · Request fallback') : item.between_turn_model_change === true ? text(' · 跨轮切换', ' · Turn change') : ''}</span></span></button>)}{requestCursor && <button className="btn" disabled={busy} onClick={() => void timeline(session, requestCursor)}>{text('加载更多请求', 'Load more requests')}</button>}</nav></Disclosure>}
+          {active && !requestsRebuilding && displayedRequestIds.length ? displayedRequestIds.map((id, index) => <div key={id} className="request-chapter">{index > 0 && <h3>{text('后续请求', 'Following request')} {requests.findIndex(item => item.request_id === id) + 1}</h3>}<RequestBody active={pane === 'conversation'} reportedState={contentStateForRequest(id)} request={id} summary={requests.find(item => item.request_id === id)} attemptModels={id === request ? attemptModels : []} anchor={id === request ? anchor : null} language={language} onOpenFacts={() => { setPickedRequest(id); setSessionView('conversation'); setRequest(id); openFacts(); }} onContentState={reportRequestContentState} onNextRequest={index === displayedRequestIds.length - 1 && nextRequestId ? () => { setPickedRequest(nextRequestId); setReadingRequests(current => [...current, nextRequestId]); setRequest(nextRequestId); setAnchor(null); } : undefined} onMoreRequests={index === displayedRequestIds.length - 1 && !nextRequestId && requestCursor && !busy ? () => void timeline(session, requestCursor) : undefined} /></div>) : !busy && <div className="empty-state transcript-empty"><div><p>{text('此会话尚未取得可显示的请求。', 'No displayable request was retrieved for this session.')}</p></div></div>}
           </section></div>
         </article> : <div className="empty-state session-no-selection"><div><span className="empty-icon"><UiIcon name="sessions" /></span><h3>{text('选择一个会话', 'Select a session')}</h3></div></div>}
       </section>
-      {active && !listRebuilding && !requestsRebuilding && factsOpen && <RuntimeFacts language={language} summary={selectedRequest ? { outcome: selectedRequest.outcome, finalModel: selectedRequest.final_native_model, modelFallback: selectedRequest.within_request_fallback } : undefined} facts={facts} partial={factPartial} busy={factsBusy} error={factsError} contentState={selectedContentState} usage={<><ReadingRecovery status={recovering.facts} language={language} /><ObservationValue key={session} session={session} language={language} /></>} next={Boolean(factCursor)} onNext={() => void loadFacts(factsError ? null : factCursor)} onClose={() => setFactsOpen(false)} onClear={() => { setCleanupError(''); setCleanupOpen(true); }} />}
+      {inspectorRequest && <RuntimeFacts language={language} summary={runRecordSummary} facts={currentFacts ? facts : []} partial={currentFacts && factPartial} busy={!currentFacts || factsBusy} error={currentFacts ? factsError : ''} contentState={runContentState} usage={<><ReadingRecovery status={recovering.facts} language={language} /><ObservationValue key={session} session={session} language={language} />{management && <UpstreamCaptureRecords key={session} request={inspectorRequest} language={language} />}</>} next={currentFacts && Boolean(factCursor)} onNext={() => void loadFacts(factsError ? null : factCursor)} onClose={() => setFactsOpen(false)} onClear={() => { setCleanupError(''); setCleanupOpen(true); }} />}
     </div>}
     <Dialog open={Boolean(qualityPlan)} title={text('Plan 模型表现', 'Plan model performance')} closeLabel={text('关闭模型表现', 'Close model performance')} onClose={() => setQualityPlan(null)}>
       {qualityPlan && <PlanQuality planId={qualityPlan} language={language} active={active} refreshVersion={refreshVersion + reload} onOpenEvidence={(targetSession, targetRequest) => { setQualityPlan(null); void timeline(targetSession, null, undefined, targetRequest); }} />}
@@ -537,14 +612,15 @@ export function Sessions({ initialSession = null, initialRequest = null, languag
     </Dialog>
   </ProductPage>;
 }
-function RequestBody({ request, active, contentCleared, summary, attemptModels, anchor, language, onOpenFacts, onContentState, onNextRequest, onMoreRequests }: { request: string; active: boolean; contentCleared: boolean; summary?: Request; attemptModels: string[]; anchor: Hit | null; language: 'zh' | 'en'; onOpenFacts(): void; onContentState(requestId: string, state: ContentState): void; onNextRequest?: () => void; onMoreRequests?: () => void }) {
+function RequestBody({ request, active, reportedState, summary, attemptModels, anchor, language, onOpenFacts, onContentState, onNextRequest, onMoreRequests }: { request: string; active: boolean; reportedState?: ContentState; summary?: Request; attemptModels: string[]; anchor: Hit | null; language: 'zh' | 'en'; onOpenFacts(): void; onContentState(requestId: string, state?: ContentState): void; onNextRequest?: () => void; onMoreRequests?: () => void }) {
   const text = (cn: string, en: string) => language === 'zh' ? cn : en;
+  const skipContentRead = reportedState === 'cleared' || reportedState === 'not_captured';
   const [catalog, setCatalog] = useState<Content[]>([]);
+  const [catalogState, setCatalogState] = useState<ContentState>();
+  const [ancestryUnavailable, setAncestryUnavailable] = useState(false);
   const [events, setEvents] = useState<Record<string, ReadableEvent>>({});
   const receiveEvent = useCallback((id: string, event: ReadableEvent | null) => setEvents(current => updateReadableEvent(current, id, event)), []);
 
-  const [rootsPartial, setRootsPartial] = useState(false);
-  const [ancestryIncomplete, setAncestryIncomplete] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -565,12 +641,26 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
   const loadedPages = useRef(0);
   const controller = useRef(new AbortController());
   const ancestryController = useRef<AbortController | null>(null);
-  const pendingAncestry = useRef<{ roots: string[]; partial: boolean } | null>(null);
+  const pendingAncestry = useRef<string[] | null>(null);
   function discardCatalog() {
     ancestryController.current?.abort();
     pendingAncestry.current = null;
-    setCatalog([]); setEvents({}); setPartRecovery({}); setCursor(null); setCatalogLoaded(false);
+    setCatalog([]); setCatalogState(undefined); setAncestryUnavailable(false);
+    setEvents({}); setPartRecovery({}); setCursor(null); setCatalogLoaded(false);
     setContentEpoch(epoch => epoch + 1);
+  }
+  async function checkAncestry(roots: string[]) {
+    ancestryController.current?.abort();
+    pendingAncestry.current = null;
+    if (!roots.length) return;
+    const owner = new AbortController();
+    ancestryController.current = owner;
+    pendingAncestry.current = roots;
+    const { signal } = owner;
+    const results = await Promise.allSettled(roots.map(transcript_root => readObservation<{ gap: string | null }>('ancestry', { request_id: request, transcript_root }, { signal })));
+    if (signal.aborted) return;
+    pendingAncestry.current = null;
+    setAncestryUnavailable(results.some(result => result.status === 'rejected' || Boolean(result.value.gap)));
   }
   async function load(next: string | null = null) {
     if (!active) return;
@@ -580,25 +670,25 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
     try {
       // Hidden reasoning can span many catalog pages. One reading action must
       // reach something displayable without fetching those private bodies.
-      const { pages, rebuilt } = await readObservationPages<Page<{ contents: Content[]; transcript_roots: string[]; roots_partial: boolean }>>(
+      const { pages, rebuilt } = await readObservationPages<CatalogPage>(
         'catalog', { request_id: request, limit: 20, cursor: next, include_semantic_metadata: true }, loadedPages.current,
         { signal, onRecovery: setRecovery, onRebuild: discardCatalog },
         page => !page.contents.some(item => displayableContent(item.kind)),
       );
       if (signal.aborted || epoch !== generation.current) return;
       const contents = pages.flatMap(page => page.contents);
-      const roots = [...new Set(pages.flatMap(page => page.transcript_roots))];
-      const partial = pages.some(page => page.roots_partial);
       const append = Boolean(next && !rebuilt);
       loadedPages.current = (rebuilt ? 0 : loadedPages.current) + pages.length;
       if (!append) setEvents({});
       setCatalog(current => uniqueBy(append ? [...current, ...contents] : contents, item => item.content_id));
-      setCursor(pages.at(-1)!.next_cursor);
-      setRootsPartial(current => partial || (append && current));
+      const lastPage = pages.at(-1)!;
+      const completeness = lastPage.content_completeness;
+      setCursor(lastPage.next_cursor);
+      setCatalogState(current => completeness == null ? (append ? current : undefined) : contentCaptureState(completeness));
       setCatalogLoaded(true);
       if (!append) {
-        setAncestryIncomplete(false);
-        void checkAncestry(roots, partial);
+        setAncestryUnavailable(false);
+        void checkAncestry([...new Set(pages.flatMap(page => page.transcript_roots ?? []))]);
       }
     } catch (e) {
       if (!observationCancelled(e, signal) && epoch === generation.current) {
@@ -612,18 +702,16 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
       generation.current++;
       controller.current.abort();
       discardCatalog();
-      if (active && !contentCleared) {
+      if (active && !skipContentRead) {
         controller.current = new AbortController();
         void load();
       }
     }
     controller.current = new AbortController();
-    if (contentCleared) discardCatalog();
-    if (!active) { setBusy(false); setRecovery(undefined); }
-    else if (!contentCleared) {
-      if (!catalogLoaded) void load();
-      else if (pendingAncestry.current) void checkAncestry(pendingAncestry.current.roots, pendingAncestry.current.partial);
-    }
+    if (skipContentRead) { discardCatalog(); setError(''); }
+    if (!active || skipContentRead) { setBusy(false); setRecovery(undefined); }
+    else if (!catalogLoaded) void load();
+    else if (pendingAncestry.current) void checkAncestry(pendingAncestry.current);
     window.addEventListener('hiroute-content-invalidated', invalidate);
     return () => {
       generation.current++;
@@ -631,30 +719,20 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
       ancestryController.current?.abort();
       window.removeEventListener('hiroute-content-invalidated', invalidate);
     };
-  }, [request, contentCleared, active]);
-  async function checkAncestry(roots: string[], partial: boolean) {
-    ancestryController.current?.abort();
-    const owner = new AbortController();
-    ancestryController.current = owner;
-    const signal = owner.signal;
-    if (partial) setAncestryIncomplete(true);
-    if (!roots.length) return;
-    pendingAncestry.current = { roots, partial };
-    const results = await Promise.allSettled(roots.map(transcript_root => readObservation<Ancestry>('ancestry', { request_id: request, transcript_root }, { signal })));
-    if (signal.aborted) return;
-    pendingAncestry.current = null;
-    setAncestryIncomplete(partial || results.some(result => result.status === 'rejected' || Boolean(result.value.gap)));
-  }
-  const contentIncomplete = catalogLoaded && (rootsPartial || ancestryIncomplete || catalog.some(item => !['available', 'complete'].includes(item.state)));
-  const contentState: ContentState = catalog.length > 0 && !cursor && catalog.every(item => isCleared(item.state))
+  }, [request, skipContentRead, active]);
+  // A catalog can omit private or unavailable parts. Only explicit part states
+  // can supply evidence when the request has no capture projection.
+  const partState: ContentState | undefined = catalog.length > 0 && !cursor && catalog.every(item => isCleared(item.state))
     ? 'cleared'
-    : !catalog.length || contentIncomplete ? 'partial' : 'recorded';
+    : catalog.some(item => item.state === 'partial') ? 'partial' : undefined;
+  const observedState = requestContentState(catalogState, partState);
+  const contentState = (catalogState ? requestContentState(observedState, reportedState) : requestContentState(reportedState, observedState)) ?? 'unknown';
   useEffect(() => {
-    if (!contentCleared && (catalogLoaded || error)) onContentState(request, contentState);
-  }, [request, contentState, contentCleared, catalogLoaded, error, onContentState]);
+    if (!skipContentRead && catalogLoaded && !error) onContentState(request, observedState);
+  }, [request, observedState, skipContentRead, catalogLoaded, error, onContentState]);
   // Hide child message caches immediately; preserve navigation to new requests.
-  if (contentCleared) return <section className="transcript-body">
-    <p className="oc-meta">{text('正文已清理', 'Content cleared')}</p>
+  if (contentState === 'cleared' || contentState === 'not_captured') return <section className="transcript-body">
+    <p className="oc-meta" role="status">{contentStateLabel(contentState, language)}</p>
     {onNextRequest && <button className="btn" type="button" onClick={onNextRequest}>{text('继续读取下一请求', 'Continue to next request')}</button>}
     {onMoreRequests && <button className="btn" type="button" onClick={onMoreRequests}>{text('加载更多请求', 'Load more requests')}</button>}
   </section>;
@@ -679,7 +757,9 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
   const visibleRecovery = pendingParts.includes('slow') ? 'slow' : recovery ?? pendingParts[0];
   return <section className="transcript-body">{error && <div className="callout bad" role="alert" data-error-code={error}><UiIcon name="warning" /><span>{text('正文暂时无法读取，请重试。', 'Content is temporarily unavailable. Try again.')}</span><button className="btn" type="button" disabled={busy} onClick={() => void load(null)}>{text('重试', 'Retry')}</button></div>}
     <ReadingRecovery status={visibleRecovery} language={language} />
-    {contentIncomplete && <div className="callout warn completeness-banner" role="status"><UiIcon name="warning" /><div><strong>{text('会话内容的保存记录不完整', 'The saved conversation record is incomplete')}</strong><p>{text('此处只能展示已保存的内容，不代表 Agent 收到的回答不完整。运行记录仍然可用。', 'Only retained content is shown here. This does not establish that the Agent received an incomplete answer. Run records remain available.')}</p></div></div>}
+    {!error && contentState === 'partial' && <div className="callout warn completeness-banner" role="status"><UiIcon name="warning" /><span>{contentStateLabel(contentState, language)}</span></div>}
+    {!error && catalogLoaded && contentState === 'unknown' && <p className="oc-meta" role="status">{contentStateLabel(contentState, language)}</p>}
+    {ancestryUnavailable && <p className="oc-meta" role="status">{text('部分历史对话来源暂不可用。', 'Some conversation history sources are unavailable.')}</p>}
     {anchor && catalog.some(item => item.content_id === anchor.content_id && !isPrivateContentKind(item.kind) && !isCleared(item.state)) && <MessageOccurrence onRecovery={reportPartRecovery} active={active} key={contentEpoch} language={language} request={request} items={[{ content_id: anchor.content_id, role: text('搜索命中', 'Search hit'), kind: 'text', state: 'complete', direction: '', media_type: '', message_occurrence_id: '' }]} anchor={{ contentId: anchor.content_id, offset: anchor.original_text_offset }} />}
     {displayRuns.map(run => <React.Fragment key={run.start}>{run.technical
       ? <Disclosure className="transcript-context" label={text(`系统与工具上下文（${run.end - run.start} 项）`, `System and tool context (${run.end - run.start})`)} language={language}>{occurrences.slice(run.start, run.end).map((occurrence, index) => renderOccurrence(occurrence, index + run.start))}</Disclosure>
@@ -690,8 +770,8 @@ function RequestBody({ request, active, contentCleared, summary, attemptModels, 
     {!cursor && catalogLoaded && !busy && !error && onNextRequest && <button className="btn" type="button" onClick={onNextRequest}>{text('继续读取下一请求', 'Continue to next request')}</button>}
     {!cursor && catalogLoaded && !busy && !error && onMoreRequests && <button className="btn" type="button" onClick={onMoreRequests}>{text('加载更多请求', 'Load more requests')}</button>}
     {!catalogLoaded && busy && !recovery && <div className="oc-status-row" role="status"><span className="oc-spinner" /><p>{text('正在读取正文…', 'Reading content…')}</p></div>}
-    {catalogLoaded && !busy && !error && !catalog.length && <div className="callout"><UiIcon name="lock" /><span>{text('正文尚未取得、未捕获或已清理。', 'Content is unavailable, was not captured, or has been cleared.')}</span></div>}
-    <div className="callout transcript-privacy"><UiIcon name="lock" /><span>{text('这里仅展示 Gateway 可见的本机会话内容，不包含 Agent 未发送的本地执行。', 'This view contains only local, Gateway-visible content and excludes agent activity that was never sent.')}</span></div>
+    {catalogLoaded && !busy && !error && !catalog.length && <div className="callout"><UiIcon name="lock" /><span>{text('此请求没有可显示的正文。可在「运行记录」查看已保存的请求信息。', 'No conversation content is available for this request. Open Run records for saved request details.')}</span></div>}
+    {catalog.length > 0 && <div className="callout transcript-privacy"><UiIcon name="lock" /><span>{text('这里只展示经过 Gateway 且已保存的会话内容。', 'Only conversation content observed by the Gateway and retained is shown here.')}</span></div>}
 
   </section>;
 }
@@ -744,7 +824,7 @@ function MessageOccurrence({ request, active, items, anchor, language, modelLabe
   const potential = items.some(item => !item.media_type.includes('hiroute.model-stream-event') && !item.media_type.includes('hiroute.semantic-terminal'));
   const responseText = coalesceResponseText(Object.values(events));
   const visible = potential || responseText.some(part => part.text.length > 0) || Object.values(visibility).some(Boolean);
-  const incomplete = items.some(item => !['available', 'complete'].includes(item.state)) || Object.values(partIncomplete).some(Boolean);
+  const incomplete = items.some(item => item.state === 'partial') || Object.values(partIncomplete).some(Boolean);
   return <article hidden={!visible} aria-hidden={!visible} className={`message ${!technical && role === 'assistant' ? 'assistant' : !technical && role === 'user' && !contextOnly ? 'user' : 'system'}`}><span className="message-avatar">{technical ? '·' : role === 'assistant' ? 'AI' : role === 'user' && !contextOnly ? 'YOU' : '·'}</span><div><div className="message-role">{roleLabel}{modelLabel && !importedContext && <span className="badge info no-dot">{modelLabel}</span>}{incomplete && <span className="badge warn no-dot">{language === 'zh' ? '内容不完整' : 'Incomplete'}</span>}</div>{items.map(item => <MessagePart onRecovery={onRecovery} active={active} key={item.content_id} request={request} item={item} anchor={anchor?.contentId === item.content_id ? anchor.offset : undefined} language={language} onEvent={reportEvent} onVisibility={reportVisibility} onIncomplete={reportIncomplete} onContext={reportContext} />)}{responseText.map(part => <div className="message-content" key={`${part.kind}-${part.index}-${part.version ?? ''}`}>{part.version && <span className="oc-meta">{language === 'zh' ? (part.version === 'accepted' ? '已接受的内容' : '有冲突的结束版本') : (part.version === 'accepted' ? 'Accepted content' : 'Conflicting final version')}</span>}{part.text}</div>)}</div></article>;
 }
 
@@ -812,7 +892,7 @@ function MessagePart({ request, active, item, anchor, language, onEvent, onVisib
   const structuredPending = (item.media_type.includes('hiroute.model-stream-event') || item.media_type.includes('hiroute.semantic-terminal')) && !text && !error;
   const hiddenEvent = Boolean((structuredPending || (event && (event.kind === 'block' || event.kind === 'reasoning' || ((event.kind === 'tool' || event.kind === 'text' || event.kind === 'refusal') && onEvent)))) && anchor === undefined && !error && !cursor);
   useEffect(() => { onVisibility(item.content_id, !hiddenEvent); }, [hiddenEvent, item.content_id, onVisibility]);
-  useEffect(() => { onIncomplete(item.content_id, state !== 'available' && state !== 'complete'); }, [item.content_id, onIncomplete, state]);
+  useEffect(() => { onIncomplete(item.content_id, !isCleared(item.state) && state === 'partial'); }, [item.content_id, item.state, onIncomplete, state]);
   const bytes = new TextEncoder().encode(text);
   const position = anchor === undefined ? -1 : anchor - offset;
   const marked = position >= 0 && position < bytes.length;
@@ -876,7 +956,7 @@ type Value = { pending_requests: number; provisional_requests: number; unknown_t
   </dl><p className="oc-meta">{text('Token 来自已记录的上游用量；金额是独立估算，不代表供应商账单。', 'Tokens come from recorded upstream usage; monetary values are separate estimates, not provider bills.')}{coverage !== text('已记录', 'Recorded') ? ` ${coverage}${text('。', '.')}` : ''}</p>{gapDetails.length > 0 && <p className="oc-meta">{gapDetails.join(text('；', '; '))}{text('。', '.')}</p>}{(value.pending_requests > 0 || value.provisional_requests > 0 || value.archive_boundary_partial) && <p className="oc-meta">{text('部分请求仍在整理，数值可能稍后更新。', 'Some requests are still being prepared, so values may update later.')}</p>}</section>;
 }
 
-function MaintenanceStatus({ language }: { language: 'zh' | 'en' }) {
+function MaintenanceStatus({ language, management }: { language: 'zh' | 'en'; management: boolean }) {
   const [status, setStatus] = useState<{ running: boolean; index_running: boolean; error_count: number } | null>(null);
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -887,21 +967,28 @@ function MaintenanceStatus({ language }: { language: 'zh' | 'en' }) {
     return () => controller.abort();
   }, []);
   if (!status) return null;
-  return !status.running || !status.index_running || status.error_count > 0 ? <div className="callout warn session-page-feedback" role="status"><UiIcon name="clock" /><span>{language === 'zh' ? '部分会话仍在整理，搜索或清理结果可能稍后更新。' : 'Some sessions are still being prepared. Search or cleanup results may update shortly.'}</span></div> : null;
+  if (status.error_count > 0) return <div className="callout warn session-page-feedback" role="status"><UiIcon name="warning" /><span>{language === 'zh' ? '会话维护报告了错误，请查看管理日志。' : 'Session maintenance reported errors. Check the service logs.'}</span></div>;
+  // PostgreSQL searches retained content directly and runs retention periodically.
+  if (management) return null;
+  return !status.running || !status.index_running ? <div className="callout warn session-page-feedback" role="status"><UiIcon name="clock" /><span>{language === 'zh' ? '部分会话仍在整理，搜索或清理结果可能稍后更新。' : 'Some sessions are still being prepared. Search or cleanup results may update shortly.'}</span></div> : null;
 }
 
-type TitleScanState = { sawContent: boolean; allDeleted: boolean; incomplete: boolean; inputUnconfirmed?: boolean };
+type TitleScanState = { sawContent: boolean; allDeleted: boolean; incomplete: boolean; inputUnconfirmed?: boolean; captureState?: ContentState };
 type InputSelection = { version: number; evidence: 'native_matched' | 'wire_observed' | 'unavailable'; message_ordinal: number | null; source_unverified: boolean };
+type InputAnchor = { source_request_id: string; message_occurrence_id: string };
+type TitleCatalogPage = { contents: Content[]; roots_partial?: boolean; content_completeness?: string | null; next_cursor?: string | null; input_selection?: InputSelection; input_anchor?: InputAnchor };
 const TITLE_CONTENT_LIMIT = 1024 * 1024;
 
-async function completeTitlePart(requestId: string, contentId: string, signal: AbortSignal, readOne: ObservationReader): Promise<{ text: string | null; incomplete: boolean }> {
+async function completeTitlePart(requestId: string, contentId: string, signal: AbortSignal, readOne: ObservationReader, occurrence?: string): Promise<{ text: string | null; incomplete: boolean }> {
   let cursor: string | null = null;
   let text = '';
   let byteCount = 0;
   const seen = new Set<string>();
   do {
-    const page: { state: string; chunks: { text: string }[]; next_cursor: string | null } = await readOne('content', { request_id: requestId, content_id: contentId, cursor, anchor_offset: null });
+    const page: { state: string; chunks: { text: string }[]; next_cursor: string | null; request_id?: string; content_id?: string; message_occurrence_id?: string; direction?: string } = await readOne('content', { request_id: requestId, content_id: contentId, cursor, anchor_offset: null });
     if (signal.aborted || ['deleted', 'expired'].includes(page.state)) return { text: null, incomplete: true };
+    if (occurrence && (page.request_id !== requestId || page.content_id !== contentId
+      || page.message_occurrence_id !== occurrence || page.direction !== 'request_input')) return { text: null, incomplete: true };
     const next = page.chunks.map(chunk => chunk.text).join('');
     byteCount += new TextEncoder().encode(next).length;
     if (byteCount > TITLE_CONTENT_LIMIT) return { text: null, incomplete: true };
@@ -920,22 +1007,34 @@ async function firstRequestTitle(requestId: string, signal: AbortSignal, state: 
   const seen = new Set<string>();
   let selection: InputSelection | undefined;
   let firstPage = true;
-  let inputAnchor: { source_request_id: string; message_occurrence_id: string } | undefined;
-  let sourceRequest = requestId;
+  let inputAnchor: InputAnchor | undefined;
   do {
-    const page: { contents: Content[]; roots_partial?: boolean; next_cursor?: string | null; input_selection?: InputSelection; input_anchor?: { source_request_id: string; message_occurrence_id: string } } = await readOne('catalog', { request_id: requestId, limit: 200, cursor, ...(latest ? { include_input_selection: true, include_semantic_metadata: true } : {}) });
-    if (firstPage) { selection = page.input_selection; inputAnchor = page.input_anchor; }
+    const page: TitleCatalogPage = await readOne<TitleCatalogPage>('catalog', { request_id: requestId, limit: 200, cursor, ...(latest ? { include_input_selection: true, include_semantic_metadata: true } : {}) });
+    if (signal.aborted) return null;
+    if (firstPage) {
+      selection = page.input_selection;
+      inputAnchor = latest ? page.input_anchor : undefined;
+      if (page.content_completeness != null) {
+        const captureState = contentCaptureState(page.content_completeness);
+        if (latest) state.captureState = captureState;
+        if (captureState === 'cleared' || captureState === 'not_captured') return null;
+      }
+    } else if (latest && (page.input_anchor?.source_request_id !== inputAnchor?.source_request_id
+      || page.input_anchor?.message_occurrence_id !== inputAnchor?.message_occurrence_id)) {
+      state.incomplete = true;
+      return null;
+    }
     firstPage = false;
     contents.push(...page.contents);
     state.sawContent ||= page.contents.length > 0;
     state.allDeleted &&= page.contents.every(item => ['deleted', 'expired'].includes(item.state));
     state.incomplete ||= Boolean(page.roots_partial) || page.contents.some(item => !['available', 'complete', 'deleted', 'expired'].includes(item.state));
     cursor = page.next_cursor ?? null;
-    if (cursor && seen.has(cursor)) { state.incomplete = true; break; }
+    if (cursor && seen.has(cursor)) { state.incomplete = true; if (latest) return null; break; }
     if (cursor) seen.add(cursor);
   } while (cursor && !signal.aborted);
 
-  if (latest && (!selection || selection.version !== 1 || !['native_matched', 'wire_observed'].includes(selection.evidence)
+  if (latest && !inputAnchor && (!selection || selection.version !== 1 || !['native_matched', 'wire_observed'].includes(selection.evidence)
     || !Number.isSafeInteger(selection.message_ordinal) || selection.message_ordinal === null
     || selection.message_ordinal < 0 || selection.message_ordinal > 65_535)) {
     // Older records did not retain a selected-input witness. The original
@@ -944,21 +1043,25 @@ async function firstRequestTitle(requestId: string, signal: AbortSignal, state: 
     return null;
   }
 
-  if (latest && inputAnchor && inputAnchor.source_request_id !== requestId && !contents.some(item => item.message_occurrence_id === inputAnchor?.message_occurrence_id)) {
+  const sourceRequest = inputAnchor?.source_request_id ?? requestId;
+  if (inputAnchor && sourceRequest !== requestId) {
     // The server returns a one-hop source only while it remains authorized and
     // live. Never choose a different User message when that source disappears.
     contents.length = 0;
-    sourceRequest = inputAnchor.source_request_id;
     const sourceSeen = new Set<string>();
     do {
-      const page: { contents: Content[]; roots_partial?: boolean; next_cursor?: string | null } = await readOne('catalog', { request_id: sourceRequest, limit: 200, cursor, include_semantic_metadata: true });
-      const selected = page.contents.filter(item => item.message_occurrence_id === inputAnchor?.message_occurrence_id);
+      const page: TitleCatalogPage = await readOne<TitleCatalogPage>('catalog', { request_id: sourceRequest, limit: 200, cursor, include_semantic_metadata: true });
+      if (signal.aborted) return null;
+      const captureState = page.content_completeness == null ? undefined : contentCaptureState(page.content_completeness);
+      if (captureState === 'cleared' || captureState === 'not_captured') { state.incomplete = true; return null; }
+      const selected = page.contents.filter(item => item.message_occurrence_id === inputAnchor.message_occurrence_id
+        && item.direction === 'request_input' && item.role === 'user' && !item.capture?.context_only);
       contents.push(...selected);
       state.sawContent ||= selected.length > 0;
       state.allDeleted &&= selected.every(item => ['deleted', 'expired'].includes(item.state));
       state.incomplete ||= Boolean(page.roots_partial) || selected.some(item => !['available', 'complete', 'deleted', 'expired'].includes(item.state));
       cursor = page.next_cursor ?? null;
-      if (cursor && sourceSeen.has(cursor)) { state.incomplete = true; break; }
+      if (cursor && sourceSeen.has(cursor)) { state.incomplete = true; return null; }
       if (cursor) sourceSeen.add(cursor);
     } while (cursor && !signal.aborted);
     state.incomplete ||= contents.length === 0;
@@ -966,12 +1069,24 @@ async function firstRequestTitle(requestId: string, signal: AbortSignal, state: 
 
   const groups = new Map<string, Content[]>();
   for (const content of contents) {
-    if (content.role !== 'user' || content.kind !== 'text' || ['deleted', 'expired', 'unavailable'].includes(content.state)) continue;
-    if (latest && (content.direction !== 'request_input' || (sourceRequest === requestId ? content.message_ordinal !== selection?.message_ordinal : content.message_occurrence_id !== inputAnchor?.message_occurrence_id))) continue;
-    const key = `${content.direction}\u0000${content.fork_id ?? ''}\u0000${content.message_occurrence_id || content.content_id}`;
+    if (content.role !== 'user') continue;
+    if (latest && (content.direction !== 'request_input' || content.capture?.context_only)) continue;
+    if (inputAnchor) {
+      if (content.message_occurrence_id !== inputAnchor.message_occurrence_id) continue;
+    } else if (latest) {
+      const witness = content.capture?.input_anchor_id;
+      if (content.message_ordinal !== selection?.message_ordinal
+        || (witness && (state.incomplete || witness !== content.message_occurrence_id))) continue;
+    }
+    if (!latest && (content.kind !== 'text' || ['deleted', 'expired', 'unavailable'].includes(content.state))) continue;
+    const key = JSON.stringify([content.direction, content.fork_id ?? '', content.message_occurrence_id || content.content_id, latest ? content.message_ordinal : null]);
     const group = groups.get(key) ?? [];
     group.push(content);
     groups.set(key, group);
+  }
+  if (latest && (groups.size > 1 || (groups.size === 0 && (inputAnchor || !state.allDeleted)))) {
+    state.incomplete = true;
+    return null;
   }
   const messages = [...groups.values()].sort((left, right) => (left[0]?.message_ordinal ?? 0) - (right[0]?.message_ordinal ?? 0));
   for (const message of messages) {
@@ -979,7 +1094,9 @@ async function firstRequestTitle(requestId: string, signal: AbortSignal, state: 
     const parts: string[] = [];
     let readable = true;
     for (const content of message) {
-      const part = await completeTitlePart(sourceRequest, content.content_id, signal, readOne);
+      if (content.kind !== 'text') continue;
+      if (['deleted', 'expired', 'unavailable'].includes(content.state)) { state.incomplete = true; readable = false; break; }
+      const part = await completeTitlePart(sourceRequest, content.content_id, signal, readOne, inputAnchor?.message_occurrence_id);
       state.incomplete ||= part.incomplete;
       if (part.text === null) { readable = false; break; }
       parts.push(part.text);
@@ -992,25 +1109,22 @@ async function firstRequestTitle(requestId: string, signal: AbortSignal, state: 
 }
 
 /** `request` uses the recorded selected-input position; it never guesses from late User context. */
-export function ContentExcerpt({ session, request, requestRunning, hit, language, fallback = '', limit = 160, revision = 0, active = true, contentCleared = false, recoverReads = false, onCompleteness, onContentState, onModel, onRoute }: { session?: string; request?: string; requestRunning?: boolean; hit?: Hit; language: 'zh' | 'en'; fallback?: string; limit?: number; revision?: number | string; active?: boolean; contentCleared?: boolean; recoverReads?: boolean; onCompleteness?: (incomplete: boolean) => void; onContentState?: (state: ContentState) => void; onModel?: (model: string) => void; onRoute?: (route: string) => void }) {
+export function ContentExcerpt({ session, request, requestRunning, hit, language, fallback = '', limit = 160, revision = 0, active = true, contentCleared = false, contentState, recoverReads = false, onContentState, onModel, onRoute }: { session?: string; request?: string; requestRunning?: boolean; hit?: Hit; language: 'zh' | 'en'; fallback?: string; limit?: number; revision?: number | string; active?: boolean; contentCleared?: boolean; contentState?: ContentState; recoverReads?: boolean; onContentState?: (requestId: string, state: ContentState) => void; onModel?: (model: string) => void; onRoute?: (route: string) => void }) {
   const node = useRef<HTMLSpanElement>(null);
-  const key = JSON.stringify([session, request, hit?.request_id, hit?.content_id, hit?.original_text_offset, limit, revision]);
-  type ExcerptStatus = 'loading' | 'recovering' | 'pending' | 'ready' | 'absent' | 'cleared' | 'error' | 'unconfirmed';
-  const [result, setResult] = useState<{ key: string; value: string; status: ExcerptStatus }>({ key, value: '', status: 'loading' });
-  const current = result.key === key ? result : { key, value: '', status: 'loading' as const };
+  const hiddenContent = contentCleared || contentState === 'cleared' ? 'cleared' : session && contentState === 'not_captured' ? 'not_captured' : undefined;
+  const key = JSON.stringify([session, request, hit?.request_id, hit?.content_id, hit?.original_text_offset, limit, revision, hiddenContent]);
+  type ExcerptStatus = 'loading' | 'recovering' | 'pending' | 'ready' | 'absent' | 'cleared' | 'not_captured' | 'error' | 'unconfirmed';
+  type ExcerptResult = { key: string; value: string; status: ExcerptStatus; captureState?: ContentState };
+  const [result, setResult] = useState<ExcerptResult>({ key, value: '', status: 'loading' });
+  const current: ExcerptResult = result.key === key ? result : { key, value: '', status: 'loading' };
   const { value, status } = current;
   const setValue = (value: string) => setResult(previous => ({ ...(previous.key === key ? previous : current), key, value }));
   const setStatus = (status: ExcerptStatus) => setResult(previous => ({ ...(previous.key === key ? previous : current), key, status }));
-  const callbacks = useRef({ onCompleteness, onContentState, onModel, onRoute });
-  callbacks.current = { onCompleteness, onContentState, onModel, onRoute };
+  const callbacks = useRef({ onContentState, onModel, onRoute });
+  callbacks.current = { onContentState, onModel, onRoute };
   useEffect(() => { setResult({ key, value: '', status: 'loading' }); }, [key]);
   useLayoutEffect(() => {
-    if (contentCleared) {
-      setValue(''); setStatus('cleared');
-      callbacks.current.onCompleteness?.(false);
-      callbacks.current.onContentState?.('cleared');
-      return;
-    }
+    if (hiddenContent) return;
     let stopped = false, visible = false, inFlight = false, resolved = false;
     let timer: number | undefined, controller: AbortController | undefined;
     let retryMs = 2000;
@@ -1023,12 +1137,13 @@ export function ContentExcerpt({ session, request, requestRunning, hit, language
       }
     };
     function report(title: string | null, state: TitleScanState) {
-      const cleared = state.sawContent && state.allDeleted && !state.incomplete;
-      resolved = cleared || (state.sawContent && !state.incomplete);
-      setValue(title === null ? '' : excerpt(title, limit));
-      setStatus(cleared ? 'cleared' : !resolved ? 'pending' : state.inputUnconfirmed ? 'unconfirmed' : title !== null ? 'ready' : 'absent');
-      callbacks.current.onCompleteness?.(!resolved);
-      callbacks.current.onContentState?.(cleared ? 'cleared' : resolved ? 'recorded' : 'partial');
+      const cleared = state.captureState === 'cleared' || (state.sawContent && state.allDeleted && !state.incomplete);
+      const captureState = cleared ? 'cleared' : state.captureState;
+      const hidden = cleared || captureState === 'not_captured';
+      resolved = hidden || (state.sawContent && !state.incomplete);
+      setResult({ key, value: hidden || title === null ? '' : excerpt(title, limit), captureState,
+        status: cleared ? 'cleared' : captureState === 'not_captured' ? 'not_captured' : !resolved ? 'pending' : state.inputUnconfirmed ? 'unconfirmed' : title !== null ? 'ready' : 'absent' });
+      if (request && captureState) callbacks.current.onContentState?.(request, captureState);
     }
     async function load() {
       if (!eligible() || inFlight || resolved) return;
@@ -1044,8 +1159,6 @@ export function ContentExcerpt({ session, request, requestRunning, hit, language
           resolved = cleared || ['available', 'complete'].includes(page.state ?? '');
           setValue(cleared ? '' : excerptAround(page.chunks.map(c => c.text).join(''), Math.max(0, hit.original_text_offset - (page.chunks[0]?.original_byte_offset ?? 0)), limit));
           setStatus(cleared ? 'cleared' : resolved ? 'ready' : 'pending');
-          callbacks.current.onCompleteness?.(!resolved);
-          callbacks.current.onContentState?.(cleared ? 'cleared' : resolved ? 'recorded' : 'partial');
           return;
         }
         const state: TitleScanState = { sawContent: false, allDeleted: true, incomplete: false };
@@ -1095,8 +1208,6 @@ export function ContentExcerpt({ session, request, requestRunning, hit, language
             if (observationAccessLost(error) || observationFailureCode(error) === 'RESOURCE_NOT_FOUND') setValue('');
           }
           setStatus('error');
-          callbacks.current.onCompleteness?.(true);
-          callbacks.current.onContentState?.('partial');
         }
       } finally { inFlight = false; schedule(); }
     }
@@ -1124,19 +1235,22 @@ export function ContentExcerpt({ session, request, requestRunning, hit, language
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('hiroute-content-invalidated', invalidate);
     };
-  }, [session, request, hit?.request_id, hit?.content_id, hit?.original_text_offset, limit, revision, active, contentCleared, recoverReads]);
+  }, [session, request, hit?.request_id, hit?.content_id, hit?.original_text_offset, limit, revision, active, hiddenContent, recoverReads]);
   // Mask cached text in the same render that receives a visibility change.
-  const currentStatus = contentCleared ? 'cleared' : status;
+  const currentStatus = hiddenContent ?? status;
   const directRequest = Boolean(request && !hit);
-  const statusText = currentStatus === 'cleared' ? (language === 'zh' ? '正文已清理' : 'Content cleared')
+  const requestState = current.captureState ?? contentState;
+  const statusText = currentStatus === 'cleared' || currentStatus === 'not_captured' ? contentStateLabel(currentStatus, language)
     : currentStatus === 'unconfirmed' ? (language === 'zh' ? '本轮输入位置未记录，可查看原始对话' : 'This turn’s input position was not recorded; view the original conversation')
     : currentStatus === 'recovering' ? observationRecoveryText('slow', language)
     : currentStatus === 'loading' ? (language === 'zh' ? '正在读取消息…' : 'Loading message…')
       : directRequest && currentStatus === 'error' ? (language === 'zh' ? '消息暂时无法读取' : 'Message could not be read')
+        : directRequest && currentStatus === 'pending' && requestState === 'not_captured' ? contentStateLabel('not_captured', language)
+        : directRequest && currentStatus === 'pending' && requestState === 'partial' ? contentStateLabel('partial', language)
         : directRequest && currentStatus === 'pending' && requestRunning === true ? (language === 'zh' ? '消息记录正在准备…' : 'Message record pending…')
-        : directRequest && currentStatus === 'pending' && requestRunning === false ? (language === 'zh' ? '消息记录尚不完整' : 'Message record is incomplete')
+        : directRequest && currentStatus === 'pending' && (requestState === 'unknown' || (requestState === undefined && requestRunning === false)) ? contentStateLabel('unknown', language)
         : directRequest && currentStatus === 'pending' ? (language === 'zh' ? '这一轮的消息暂不可用' : 'This turn’s message is unavailable')
         : currentStatus === 'error' ? (language === 'zh' ? '正文暂时无法读取' : 'Content is temporarily unavailable')
           : currentStatus === 'pending' ? (language === 'zh' ? '正文尚未就绪' : 'Content is not ready yet') : undefined;
-  return <span ref={node} data-content-state={currentStatus} title={statusText}>{(contentCleared ? '' : value) || ((request || hit || currentStatus === 'cleared') && statusText) || fallback || (hit ? (language === 'zh' ? '查看命中正文' : 'Open matching content') : '')}</span>;
+  return <span ref={node} data-content-state={currentStatus} title={statusText}>{(hiddenContent ? '' : value) || ((request || hit || currentStatus === 'cleared') && statusText) || fallback || (hit ? (language === 'zh' ? '查看命中正文' : 'Open matching content') : '')}</span>;
 }

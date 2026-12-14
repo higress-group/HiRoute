@@ -1,0 +1,259 @@
+//! Production cut admission. A missing or disconnected boot is never a drained one.
+use crate::{PgConfig, PgError, PgPool, migration::MIGRATION_LOCK};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+type DrainReply = mpsc::SyncSender<Result<(), PgError>>;
+
+pub struct BackupParticipant {
+    freeze: Arc<AtomicBool>,
+    finish: mpsc::Sender<DrainReply>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl BackupParticipant {
+    pub(crate) fn start(config: PgConfig) -> Result<Self, PgError> {
+        let timeout = Duration::from_millis(
+            config
+                .connect_timeout_ms
+                .checked_add(config.acquire_timeout_ms)
+                .and_then(|value| value.checked_add(config.statement_timeout_ms))
+                .ok_or(PgError::Configuration)?,
+        );
+        let freeze = Arc::new(AtomicBool::new(false));
+        let observed = freeze.clone();
+        let (ready, started) = mpsc::sync_channel(1);
+        let (finish, commands) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("hiroute-backup-participant".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let _ = ready.send(Err(PgError::Connection));
+                        return;
+                    }
+                };
+                runtime.block_on(participate(config, observed, ready, commands));
+            })
+            .map_err(|_| PgError::Connection)?;
+        started
+            .recv_timeout(timeout)
+            .map_err(|_| PgError::AcquireTimeout)??;
+        Ok(Self {
+            freeze,
+            finish,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn freeze_requested(&self) -> bool {
+        self.freeze.load(Ordering::Acquire)
+    }
+
+    /// Call only after transports joined, background writers stopped and queued
+    /// repository work drained. A failed acknowledgement keeps this boot fenced.
+    pub fn finish_drained(&mut self, timeout: Duration) -> Result<(), PgError> {
+        let (reply, done) = mpsc::sync_channel(1);
+        self.finish.send(reply).map_err(|_| PgError::Connection)?;
+        done.recv_timeout(timeout)
+            .map_err(|_| PgError::AcquireTimeout)??;
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| PgError::Connection)?;
+        }
+        Ok(())
+    }
+}
+
+async fn participate(
+    config: PgConfig,
+    observed: Arc<AtomicBool>,
+    ready: mpsc::SyncSender<Result<(), PgError>>,
+    commands: mpsc::Receiver<DrainReply>,
+) {
+    let pool = match PgPool::open(config).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    let mut session = match pool.raw_get().await {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    let schema = &pool.config.schema;
+    let mut random = [0u8; 32];
+    if getrandom::fill(&mut random).is_err() {
+        let _ = ready.send(Err(PgError::Connection));
+        return;
+    }
+    let boot = random
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let registration = async {
+        session.batch_execute("SET synchronous_commit=on").await.map_err(PgError::database)?;
+        session.query_one("SELECT pg_advisory_lock_shared($1)", &[&MIGRATION_LOCK])
+            .await.map_err(PgError::database)?;
+        let gate = format!("\"{schema}\".management_backup_gate");
+        let privileges = session.query_one(
+            "SELECT has_table_privilege($1,'INSERT') OR has_table_privilege($1,'UPDATE') OR has_table_privilege($1,'DELETE') OR has_table_privilege($1,'TRUNCATE')",
+            &[&gate],
+        ).await.map_err(PgError::database)?;
+        if privileges.get::<_, bool>(0) { return Err(PgError::Permission); }
+        let check=session.build_transaction().read_only(true).start().await.map_err(PgError::database)?;
+        admit_schema(&check,schema).await?;
+        check.commit().await.map_err(PgError::database)?;
+        let row = session.query_opt(
+            &format!("INSERT INTO \"{schema}\".management_backup_participant(boot_id,backend_pid) SELECT $1,pg_backend_pid() FROM \"{schema}\".management_backup_gate WHERE singleton AND freeze_id IS NULL AND previous_connection_limit IS NULL RETURNING boot_id"),
+            &[&boot],
+        ).await.map_err(PgError::database)?;
+        row.ok_or(PgError::Permission)?;
+        Ok(())
+    }.await;
+    if let Err(error) = registration {
+        let _ = ready.send(Err(error));
+        return;
+    }
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    let mut failed = false;
+    loop {
+        match commands.recv_timeout(Duration::from_millis(250)) {
+            Ok(reply) => {
+                let result = if failed {
+                    Err(PgError::Connection)
+                } else {
+                    session.execute(
+                        &format!("UPDATE \"{schema}\".management_backup_participant SET drained=true,drained_at=clock_timestamp(),drained_freeze_id=(SELECT freeze_id FROM \"{schema}\".management_backup_gate WHERE singleton) WHERE boot_id=$1 AND backend_pid=pg_backend_pid() AND NOT drained"),
+                        &[&boot],
+                    ).await.map_err(PgError::database)
+                        .and_then(|count| if count == 1 { Ok(()) } else { Err(PgError::Permission) })
+                };
+                let _ = reply.send(result);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !failed {
+                    match session.query_one(
+                        &format!("SELECT freeze_id IS NOT NULL FROM \"{schema}\".management_backup_gate WHERE singleton"), &[],
+                    ).await {
+                        Ok(row) => { if row.get::<_, bool>(0) { observed.store(true, Ordering::Release); } }
+                        Err(_) => { failed = true; observed.store(true, Ordering::Release); }
+                    }
+                }
+            }
+        }
+    }
+    // No successful receipt is invented on Drop, connection loss or timeout.
+    drop(crate::PgSession::take(session));
+    pool.close();
+}
+
+pub(crate) async fn require_open(session: &crate::PgSession, schema: &str) -> Result<(), PgError> {
+    // Every checked-out production backend holds T16's shared session lock until
+    // pool closure. The operator cannot win exclusive cut ownership before any
+    // unknown COMMIT/backend cleanup has actually completed.
+    session.batch_execute(&format!("DO $gate$ BEGIN IF current_setting('hiroute.backup_runtime_lock',true) IS DISTINCT FROM 'held' THEN PERFORM pg_advisory_lock_shared({MIGRATION_LOCK}); PERFORM set_config('hiroute.backup_runtime_lock','held',false); END IF; END $gate$;")).await.map_err(PgError::database)?;
+    let row = session
+        .query_opt(
+            &format!(
+                "SELECT freeze_id IS NULL AND previous_connection_limit IS NULL FROM \"{schema}\".management_backup_gate WHERE singleton"
+            ),
+            &[],
+        )
+        .await
+        .map_err(PgError::database)?;
+    if row.is_some_and(|row| row.get::<_, bool>(0)) {
+        Ok(())
+    } else {
+        Err(PgError::Permission)
+    }
+}
+
+pub(crate) async fn admit_schema(
+    tx: &deadpool_postgres::Transaction<'_>,
+    schema: &str,
+) -> Result<(), PgError> {
+    let objects=tx.query("SELECT c.relname,c.relkind='r' FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname IN ('management_backup_gate','management_backup_participant') ORDER BY c.relname",&[&schema]).await.map_err(PgError::database)?;
+    if objects.is_empty() {
+        return Ok(());
+    }
+    if objects.len() != 2 || objects.iter().any(|row| !row.get::<_, bool>(1)) {
+        return Err(PgError::Schema);
+    }
+    let expected = [
+        (
+            "management_backup_gate",
+            vec![
+                ("singleton", "boolean", true),
+                ("freeze_id", "text", false),
+                ("previous_connection_limit", "integer", false),
+            ],
+        ),
+        (
+            "management_backup_participant",
+            vec![
+                ("boot_id", "text", true),
+                ("backend_pid", "integer", true),
+                ("joined_at", "timestamp with time zone", true),
+                ("drained", "boolean", true),
+                ("drained_at", "timestamp with time zone", false),
+                ("drained_freeze_id", "text", false),
+            ],
+        ),
+    ];
+    for (table, columns) in expected {
+        let rows=tx.query("SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",&[&schema,&table]).await.map_err(PgError::database)?;
+        if rows.len() != columns.len()
+            || rows
+                .iter()
+                .zip(columns)
+                .any(|(row, (name, kind, required))| {
+                    row.get::<_, String>(0) != name
+                        || row.get::<_, String>(1) != kind
+                        || row.get::<_, bool>(2) != required
+                })
+        {
+            return Err(PgError::Schema);
+        }
+        let primary:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2 AND i.indisprimary AND i.indkey::text='1')",&[&schema,&table]).await.map_err(PgError::database)?.get(0);
+        if !primary {
+            return Err(PgError::Schema);
+        }
+    }
+    let gates=tx.query(&format!("SELECT singleton,freeze_id,previous_connection_limit FROM \"{schema}\".management_backup_gate LIMIT 2"),&[]).await.map_err(PgError::database)?;
+    if gates.len() != 1 || !gates[0].get::<_, bool>(0) {
+        return Err(PgError::Schema);
+    }
+    let freeze: Option<String> = gates[0].get(1);
+    let previous: Option<i32> = gates[0].get(2);
+    if freeze.is_some() != previous.is_some() || previous.is_some_and(|value| value < -1) {
+        return Err(PgError::Schema);
+    }
+    if freeze.as_ref().is_some_and(|value| {
+        !(16..=128).contains(&value.len())
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    }) {
+        return Err(PgError::Schema);
+    }
+    Ok(())
+}

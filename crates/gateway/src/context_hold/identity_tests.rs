@@ -287,8 +287,8 @@ fn inferred_anchor_uses_complete_user_and_rejects_public_wrappers() {
     let key = [3; 32];
     let common = "x".repeat(4_096);
     assert_ne!(
-        first_user_digest(&request(&(common.clone() + "a")), &key),
-        first_user_digest(&request(&(common + "b")), &key)
+        first_user_digest(&request(&(common.clone() + "a")), &key, None),
+        first_user_digest(&request(&(common + "b")), &key, None)
     );
     for public in [
         "# AGENTS.md instructions for /tmp",
@@ -298,7 +298,7 @@ fn inferred_anchor_uses_complete_user_and_rejects_public_wrappers() {
         "<send_user_message_question_reply>prior answer</send_user_message_question_reply>",
         "   ",
     ] {
-        assert!(first_user_digest(&request(public), &key).is_none());
+        assert!(first_user_digest(&request(public), &key, None).is_none());
     }
 }
 

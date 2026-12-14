@@ -5,6 +5,7 @@ impl PingoraClientSession {
         if !self.request_head_written {
             return Ok(());
         }
+        let observer = self.response_observer.clone();
         let connected = self.connected_mut()?;
         if connected.reader.is_some() {
             return Ok(());
@@ -19,6 +20,7 @@ impl PingoraClientSession {
             sender,
             local_read_suppression.clone(),
             connected.forward_proxy_authority.is_some(),
+            observer,
         ));
         connected.reader = Some(PingoraReaderOwner {
             events,

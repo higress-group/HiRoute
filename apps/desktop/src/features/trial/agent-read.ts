@@ -20,5 +20,9 @@ export function selectedTrialSnapshot(choices: TrialAgentChoices, choice: TrialA
 }
 
 export function trialModelChoices(choices: TrialAgentChoice[]): (TrialAgentChoice & { context_id: string })[] {
-  return choices.filter((choice): choice is TrialAgentChoice & { context_id: string } => !!choice.context_id && ['claude','codex','dsh','pi','qoder','opencode'].includes(agentEcosystem(choice.agent_id) ?? ''));
+  return choices.filter((choice): choice is TrialAgentChoice & { context_id: string } => !!choice.context_id && supportsTrialMapping(choice.agent_id));
+}
+
+export function supportsTrialMapping(agentId: string) {
+  return ['claude', 'codex', 'dsh', 'pi', 'qoder', 'opencode'].includes(agentEcosystem(agentId) ?? '');
 }

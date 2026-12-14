@@ -28,9 +28,9 @@ tokio-util.workspace = true
 
 # Keep this exact revision aligned with Design #18. Pingora owns codecs, TLS,
 # connection pooling, and flow control; it does not own HiRoute's lifecycle.
-pingora-core = { git = "https://github.com/cloudflare/pingora.git", rev = "0046038bd402bc82912da862dadf9a479f31e9f1", features = ["rustls"], optional = true }
-pingora-http = { git = "https://github.com/cloudflare/pingora.git", rev = "0046038bd402bc82912da862dadf9a479f31e9f1", optional = true }
-pingora-rustls = { git = "https://github.com/cloudflare/pingora.git", rev = "0046038bd402bc82912da862dadf9a479f31e9f1", optional = true }
+pingora-core = { git = "https://github.com/Aias00/pingora.git", rev = "050869a971214465a3f6c85a80b3beb510af0e07", features = ["rustls"], optional = true }
+pingora-http = { git = "https://github.com/Aias00/pingora.git", rev = "050869a971214465a3f6c85a80b3beb510af0e07", optional = true }
+pingora-rustls = { git = "https://github.com/Aias00/pingora.git", rev = "050869a971214465a3f6c85a80b3beb510af0e07", optional = true }
 rustls-pemfile = { version = "2.2.0", optional = true }
 
 [dev-dependencies]
@@ -46,3 +46,7 @@ harness = false
 [[bench]]
 name = "resource_paths"
 harness = false
+
+[[example]]
+name = "hop_completion_client"
+path = "examples/hop_completion_client.rs"

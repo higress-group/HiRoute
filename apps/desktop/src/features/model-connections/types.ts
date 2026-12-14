@@ -307,7 +307,7 @@ export type ComputeManagementChange = {
   expected_revisions: RevisionSet;
   selected_model_refs: string[];
   intent: 'save_ready' | 'save_disabled';
-  key_edits: { action: 'add'; input_candidate: ComputeCandidateRef }[];
+  key_edits: Extract<import('../models/types').KeyEdit, { action: 'add' | 'replace' }>[];
   validation?: ComputeValidationRef;
 };
 export type ComputeSavePreview = {
@@ -401,10 +401,13 @@ export type ModelConnectionFormProps = {
   existingNames?: string[];
   appendTo?: import('../models/types').ManagedSource;
   savedSource?: import('../models/types').ManagedSource;
+  savedNetworkMode?: NativeNetworkPolicy['mode'];
+  savedDirect?: boolean;
+  directOnly?: boolean;
   language: Language;
   mutable: boolean;
   initialDraft: ModelConnectionDraft;
-  expectedRevisions: RevisionSet;
+  expectedRevisions?: RevisionSet;
   backend: ModelConnectionBackend;
   onBack(): void;
   onCancel(): void;

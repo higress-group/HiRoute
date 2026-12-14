@@ -28,7 +28,7 @@ pub(crate) use hiroute_gateway_core::core::publication::{
 pub(crate) use hiroute_gateway_core::runtime::attempt::{
     AcceptBlockedReason, AttemptGeneration, AttemptTimeoutKind, ChargedResponseHead, CommitFence,
     Disposition, PrecommitEvent, PreparedAttemptBody, PreparedAttemptHttpRequest,
-    PreparedRequestHead, PublishedDisposition,
+    PreparedRequestHead, PublishedDisposition, RequestSendCommit, RequestSendGuard,
 };
 pub(crate) use hiroute_gateway_core::runtime::body::{
     BodyDirection, BodyMetadataOwner, BodyPlan, ChargedBodyQueue, ChargedBytes, MemoryRole,

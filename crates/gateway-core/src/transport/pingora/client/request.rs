@@ -59,6 +59,7 @@ pub(super) async fn run_upstream_reader(
     sender: mpsc::Sender<Result<TransportPrecommitReceipt, AttemptError>>,
     local_read_suppression: Arc<Mutex<ReaderSuppressionClock>>,
     forward_proxy: bool,
+    observer: Option<Arc<dyn crate::runtime::attempt::AttemptResponseObserver>>,
 ) -> ClientSession {
     loop {
         let suppression_started = Instant::now();
@@ -95,6 +96,9 @@ pub(super) async fn run_upstream_reader(
             return session;
         };
         let informational = response.status.is_informational();
+        if !informational && let Some(observer) = &observer {
+            observer.response_head(response.status.as_u16());
+        }
         if forward_proxy && response.status.as_u16() == 407 {
             permit.send(Err(AttemptError::Proxy(ProxyFailurePhase::Authentication)));
             return session;
@@ -138,17 +142,25 @@ pub(super) async fn run_upstream_reader(
         };
         match session.read_response_body().await {
             Ok(Some(body)) => {
+                let received_at = Instant::now();
+                if let Some(observer) = &observer {
+                    observer.response_body(&body);
+                }
                 permit.send(Ok(TransportPrecommitReceipt {
                     event: TransportPrecommitEvent::Body(body),
-                    received_at: Instant::now(),
+                    received_at,
                     local_read_suppressed: suppressed,
                     local_read_suppression_total_at_receipt: Some(suppression_total_at_receipt),
                 }));
             }
             Ok(None) => {
+                let received_at = Instant::now();
+                if let Some(observer) = &observer {
+                    observer.response_end();
+                }
                 permit.send(Ok(TransportPrecommitReceipt {
                     event: TransportPrecommitEvent::EndStream,
-                    received_at: Instant::now(),
+                    received_at,
                     local_read_suppressed: suppressed,
                     local_read_suppression_total_at_receipt: Some(suppression_total_at_receipt),
                 }));

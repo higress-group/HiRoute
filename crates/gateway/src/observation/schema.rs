@@ -230,6 +230,10 @@ pub enum ExecutionFactV1 {
         attempts_finished: u32,
         accepted_attempt_ordinal: Option<u32>,
         facts_completeness: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_capture_enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure_reason: Option<String>,
     },
     AgentTurnFinished {
         #[serde(default, skip_serializing_if = "Option::is_none")]

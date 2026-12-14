@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hiroute
+description: Staged deployment of a new HiRoute enterprise cluster
+type: application
+version: 0.2.0
+kubeVersion: ">=1.32.0"

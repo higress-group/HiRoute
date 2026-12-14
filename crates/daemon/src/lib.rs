@@ -2,6 +2,8 @@
 
 //! Production daemon composition and authenticated, versioned Local Control transport.
 
+#[cfg(any(unix, windows))]
+mod classifier_diagnostic;
 pub mod control;
 pub mod delegation;
 mod model_feed;
@@ -19,3 +21,5 @@ mod publication_failpoint;
 mod test_support;
 
 pub mod console;
+#[cfg(any(unix, windows))]
+pub mod management;

@@ -1,51 +1,36 @@
 //! One production diagnostic and its admitted network/credential projections.
-use hiroute_application::control::ControlReadError;
 use hiroute_application_api::{
     DecisionFailureCodeV2 as Failure, DecisionServiceTestResultSchemaV2,
     DecisionServiceTestResultSchemaV3, DecisionServiceTestResultV2, DecisionServiceTestResultV3,
     DecisionTestOutcomeV2, NativeNetworkCheckEvidenceV1, NativeNetworkFailurePhaseV1 as Phase,
     NativeNetworkFailureV1,
 };
-use hiroute_domain::{CanonicalDigest, ComplexityClassifierModeV1, DecisionServiceRecord};
+use hiroute_domain::CanonicalDigest;
 use hiroute_gateway::server::core_runtime::{
-    ClassifierDiagnosticError as Error, ClassifierNetworkDiagnostic, ProductionGatewayRuntime,
+    ClassifierDiagnosticError as Error, ClassifierNetworkDiagnostic,
 };
 
-pub(super) fn test(
-    gateway: &ProductionGatewayRuntime,
-    service: &DecisionServiceRecord,
+pub(super) fn project(
+    failure: Option<Error>,
+    admitted: Option<CanonicalDigest>,
+    network: Option<ClassifierNetworkDiagnostic>,
     configuration_digest: &CanonicalDigest,
-) -> Result<DecisionServiceTestResultV3, ControlReadError> {
-    let mode = match service {
-        DecisionServiceRecord::V1(service) => ComplexityClassifierModeV1::DecisionService {
-            service: Box::new(service.clone()),
-        },
-        DecisionServiceRecord::V2(service) => ComplexityClassifierModeV1::DecisionServiceV2 {
-            service: Box::new(service.clone()),
-        },
-        DecisionServiceRecord::V3(service) => ComplexityClassifierModeV1::DecisionServiceV3 {
-            service: Box::new(service.clone()),
-        },
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| ControlReadError::Unavailable)?;
-    let started = std::time::Instant::now();
-    let (result, admitted, network) =
-        runtime.block_on(gateway.test_classifier_decision_with_network(&mode));
-    let decision_failure = result.as_ref().err().and_then(|error| match *error {
+    duration_millis: u64,
+) -> DecisionServiceTestResultV3 {
+    let decision_failure = failure.and_then(|error| match error {
         Error::Http(detail) => Some(detail),
         Error::ContextLimit => Some(error.detail()),
         _ => None,
     });
-    let failure_code = match result {
-        Ok(_) => None,
-        Err(Error::SourceDisabled) => Some(Failure::DecisionSourceDisabled),
-        Err(Error::NoUsableCredentials) => Some(Failure::DecisionNoUsableCredentials),
-        Err(Error::InvalidConfig | Error::Integrity) => Some(Failure::DecisionInvalidConfiguration),
-        Err(Error::Timeout | Error::Cancelled) => Some(Failure::DecisionTimeout),
-        Err(Error::Http(detail)) => {
+    let failure_code = match failure {
+        None => None,
+        Some(Error::SourceDisabled) => Some(Failure::DecisionSourceDisabled),
+        Some(Error::NoUsableCredentials) => Some(Failure::DecisionNoUsableCredentials),
+        Some(Error::InvalidConfig | Error::Integrity) => {
+            Some(Failure::DecisionInvalidConfiguration)
+        }
+        Some(Error::Timeout | Error::Cancelled) => Some(Failure::DecisionTimeout),
+        Some(Error::Http(detail)) => {
             use hiroute_domain::DecisionFailureKindV1 as Kind;
             Some(match detail.kind {
                 Kind::AuthenticationRejected => Failure::DecisionAuthenticationRejected,
@@ -58,12 +43,12 @@ pub(super) fn test(
                 _ => Failure::DecisionTransportUnavailable,
             })
         }
-        Err(Error::RejectedInput | Error::ContextLimit) => Some(Failure::DecisionInputRejected),
-        Err(Error::InvalidOutput) => Some(Failure::DecisionMalformedOutput),
-        Err(Error::Unavailable | Error::Resource) => Some(Failure::DecisionTransportUnavailable),
+        Some(Error::RejectedInput | Error::ContextLimit) => Some(Failure::DecisionInputRejected),
+        Some(Error::InvalidOutput) => Some(Failure::DecisionMalformedOutput),
+        Some(Error::Unavailable | Error::Resource) => Some(Failure::DecisionTransportUnavailable),
     };
     let (network, failure) = evidence(network);
-    Ok(DecisionServiceTestResultV3 {
+    DecisionServiceTestResultV3 {
         schema: DecisionServiceTestResultSchemaV3::V3,
         check: DecisionServiceTestResultV2 {
             schema: DecisionServiceTestResultSchemaV2::V2,
@@ -73,14 +58,14 @@ pub(super) fn test(
                 DecisionTestOutcomeV2::Passed
             },
             failure_code,
-            duration_millis: Some(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
+            duration_millis: Some(duration_millis),
             tested_configuration_digest: configuration_digest.clone(),
             tested_credential_state_revision: admitted,
         },
         network,
         failure,
         decision_failure,
-    })
+    }
 }
 
 fn evidence(

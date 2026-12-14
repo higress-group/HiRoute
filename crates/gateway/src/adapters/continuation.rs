@@ -7,7 +7,7 @@ use crate::server::request_plan::IngressProtocol;
 use hiroute_gateway_core::runtime::body::{MemoryRole, Reservation, StreamBudget};
 use sha2::{Digest, Sha256};
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -105,6 +105,7 @@ struct PendingDelivery {
 
 #[derive(Clone)]
 pub(crate) struct ActiveResponseDelivery {
+    terminal_preparation: Arc<AtomicBool>,
     projection: ToolIdProjection,
     budget: StreamBudget,
     pending: Arc<Mutex<PendingDelivery>>,
@@ -114,6 +115,7 @@ pub(crate) struct ActiveResponseDelivery {
 impl ActiveResponseDelivery {
     pub(crate) fn new(downstream: IngressProtocol, budget: StreamBudget) -> Self {
         Self {
+            terminal_preparation: Default::default(),
             projection: ToolIdProjection::new(downstream),
             budget,
             pending: Default::default(),
@@ -140,6 +142,12 @@ impl ActiveResponseDelivery {
     }
 }
 tokio::task_local! { static ACTIVE_RESPONSE_DELIVERY: ActiveResponseDelivery; }
+/// Encoder-owned notification before the first bytes of a terminal batch leave.
+pub(crate) fn prepare_terminal_output() {
+    let _ = ACTIVE_RESPONSE_DELIVERY.try_with(|active| {
+        active.terminal_preparation.store(true, Ordering::Release);
+    });
+}
 pub(crate) async fn with_active_response_delivery<F: Future>(
     active: ActiveResponseDelivery,
     future: F,
@@ -238,6 +246,11 @@ pub(crate) struct AcceptedResponseDeliveryScanner {
     carry_charge: Option<Arc<Reservation>>,
 }
 impl AcceptedResponseDeliveryScanner {
+    pub(crate) fn take_terminal_preparation(&self) -> bool {
+        self.active
+            .terminal_preparation
+            .swap(false, Ordering::AcqRel)
+    }
     pub(crate) fn accept_bytes(&mut self, bytes: &[u8], _now: Instant) {
         let mut pending = self
             .active

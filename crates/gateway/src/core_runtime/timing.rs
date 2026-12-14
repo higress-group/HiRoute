@@ -44,7 +44,9 @@ pub(super) async fn process(
         latency: latency.clone(),
         outcome: RequestOutcome::Cancelled,
     };
-    let result = latency.run(runtime.process_request(session, request)).await;
+    let result = latency
+        .run(runtime.process_with_mirrors(session, request))
+        .await;
     guard.outcome = match &result {
         Err(TransportError::Cancelled) => RequestOutcome::Cancelled,
         Err(TransportError::DeadlineExceeded) => RequestOutcome::Timeout,

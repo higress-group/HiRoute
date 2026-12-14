@@ -78,6 +78,9 @@ async fn attempt_state(ingress: IngressProtocol) -> ProductionAttemptState {
     let prefix =
         ChargedBodyQueue::new(&budget, MemoryRole::ResponsePrefix, &plan, 256 * 1024, 64).unwrap();
     ProductionAttemptState {
+        upstream_capture: None,
+        runtime_state_namespace: None,
+        fingerprint_mode: Default::default(),
         spending: None,
         managed_cpa: false,
         request_reasoning_projection: None,
@@ -202,7 +205,8 @@ async fn completed_facts_with_write(
         Some(&classified.readiness),
         Some(&classified.facts),
         &completion,
-    );
+    )
+    .await;
     assert_eq!(
         facts.model_event.as_ref().unwrap().as_str(),
         "response_complete"

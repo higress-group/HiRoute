@@ -521,6 +521,8 @@ pub(crate) fn request_finished() -> ExecutionFactV1 {
         attempts_finished: 1,
         accepted_attempt_ordinal: Some(1),
         facts_completeness: hiroute_domain::FactsCompleteness::Complete,
+        failure_reason: None,
+        content_capture_enabled: None,
     }
 }
 

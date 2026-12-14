@@ -5,8 +5,8 @@ import { budgetMoney, type BudgetDraft, type BudgetView } from './types';
 import { BudgetRenewalFields } from './BudgetRenewalFields';
 
 /** Both entry points submit this draft through the source's single save action. */
-export function KeyBudgetEditor({ language, value, onChange, disabled, current, shared = [] }: {
-  language: 'zh' | 'en'; value: BudgetDraft; onChange(value: BudgetDraft): void; disabled?: boolean; current?: BudgetView; shared?: BudgetView[];
+export function KeyBudgetEditor({ language, value, onChange, disabled, current, shared = [], allowInitial = true }: {
+  language: 'zh' | 'en'; value: BudgetDraft; onChange(value: BudgetDraft): void; disabled?: boolean; current?: BudgetView; shared?: BudgetView[]; allowInitial?: boolean;
 }) {
   const id = useId(), zh = language === 'zh', t = (cn: string, en: string) => zh ? cn : en;
   const update = (patch: Partial<BudgetDraft>) => onChange({ ...value, ...patch });
@@ -39,7 +39,7 @@ export function KeyBudgetEditor({ language, value, onChange, disabled, current, 
           {value.existing && value.renewalMode === 'accumulate' && <p className="field-help">{t('金额与余额上限从下次补充生效，已获额度保留。', 'Grant and ceiling edits apply at the next renewal; granted funds are retained.')}</p>}
           {value.renewalMode === 'accumulate' && <label className="field"><span className="field-label">{t('余额上限', 'Balance cap')}</span><input className="input" inputMode="decimal" value={value.cap} disabled={disabled} onChange={event => update({ cap: event.target.value })} /></label>}
         </>}
-        {!value.existing && <label className="field"><span className="field-label">{t('首次可用金额（选填）', 'Initial available amount (optional)')}</span><input className="input" inputMode="decimal" placeholder={value.amount || '100.00'} value={value.initial} disabled={disabled} onChange={event => update({ initial: event.target.value })} /><span className="field-help">{t('留空使用完整金额；已用过赠金时可填写剩余金额。', 'Blank starts with the full amount. Enter the remainder if credits were already spent.')}</span></label>}
+        {allowInitial && !value.existing && <label className="field"><span className="field-label">{t('首次可用金额（选填）', 'Initial available amount (optional)')}</span><input className="input" inputMode="decimal" placeholder={value.amount || '100.00'} value={value.initial} disabled={disabled} onChange={event => update({ initial: event.target.value })} /><span className="field-help">{t('留空使用完整金额；已用过赠金时可填写剩余金额。', 'Blank starts with the full amount. Enter the remainder if credits were already spent.')}</span></label>}
       </Disclosure>}
       <p className="field-help">{t('已知价格按本地额度预留并结算；价格未知时允许请求，保留未计价记录，已用花费不包含这部分。额度不足时使用其他 Key 或候选。', 'Known prices reserve and settle against this allowance. Requests with unknown prices are allowed and kept as unpriced records, excluded from recorded spending. Insufficient allowance uses the next key or candidate.')}</p>
       <p className="field-help">{t('仅估算 HiRoute 内的花费，并非服务商余额；在途请求先占用额度。', 'Estimates HiRoute traffic, not provider balance; in-flight requests reserve funds.')}</p>

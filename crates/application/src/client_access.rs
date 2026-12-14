@@ -2,7 +2,7 @@
 use crate::control::ControlReadError;
 use crate::{ApplicationService, failed, map_control_error, succeeded};
 use hiroute_application_api::*;
-use hiroute_domain::{IdempotencyScopeV1, WorkspaceId};
+use hiroute_domain::IdempotencyScopeV1;
 use serde_json::Value;
 mod editor_options;
 mod plan_catalog;
@@ -94,7 +94,7 @@ pub(crate) fn dispatch(
         let result = (|| {
             let port = ports.routing.as_ref().ok_or(ErrorCode::DaemonUnavailable)?;
             let capture = port
-                .trial_routing_snapshot(&WorkspaceId::default())
+                .trial_routing_snapshot(&ports.workspace_id)
                 .map_err(map_control_error)?;
             let options = editor_options::build_options(
                 ports,

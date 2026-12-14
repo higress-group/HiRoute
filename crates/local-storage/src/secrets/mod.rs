@@ -31,6 +31,7 @@ mod collaboration_bootstrap;
 mod collaboration_credentials;
 mod compensation;
 mod grant;
+pub(crate) mod offline_import;
 pub(crate) use grant::integrity::validate as validate_stable_grants;
 pub(crate) use grant::integrity::validate_current as validate_current_grants;
 #[cfg(test)]
@@ -47,7 +48,7 @@ const STORE_UUID_BYTES: usize = 16;
 const STORE_UUID_HEX_BYTES: usize = STORE_UUID_BYTES * 2;
 const DIGEST_TEXT_BYTES: usize = 71;
 const NONCE_BYTES: usize = 12;
-const AAD_SCHEMA: &str = "hiroute.secret-entry/v2";
+pub(crate) const AAD_SCHEMA: &str = "hiroute.secret-entry/v2";
 const LEGACY_AAD_SCHEMA: &str = "hiroute.secret-entry/v1";
 const KEY_VERSION: u32 = 1;
 
@@ -1362,6 +1363,15 @@ fn migrate_legacy_secret_aad(
 
 type RewrappedSecretRow = (Vec<u8>, Vec<u8>);
 
+impl SecretRow {
+    fn is_recovery_only(&self) -> bool {
+        self.aad_schema == LEGACY_AAD_SCHEMA
+            && self.subject == "legacy-locked"
+            && self.purpose == "legacy-locked"
+            && self.allowed_destinations_json == "[]"
+    }
+}
+
 fn rewrap_secret_row(
     keys: &KeyMaterial,
     row: &SecretRow,
@@ -1371,10 +1381,7 @@ fn rewrap_secret_row(
     if row.aad_schema == AAD_SCHEMA {
         return Ok(None);
     }
-    if row.subject == "legacy-locked"
-        && row.purpose == "legacy-locked"
-        && row.allowed_destinations_json == "[]"
-    {
+    if row.is_recovery_only() {
         return Ok(None);
     }
     let destinations = parse_destinations(&row.allowed_destinations_json)
@@ -2047,7 +2054,7 @@ mod tests {
         }
     }
 
-    fn legacy_ciphertext(
+    pub(super) fn legacy_ciphertext(
         store: &LocalSecretStore,
         credential_id: &str,
         owner_scope: &str,

@@ -26,9 +26,11 @@ CLI 参考：https://hiroute.ai/zh/docs/cli/
 
 先按文档完成本次安装或检查目标。在 Omarchy 上按下载区的步骤验证并安装签名包。安装后，引导我在“Agent → HiRoute 管理 → 启用”中开启产品内置管理技能，后续配置交给该技能：https://hiroute.ai/zh/docs/#management-skill
 
-操作线索（按本次目标选用；下面均为 hiroute 子命令）：
+按目标选择下列 CLI 或控制台操作。运行 CLI 命令时请加上 hiroute 前缀。
 - 启动与检查服务：service start · service status · system status
 - 配置并打开浏览器管理：console init · console open
+- 在企业控制台通过“网关配置 → 工作区内容采集”修改受管采集策略；同页的“上游原始正文采集”是独立且默认关闭的开关。分别设置请求和响应正文上限后选择“保存正文上限”。可在“会话”中选中请求后打开“运行记录 → 上游原始正文”，查看上游尝试或原样下载保留字节；同时确认控制台显示的已保存策略及同步状态。
+- 在企业 Web UI 浏览模型目录：首页 → 新模型 · 模型 → 浏览全部模型资料
 - 发现配置目标与下一步：quickstart · schema list
 - 开启管理技能、配置模型和路由：agents connect preview --management enable → agents connect apply · compute · routing
 
@@ -85,6 +87,18 @@ hiroute console init --mode loopback --port 5838
 需要其他电脑访问时，使用 `--mode network --listen 192.0.2.10 --port 5838 --allow-plaintext-network`，把示例 IP 换成主机可达地址。监听 `0.0.0.0` 等通配地址时，还需 `--advertise-address IP` 指定链接中的实际地址。安装器对应参数以 `--console-` 开头，明文风险确认仍为 `--allow-plaintext-network`。升级时不传这些选项会保留已有配置。
 
 服务启动后，`hiroute console open` 为实际已监听的本地或远程地址生成两分钟有效、仅可使用一次的登录 URL。把链接放到自己的电脑上打开即可，服务器不需要桌面；这个命令不会启动监听。修改配置需要重启服务后生效。远程 HTTP 页面持续提示明文传输风险，也可使用 CLI 创建的具名 token 重复登录。详见 [控制台指南](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md)。
+
+企业构建可用前台管理角色连接 PostgreSQL 工作区。通过反代登录时，在管理进程环境的 `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` 中配置精确 origin，再用控制台具名 token 登录。[企业管理进程启动说明](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.zh-CN.md#企业管理进程)
+
+在已部署受管采集的环境中，管理员可通过**网关配置 → 工作区内容采集**开启或关闭请求与响应正文采集。工作区策略默认关闭，保存时无需注册 Gateway 或重启服务。Gateway 同步后应用策略，控制台显示已保存状态，尚未确认各 Gateway 是否已应用。静态部署下切换不可用。[工作区内容采集](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#workspace-content-capture)
+
+如需保留原始上游正文，使用**网关配置 → 上游原始正文采集 → 开启采集**。此开关独立于会话内容采集且默认关闭，开启后持续记录每次上游尝试，包括回退与 SSE。进入**会话 → 选择请求 → 运行记录 → 上游原始正文**，分别展开请求或响应。请求和响应各自显示保留字节数、已观察字节数，以及完整、未完成或截断状态。可查看格式化 JSON 或逐条查看 SSE 事件，也可切换到**原始文本**查看原始分帧。二进制或非 UTF-8 正文提供十六进制预览。点击**下载保留字节**可原样保存仍可用的字节，包括二进制数据和截断后保留的部分。缺少正文可能是未采集、待送达、已过期或已删除。关闭后已有正文仍受保留和会话删除规则管理。正文可能包含敏感内容。[上游原始正文采集](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#upstream-raw-body-capture)
+
+在**上游原始正文采集**中分别填写请求与响应正文上限，再选择**保存正文上限**。每个方向可设为 256 至 1024 KiB 的整数，默认 256 KiB。Gateway 同步后的新请求使用新限额。较大的文本正文预览前 256 KiB，下载包含全部已保留字节。上游正文独立过期，默认保留 7 天。队列已满或长时间无法上报时，个别尝试可能缺少原始记录。
+
+企业管理控制台首页的**新模型**展示管理服务目录中已有的公告。通过**工作区模型 → 查看模型**进入模型页，再选择**浏览全部模型资料**，按类别筛选或搜索模型、供应商、接入产品、价格和证据来源。工作区尚未添加接入时也可以浏览。
+
+有写权限时，可通过**添加模型**新建 API 接入，新接入使用集群网络直连。要维护已有 Native API 接入，在**模型**中选择原接入后重新检查；保存时按检查时的修订提交。如果其他管理员已修改接入，请重新读取后再检查。接入详情会显示能够确认的已保存网络策略。请在 Gateway 部署端确认实时运行状态。在 **Agent** 页查看配置和任务；发现、恢复和任务结果面板会标明需要从工作站读取的数据。请在对应工作站执行本机配置操作。
 
 ## 2. 启动服务
 
@@ -147,7 +161,7 @@ hiroute sessions status --output json
 
 ## 4. 配置模型、路由与 Agent
 
-打开 Web UI 后，推荐按[快速开始](/zh/docs/#management-skill)在“Agent → HiRoute 管理”中开启内置管理技能，让 Agent 帮你配置模型和路由。即使浏览器在另一台电脑上，页面中的路径、Agent 安装和原生文件也都属于服务所在主机。应用更新、登录自启等桌面宿主功能不会显示在浏览器中。
+在独立服务 role-all 的 Web UI 中，推荐按[快速开始](/zh/docs/#management-skill)在“Agent → HiRoute 管理”中开启内置管理技能，让 Agent 帮你配置模型和路由。即使浏览器在另一台电脑上，页面中的路径、Agent 安装和原生文件也都属于服务所在主机。应用更新、登录自启等桌面宿主功能不会显示在浏览器中。
 
 使用终端或自动化时，可以按下面顺序通过 CLI 建立第一条路由：
 
@@ -167,8 +181,9 @@ Web UI、CLI 与桌面应用使用同一份服务端配置和执行记录，都�
 
 ## 模型信息更新
 
-本机服务会自动从 `hiroute.ai` 获取经过校验的模型信息。
-桌面端、网页控制台和独立服务共用这个设置。请求不携带账号、安装或用量标识，
+独立运行的 role-all 服务会自动从 `hiroute.ai` 获取并校验模型信息。
+桌面端与 role-all Web UI 共用这个设置。
+自动获取请求不携带账号、安装或用量标识，
 获取信息不会调用模型或测试连接。首次发布前，服务继续使用内置模型目录。
 
 查看当前副本或手动刷新：

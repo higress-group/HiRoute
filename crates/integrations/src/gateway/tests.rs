@@ -239,6 +239,55 @@ fn gateway_adapter_projects_flat_execution_receipt_into_frozen_trust() {
 }
 
 #[test]
+fn terminal_capture_policy_preserves_absence_and_strict_wire_identity() {
+    let mut wire = execution_payload(
+        json!({
+            "kind": "request_finished",
+            "outcome": "accepted",
+            "attempts_started": 1,
+            "attempts_finished": 1,
+            "accepted_attempt_ordinal": 1,
+            "facts_completeness": "complete"
+        }),
+        9,
+        false,
+    );
+    let project = |wire: &Value| project_execution_payload(&serde_json::to_vec(wire).unwrap());
+    wire["schema_digest"] = json!(PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST);
+    let legacy = serde_json::to_value(project(&wire).unwrap()).unwrap();
+    assert_eq!(legacy["fact"], wire["fact"]);
+    assert_eq!(legacy["schema_digest"], EXECUTION_FACT_PORT_DIGEST_V2);
+    for enabled in [false, true] {
+        wire["fact"]["content_capture_enabled"] = json!(enabled);
+        wire["schema_digest"] = json!(PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST);
+        assert_eq!(
+            project(&wire),
+            Err(GatewayProjectionError::UnsupportedSchema)
+        );
+        wire["schema_digest"] = json!(EXECUTION_FACT_PORT_DIGEST);
+        let mut projected = project(&wire).unwrap();
+        let product = serde_json::to_value(&projected).unwrap();
+        assert_eq!(product["fact"], wire["fact"]);
+        assert_eq!(
+            product["schema_digest"],
+            EXECUTION_FACT_PORT_DIGEST_WITH_CONTENT_CAPTURE
+        );
+        assert_eq!(product["event_id"], legacy["event_id"]);
+        projected.schema_digest =
+            hiroute_domain::CanonicalDigest::parse(EXECUTION_FACT_PORT_DIGEST_V2).unwrap();
+        assert!(projected.validate_persisted_contract().is_err());
+    }
+    wire["fact"]["content_capture_enabled"] = json!("false");
+    assert_eq!(project(&wire), Err(GatewayProjectionError::InvalidInput));
+
+    wire["fact"] = json!({
+        "kind": "request_input_selection", "evidence": "unavailable",
+        "message_ordinal": null, "source_unverified": true, "content_capture_enabled": false
+    });
+    assert_eq!(project(&wire), Err(GatewayProjectionError::InvalidInput));
+}
+
+#[test]
 fn fixed_gateway_projection_preserves_binding_without_plan_provenance() {
     let mut payload = execution_payload(complete_execution_facts().remove(0), 1, false);
     let route = json!({"kind": "fixed", "binding_digest": DIGEST});
@@ -958,4 +1007,39 @@ fn complete_execution_facts() -> Vec<Value> {
             "facts_completeness": "complete"
         }),
     ]
+}
+
+#[test]
+fn preattempt_failure_reason_requires_current_wire_and_preserves_product_evidence() {
+    let mut wire = execution_payload(
+        json!({
+            "kind": "request_finished", "outcome": "failed",
+            "attempts_started": 0, "attempts_finished": 0,
+            "accepted_attempt_ordinal": null, "facts_completeness": "complete",
+            "failure_reason": "dns_failed"
+        }),
+        9,
+        false,
+    );
+    let project = |wire: &Value| project_execution_payload(&serde_json::to_vec(wire).unwrap());
+    for digest in [
+        PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST,
+        PRE_FAILURE_REASON_EXECUTION_FACT_PORT_DIGEST,
+    ] {
+        wire["schema_digest"] = json!(digest);
+        assert_eq!(
+            project(&wire),
+            Err(GatewayProjectionError::UnsupportedSchema)
+        );
+    }
+    wire["schema_digest"] = json!(EXECUTION_FACT_PORT_DIGEST);
+    let projected = project(&wire).unwrap();
+    let product = serde_json::to_value(&projected).unwrap();
+    assert_eq!(product["fact"], wire["fact"]);
+    assert_eq!(
+        product["schema_digest"],
+        EXECUTION_FACT_PORT_DIGEST_WITH_FAILURE_REASON
+    );
+    wire["fact"]["failure_reason"] = json!("private credential data");
+    assert_eq!(project(&wire), Err(GatewayProjectionError::InvalidOutput));
 }
