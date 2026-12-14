@@ -2,12 +2,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hiroute_application::prices::{MAX_PRICE_TARGETS, PriceSnapshot, PriceSnapshotHandle};
 use hiroute_domain::{
     CanonicalDigest, ExecutionPricingEvidenceV1, GatewayCandidatePricingIdentityV1,
     PriceBillingContextV1, PriceModelIdentityV1, PriceOriginV1, PriceTargetV1,
     PriceUnknownReasonV1,
 };
+use hiroute_domain::{MAX_PRICE_TARGETS, PriceSnapshot, PriceSnapshotHandle};
 
 use super::BundleError;
 

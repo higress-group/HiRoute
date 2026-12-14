@@ -5,11 +5,11 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use hiroute_observation::DigestAuthority;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::ObservationImportVerifier;
 use crate::LocalStorageError;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,7 +126,8 @@ fn collect_directory_assets(
 pub fn collect_observation_assets(
     storage_root: &Path,
     connection: &Connection,
-    authority: &DigestAuthority,
+    verifier: &dyn ObservationImportVerifier,
+    key: [u8; 32],
     captured_at_ms: i64,
 ) -> Result<Vec<AssetManifest>, LocalStorageError> {
     if captured_at_ms < 0 {
@@ -180,7 +181,7 @@ pub fn collect_observation_assets(
             return Err(LocalStorageError::InvalidData);
         }
         let relative_path = content_locator(&observation_root, &locator)?;
-        let mut accumulator = authority.content_accumulator(&media_type);
+        let mut accumulator = verifier.content_accumulator(key, &media_type);
         let asset = inspect_asset(
             storage_root,
             &relative_path,
@@ -194,7 +195,7 @@ pub fn collect_observation_assets(
         )?;
         if asset.availability == AssetAvailability::Present {
             let (actual_digest, count) = accumulator.finish();
-            if actual_digest.as_str() != expected_digest || count != expected_size {
+            if actual_digest != expected_digest || count != expected_size {
                 return Err(LocalStorageError::InvalidData);
             }
         }
@@ -242,7 +243,7 @@ pub fn collect_observation_assets(
         let state: String = row.get(5)?;
         let deadline_ms: i64 = row.get(6)?;
         if expected_size == 0
-            || expected_size > hiroute_observation::managed_text::CHUNK_BYTES as u64
+            || expected_size > verifier.chunk_bytes() as u64
             || !matches!(state.as_str(), "pending" | "complete" | "deleted")
         {
             return Err(LocalStorageError::InvalidData);
@@ -286,7 +287,7 @@ pub fn collect_observation_assets(
         let start = nonnegative(row.get(2)?)?;
         let end = nonnegative(row.get(3)?)?;
         if bytes.is_empty()
-            || bytes.len() > hiroute_observation::managed_text::CHUNK_BYTES
+            || bytes.len() > verifier.chunk_bytes()
             || end.checked_sub(start) != Some(bytes.len() as u64)
             || format!("{:x}", Sha256::digest(&bytes)) != expected
         {

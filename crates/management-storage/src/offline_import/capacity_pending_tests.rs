@@ -65,7 +65,7 @@ with sqlite3.connect(root / 'observation/activity.db') as db:
         db.execute('INSERT INTO observation_request_tombstones_v2(workspace_id,request_id,deleted_ms) VALUES(?,?,1000)', (workspace, request))
     db.execute('INSERT INTO observation_capacity_blobs_v5(workspace,digest) VALUES(?,?)', (workspace, digest))
 "#).arg(&root).arg(workspace.as_str()).arg(&digest).status().unwrap().success());
-    let source = OfflineImportSource::open(&root, &scratch, 1500).unwrap();
+    let source = OfflineImportSource::open(&root, &scratch, 1500, &ObservationVerifier).unwrap();
     let key = SnapshotProtectionKey::new(ProtectedSecret::new(vec![9; 32]).unwrap()).unwrap();
     let target = OfflineImportTarget::open(config.clone(), key.clone()).unwrap();
     target.stage(&source).unwrap();

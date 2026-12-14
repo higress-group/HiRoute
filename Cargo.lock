@@ -2501,7 +2501,6 @@ dependencies = [
 name = "hiroute-control-protocol"
 version = "0.1.0"
 dependencies = [
- "hiroute-application",
  "hiroute-domain",
  "prost",
  "protoc-bin-vendored",
@@ -2723,7 +2722,6 @@ dependencies = [
  "bytes",
  "clap",
  "getrandom 0.3.4",
- "hiroute-application",
  "hiroute-control-protocol",
  "hiroute-diagnostics",
  "hiroute-domain",

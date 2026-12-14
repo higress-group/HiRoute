@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use hiroute_application::prices::{PriceSnapshot, PriceSnapshotHandle};
 use hiroute_control_protocol::v1::{BundleVersion, HmacKey};
 use hiroute_domain::NativeNetworkSnapshotV1;
+use hiroute_domain::{PriceSnapshot, PriceSnapshotHandle};
 use hiroute_gateway_core::runtime::attempt::{AttemptError, RequestSendGuard};
 use zeroize::Zeroizing;
 

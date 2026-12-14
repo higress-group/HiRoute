@@ -71,9 +71,7 @@ pub use otel::{
     OTEL_SEMANTIC_CONVENTIONS_VERSION, OtelContentPolicy, OtelGenAiMapper,
 };
 pub use ports::{ObservedCredentialResolver, ObservedRuntimeStateStore};
-pub use pricing::{
-    GatewayRequestPriceSource, RequestPriceSnapshot, RequestPriceSource, capture_price_snapshot,
-};
+pub use pricing::{RequestPriceSnapshot, RequestPriceSource, capture_price_snapshot};
 pub use producer::{
     ContentResourceSnapshot, GatewayObservationSinks, ObservationAck, ObservationError,
     ObservationNack, ObservationRecord, ObservationRecordSink, accounted_acknowledgement,

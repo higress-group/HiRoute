@@ -1,5 +1,4 @@
 //! Synthetic complete bundles shared by local acceptance and lifecycle regressions.
-use hiroute_application::prices::{CatalogPriceRuleV2, PriceIndexEntryV1, PriceSnapshot};
 use hiroute_control_protocol::bundles::manifest_sha256;
 use hiroute_control_protocol::snapshots::{
     NATIVE_NETWORK_SNAPSHOT_SCHEMA_V1, NativeNetworkComponentV1, NativeNetworkSourceV1,
@@ -7,6 +6,7 @@ use hiroute_control_protocol::snapshots::{
 };
 use hiroute_control_protocol::v1::{self, sync_config_response};
 use hiroute_domain::*;
+use hiroute_domain::{CatalogPriceRuleV2, PriceIndexEntryV1, PriceSnapshot};
 use sha2::{Digest, Sha256};
 
 use crate::server::core_runtime::profiles::{CandidateProtocolProfile, fixed_reasoning};

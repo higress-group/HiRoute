@@ -38,6 +38,10 @@ complete installation, retained V1, expiry, renewal, rollback and source-scoped 
 exercise expiry during connection waits and completion after an already sent request.
 [Retry/fallback cases](../../crates/gateway-core/tests/gateway_lifecycle/send_guard.rs)
 assert zero additional upstream requests and usage for rejected sends.
+[Deadline handling](../../crates/gateway-core/tests/gateway_lifecycle/deadline_failure.rs)
+separates the request deadline from the accounting cleanup window.
+[Delayed TLS](../../tools/e2e-harness/tests/p0_gateway_runtime/model_connect_timeout.rs)
+checks the resulting client response and provider request count on a live socket.
 
 [Shared identity cases](../../crates/gateway/src/server/remote/bundle/identity_tests.rs)
 compare independent replicas and native header/body identity, preserve current-write /
@@ -47,7 +51,9 @@ previous-read epochs, and cover first-user inference for observation with isolat
 ACKs while Tokio tasks progress and checks quota cancellation/Drop dispositions.
 [Tier 1 WAL cases](../../crates/gateway/src/observation/wal/tests.rs) preserve all three
 original producer streams and request-frozen bundle identities, reject corrupt/substituted
-material and exercise exclusive writer ownership. The [state contract](../gateway-enterprise-state.md)
+material and verify exclusive writer ownership across repeated shutdowns. Same-process
+reopen tests wait for each worker to release its sink before taking the lock again.
+The [state contract](../gateway-enterprise-state.md)
 separates local fsync from remote PG ACK and records unexecuted Redis/cluster obligations.
 The [owned WAL worker gate](../../crates/gateway/src/observation/wal/stall.rs)
 is available only on Unix debug builds with `e2e-test-control`. An explicit

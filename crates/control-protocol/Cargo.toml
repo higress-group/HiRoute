@@ -7,7 +7,6 @@ rust-version.workspace = true
 description = "Shared enterprise Gateway control-plane gRPC contract"
 
 [dependencies]
-hiroute-application = { path = "../application" }
 hiroute-domain = { path = "../domain" }
 prost = "=0.14.4"
 serde.workspace = true

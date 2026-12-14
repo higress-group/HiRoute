@@ -1,5 +1,4 @@
 //! Source resolution and stateless Preview. Facts are read under the daemon's existing writer.
-use super::*;
 use crate::control::ControlReadError;
 use hiroute_application_api::*;
 use hiroute_domain::*;

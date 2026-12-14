@@ -1,11 +1,11 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
 
-use hiroute_application::prices::PriceSnapshotHandle;
 use hiroute_control_protocol::snapshots::{
     NativeNetworkComponentV1, PricingSnapshotV1, SnapshotCodecError,
 };
 use hiroute_control_protocol::v1::SnapshotComponent;
+use hiroute_domain::PriceSnapshotHandle;
 use hiroute_domain::*;
 use prost::Message;
 use serde_json::json;

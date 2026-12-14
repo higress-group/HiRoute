@@ -113,8 +113,14 @@ async fn expired_attempt_deadline_preserves_started_failure_before_headers() -> 
 {
     let provider = PassthroughProvider::default();
     let finalized_attempts = Arc::clone(&provider.finalized_attempts);
-    let (result, selection, _) = run_expired_attempt(provider, Duration::from_secs(2)).await?;
+    let (result, selection, session) =
+        run_expired_attempt(provider, Duration::from_secs(2)).await?;
     result?;
+    assert_eq!(
+        session.response_head.as_ref().map(|head| head.status),
+        Some(StatusCode::GATEWAY_TIMEOUT)
+    );
+    assert_eq!(session.response_body, b"upstream attempt deadline exceeded");
     assert_eq!(selection.published(), [Disposition::Terminate]);
     assert_eq!(selection.failures(), [AttemptFailureClass::AttemptDeadline]);
     let completed = selection.completed();
@@ -177,13 +183,17 @@ async fn expired_attempt_confirmation_retains_cleanup_timeout_bound() -> Result<
 
 #[tokio::test]
 async fn expired_request_and_attempt_deadline_preserves_started_failure() -> Result<(), TestError> {
+    let provider = PassthroughProvider {
+        failure_confirmation_delay: Some(Duration::from_millis(30)),
+        ..PassthroughProvider::default()
+    };
+    let finalized_attempts = Arc::clone(&provider.finalized_attempts);
     let (result, selection, session) =
-        run_expired_attempt(PassthroughProvider::default(), Duration::from_millis(20)).await?;
-    assert_eq!(result?, SessionReuse::Reusable);
-    assert_eq!(
-        session.response_head.as_ref().map(|head| head.status),
-        Some(StatusCode::BAD_GATEWAY)
-    );
+        run_expired_attempt(provider, Duration::from_millis(20)).await?;
+    assert!(result.unwrap_err().to_string().contains("deadline"));
+    assert!(session.response_head.is_none());
+    assert!(session.response_body.is_empty());
+    assert_eq!(finalized_attempts.load(Ordering::Relaxed), 1);
     assert_eq!(selection.published(), [Disposition::Terminate]);
     let completed = selection.completed();
     assert_eq!(completed.len(), 1);
@@ -195,6 +205,7 @@ async fn expired_request_and_attempt_deadline_preserves_started_failure() -> Res
         completed[0].transport.timeout,
         Some(AttemptTimeoutKind::AttemptDeadline)
     );
+    assert_eq!(completed[0].cleanup, AttemptCleanupOutcome::Completed);
     Ok(())
 }
 

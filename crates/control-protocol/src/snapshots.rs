@@ -1,11 +1,11 @@
 //! Versioned business components within a complete enterprise BundleManifest.
 
-use hiroute_application::prices::{PriceIndexEntryV1, PriceSnapshot};
 use hiroute_domain::{
     NativeNetworkErrorV1, NativeNetworkRegistryEntryV1, NativeNetworkRegistryV1,
     NativeNetworkSnapshotV1, NativeProxyEnvironmentV1, NativeSourceNetworkRecordV1,
     PriceGenerationRefV1, WorkspaceId,
 };
+use hiroute_domain::{PriceIndexEntryV1, PriceSnapshot};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use thiserror::Error;

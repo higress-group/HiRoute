@@ -46,6 +46,37 @@ fn source_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
+fn observation_owner_rejection_aborts_source_admission_without_mutating_source() {
+    struct RejectSnapshot;
+    impl ObservationImportVerifier for RejectSnapshot {
+        fn validate_snapshot(
+            &self,
+            _: &ObservationImportConnection,
+        ) -> Result<(), LocalStorageError> {
+            Err(LocalStorageError::UpgradeSourceUnsupported)
+        }
+        fn content_accumulator(&self, _: [u8; 32], _: &str) -> Box<dyn ObservationImportDigest> {
+            panic!("rejected snapshots must not expose body inventory")
+        }
+        fn chunk_bytes(&self) -> usize {
+            panic!("rejected snapshots must not expose body inventory")
+        }
+    }
+    let temporary = crate::test_tempdir().unwrap();
+    let root = temporary.path().join("storage");
+    let scratch = temporary.path().join("scratch");
+    crate::test_create_dir_all(&scratch).unwrap();
+    stopped_source(&root);
+    let before = source_bytes(&root);
+    assert!(matches!(
+        OfflineImportSource::open(&root, &scratch, CUTOFF_MS, &RejectSnapshot),
+        Err(LocalStorageError::UpgradeSourceUnsupported)
+    ));
+    assert_eq!(source_bytes(&root), before);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+}
+
+#[test]
 fn offline_import_rejects_a_live_store_owner_and_preserves_source() {
     let temporary = crate::test_tempdir().unwrap();
     let root = temporary.path().join("storage");
@@ -55,11 +86,27 @@ fn offline_import_rejects_a_live_store_owner_and_preserves_source() {
     let owner = LocalStorageSet::open_for_daemon_startup(&root).unwrap();
     let before = source_bytes(&root);
 
-    assert!(OfflineImportSource::open(&root, &scratch, CUTOFF_MS).is_err());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            &scratch,
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
     assert_eq!(source_bytes(&root), before);
 
     drop(owner);
-    assert!(OfflineImportSource::open(&root, &scratch, CUTOFF_MS).is_ok());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            &scratch,
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -69,7 +116,13 @@ fn delegation_inventory_uses_its_real_runtime_database_without_opening_a_writer(
     let scratch = temporary.path().join("scratch");
     crate::test_create_dir_all(&scratch).unwrap();
     stopped_source(&root);
-    let source = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let source = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     for table in ["delegation_tasks", "delegation_runs"] {
         assert!(
             source
@@ -108,7 +161,13 @@ fn offline_import_replays_after_an_interrupted_consumer_with_the_same_identity()
     crate::test_create_dir_all(&scratch).unwrap();
     stopped_source(&root);
     let before = source_bytes(&root);
-    let source = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let source = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     let source_id = source.manifest().source_id.clone();
     assert!(crate::migrations::acquire_startup_lock(&root).is_err());
     let mut delivered = 0;
@@ -134,8 +193,24 @@ fn offline_import_replays_after_an_interrupted_consumer_with_the_same_identity()
     assert_eq!(first_rows.len(), 1);
     drop(source);
 
-    assert!(OfflineImportSource::resume(&root, &scratch, CUTOFF_MS, "stale-source-id").is_err());
-    let retried = OfflineImportSource::resume(&root, &scratch, CUTOFF_MS, &source_id).unwrap();
+    assert!(
+        OfflineImportSource::resume(
+            &root,
+            &scratch,
+            CUTOFF_MS,
+            "stale-source-id",
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
+    let retried = OfflineImportSource::resume(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &source_id,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     assert_eq!(retried.manifest().source_id, source_id);
     let mut retried_rows = Vec::new();
     retried
@@ -160,7 +235,13 @@ fn offline_import_includes_committed_wal_rows_without_touching_source_sidecars()
     let scratch = temporary.path().join("scratch");
     crate::test_create_dir_all(&scratch).unwrap();
     stopped_source(&root);
-    let previous_source = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let previous_source = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     let previous_id = previous_source.manifest().source_id.clone();
     drop(previous_source);
     // Keep this idle connection open solely to retain committed WAL bytes. The
@@ -183,7 +264,13 @@ fn offline_import_includes_committed_wal_rows_without_touching_source_sidecars()
             > 0
     );
     let before = source_bytes(&root);
-    let source = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let source = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     assert_ne!(source.manifest().source_id, previous_id);
     let mut found = false;
     source
@@ -222,7 +309,15 @@ fn offline_import_rejects_missing_or_corrupt_stores_without_initializing_them() 
         }
         let before = source_bytes(&root);
 
-        assert!(OfflineImportSource::open(&root, &scratch, CUTOFF_MS).is_err());
+        assert!(
+            OfflineImportSource::open(
+                &root,
+                &scratch,
+                CUTOFF_MS,
+                &verification::ObservationVerifier
+            )
+            .is_err()
+        );
         assert_eq!(source_bytes(&root), before);
     }
 }
@@ -249,7 +344,15 @@ fn offline_import_rejects_unsupported_schema_and_unavailable_authority() {
         }
         let before = source_bytes(&root);
 
-        assert!(OfflineImportSource::open(&root, &scratch, CUTOFF_MS).is_err());
+        assert!(
+            OfflineImportSource::open(
+                &root,
+                &scratch,
+                CUTOFF_MS,
+                &verification::ObservationVerifier
+            )
+            .is_err()
+        );
         assert_eq!(source_bytes(&root), before);
     }
 }
@@ -260,10 +363,26 @@ fn refuses_scratch_under_source_and_never_creates_a_missing_writer_lock() {
     let root = temporary.path().join("storage");
     stopped_source(&root);
     let before = source_bytes(&root);
-    assert!(OfflineImportSource::open(&root, &root.join("live"), CUTOFF_MS).is_err());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            &root.join("live"),
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
     assert_eq!(source_bytes(&root), before);
     fs::remove_file(root.join("startup.lock")).unwrap();
-    assert!(OfflineImportSource::open(&root, temporary.path(), CUTOFF_MS).is_err());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            temporary.path(),
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
     assert!(!root.join("startup.lock").exists());
 }
 
@@ -278,7 +397,15 @@ fn refuses_unrecovered_rollback_journal_without_mutating_it() {
     )
     .unwrap();
     let before = source_bytes(&root);
-    assert!(OfflineImportSource::open(&root, temporary.path(), CUTOFF_MS).is_err());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            temporary.path(),
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
     assert_eq!(source_bytes(&root), before);
 }
 
@@ -400,7 +527,13 @@ fn offline_import_preserves_publication_heads_live_body_and_prior_deletion_on_re
     drop(stores);
 
     let before = source_bytes(&root);
-    let source = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let source = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     let source_id = source.manifest().source_id.clone();
     let head = &source.manifest().evidence.publication_heads[0];
     let balance = &source.manifest().evidence.budget_balances[0];
@@ -487,10 +620,24 @@ fn offline_import_preserves_publication_heads_live_body_and_prior_deletion_on_re
 
     fs::write(root.join(&body_path), b"tampered live result").unwrap();
     let broken = source_bytes(&root);
-    assert!(OfflineImportSource::open(&root, &scratch, CUTOFF_MS).is_err());
+    assert!(
+        OfflineImportSource::open(
+            &root,
+            &scratch,
+            CUTOFF_MS,
+            &verification::ObservationVerifier
+        )
+        .is_err()
+    );
     assert_eq!(source_bytes(&root), broken);
     fs::write(root.join(&body_path), b"retained live result").unwrap();
-    let resumed = OfflineImportSource::open(&root, &scratch, CUTOFF_MS).unwrap();
+    let resumed = OfflineImportSource::open(
+        &root,
+        &scratch,
+        CUTOFF_MS,
+        &verification::ObservationVerifier,
+    )
+    .unwrap();
     assert_eq!(resumed.manifest().source_id, source_id);
     assert_eq!(source_bytes(&root), before);
 }

@@ -102,6 +102,8 @@ mod credit;
 mod drain;
 pub use credit::ObservationWorkReservation;
 use credit::RecordCredit;
+#[cfg(test)]
+pub(super) use drain::WorkerCompletion;
 
 impl ObservationRecord {
     pub fn stamp(&self) -> &ObservationSequenceStamp {
@@ -189,6 +191,8 @@ impl fmt::Debug for ByteBoundedObservationProducer {
 }
 
 struct ProducerShared {
+    #[cfg(test)]
+    worker_completion: Arc<WorkerCompletion>,
     drain: drain::DrainProgress,
     capacity_bytes: usize,
     content: Option<Arc<ContentResources>>,
@@ -227,6 +231,11 @@ enum ProducerMessage {
 }
 
 impl ByteBoundedObservationProducer {
+    #[cfg(test)]
+    pub(super) fn worker_completion(&self) -> Arc<WorkerCompletion> {
+        Arc::clone(&self.shared.worker_completion)
+    }
+
     pub(super) fn capacity_bytes(&self) -> usize {
         self.shared.capacity_bytes
     }
@@ -374,6 +383,8 @@ impl ByteBoundedObservationProducer {
         }
         let (sender, receiver) = sync_channel(capacity_events);
         let shared = Arc::new(ProducerShared {
+            #[cfg(test)]
+            worker_completion: Arc::default(),
             drain: drain::DrainProgress::default(),
             capacity_bytes,
             content,
@@ -405,9 +416,15 @@ impl ByteBoundedObservationProducer {
         });
         let worker_shared = Arc::clone(&shared);
         let worker_identity = identity.clone();
+        #[cfg(test)]
+        let worker_completion = Arc::clone(&shared.worker_completion);
         thread::Builder::new()
             .name("hiroute-observation-producer".into())
-            .spawn(move || producer_worker(receiver, sink, worker_shared, worker_identity))
+            .spawn(move || {
+                producer_worker(receiver, sink, worker_shared, worker_identity);
+                #[cfg(test)]
+                worker_completion.finish();
+            })
             .map_err(|_| ObservationError::Unavailable)?;
         Ok(Self {
             identity,

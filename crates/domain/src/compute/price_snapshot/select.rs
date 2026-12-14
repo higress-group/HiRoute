@@ -1,5 +1,5 @@
 use super::{MAX_PRICE_RULES_PER_TARGET, PriceIndexEntryV1};
-use hiroute_domain::*;
+use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn validate_entry(entry: &PriceIndexEntryV1) -> Result<(), ComputeContractError> {

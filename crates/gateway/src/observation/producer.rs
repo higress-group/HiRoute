@@ -21,6 +21,8 @@ mod feedback;
 
 pub(super) use bounded::ObservationProducerIdentity;
 pub(super) use bounded::ObservationWorkReservation;
+#[cfg(test)]
+use bounded::WorkerCompletion;
 use bounded::{
     ByteBoundedObservationProducer, ObservationLossReason, ObservationLossWatermark,
     ObservationSequenceStamp, RECORD_ACCOUNTING_BYTES,
@@ -96,6 +98,11 @@ impl ChannelProducer {
         self.inner
             .as_ref()
             .map_or(Ok(()), |inner| inner.drain(timeout))
+    }
+
+    #[cfg(test)]
+    pub(super) fn worker_completion(&self) -> Option<Arc<WorkerCompletion>> {
+        self.inner.as_ref().map(|inner| inner.worker_completion())
     }
 
     #[cfg(test)]

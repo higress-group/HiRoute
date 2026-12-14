@@ -1,10 +1,10 @@
 use super::*;
-use hiroute_application::prices::{PriceIndexEntryV1, PriceSnapshot};
 use hiroute_control_protocol::snapshots::PricingSnapshotV1;
 use hiroute_domain::{
     CanonicalDigest, PriceModelIdentityV1, PriceOriginV1, SourcePriceOverrideV1,
     SourcePriceSettingV1, TokenRateV1, TokenRatesV1,
 };
+use hiroute_domain::{PriceIndexEntryV1, PriceSnapshot};
 use sha2::{Digest, Sha256};
 
 fn native_response(

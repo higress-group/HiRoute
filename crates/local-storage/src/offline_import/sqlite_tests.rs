@@ -165,8 +165,11 @@ fn known_derived_lookup_is_excluded_and_unknown_virtual_tables_fail_closed() {
 
 #[test]
 fn foreign_key_damage_and_partial_visitors_never_produce_complete_manifests() {
+    // The bundled SQLite build may enforce foreign keys by default. Only the
+    // fixture writer may create the orphan that the read-only importer must reject.
     let (_bad_directory, bad_path) = database(
-        "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+        "PRAGMA foreign_keys=OFF;
+         CREATE TABLE parent(id INTEGER PRIMARY KEY);
          CREATE TABLE child(parent_id INTEGER REFERENCES parent(id));
          INSERT INTO child VALUES(99);",
     );

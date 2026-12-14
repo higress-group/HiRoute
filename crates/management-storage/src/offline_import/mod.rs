@@ -2,6 +2,8 @@
 //! Source bytes remain untouched; staging is encrypted with the deployment key.
 
 mod archive;
+mod verification;
+pub use verification::ObservationVerifier;
 mod budget;
 mod budget_owner;
 mod budget_state;
@@ -212,6 +214,7 @@ impl OfflineImportTarget {
             scratch,
             job.cutoff_ms,
             &job.source_id,
+            &ObservationVerifier,
         )?)
     }
 

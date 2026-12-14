@@ -1,4 +1,7 @@
 //! Emit a source manifest to stdout only after complete admission.
+#[path = "../../management-storage/src/offline_import/verification.rs"]
+mod verification;
+
 use hiroute_local_storage::offline_import::OfflineImportSource;
 use std::{
     env,
@@ -14,7 +17,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     };
     let cutoff = cutoff.to_str().ok_or("invalid cutoff")?.parse()?;
-    let source = OfflineImportSource::open(Path::new(storage), Path::new(scratch), cutoff)?;
+    let source = OfflineImportSource::open(
+        Path::new(storage),
+        Path::new(scratch),
+        cutoff,
+        &verification::ObservationVerifier,
+    )?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     serde_json::to_writer_pretty(&mut output, source.manifest())?;
     output.write_all(b"\n")?;

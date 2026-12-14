@@ -1,7 +1,7 @@
 //! Shared request-price adapter over a captured production price generation.
-use crate::server::core_runtime::observation::{RequestPriceSnapshot, RequestPriceSource};
+use crate::server::core_runtime::observation::RequestPriceSnapshot;
 use crate::server::request_plan::RequestPriceBindingV1;
-use hiroute_application::prices::{PriceSnapshotHandle, PriceSnapshotSlot};
+use hiroute_domain::PriceSnapshotHandle;
 use hiroute_domain::{
     EXECUTION_PRICING_SCHEMA_V1, ExecutionPricingEvidenceV1, PriceModelIdentityV1, PriceOriginV1,
     PriceTargetV1, PriceUnknownReasonV1, PriceValuationKindV1, TokenRateV1, WorkspaceId,
@@ -14,32 +14,6 @@ struct VerifiedAttemptPriceTarget {
     pub target: PriceTargetV1,
     pub billing_context: hiroute_domain::PriceBillingContextV1,
     pub actual_offer_ref: Arc<str>,
-}
-
-pub struct GatewayRequestPriceSource {
-    slot: Arc<PriceSnapshotSlot>,
-}
-
-impl GatewayRequestPriceSource {
-    pub fn new(slot: Arc<PriceSnapshotSlot>) -> Self {
-        Self { slot }
-    }
-}
-
-impl RequestPriceSource for GatewayRequestPriceSource {
-    fn capture_request(
-        &self,
-        workspace_id: &str,
-        bindings: &[RequestPriceBindingV1],
-        captured_at_ms: i64,
-    ) -> Arc<dyn RequestPriceSnapshot> {
-        capture_price_snapshot(
-            self.slot.capture_current_price_snapshot(),
-            workspace_id,
-            bindings,
-            captured_at_ms,
-        )
-    }
 }
 
 /// Freeze prices from the same immutable generation as the request's publication.

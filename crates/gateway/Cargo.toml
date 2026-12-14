@@ -29,7 +29,6 @@ bytes.workspace = true
 clap.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
-hiroute-application = { path = "../application" }
 hiroute-control-protocol = { path = "../control-protocol" }
 hiroute-diagnostics = { path = "../diagnostics" }
 hiroute-gateway-core = { path = "../gateway-core" }

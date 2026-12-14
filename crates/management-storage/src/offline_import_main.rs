@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use hiroute_local_storage::offline_import::OfflineImportSource;
 use hiroute_management_storage::{
     PgConfig,
-    offline_import::{ImportError, OfflineImportTarget},
+    offline_import::{ImportError, ObservationVerifier, OfflineImportTarget},
     snapshot::SnapshotProtectionKey,
 };
 use std::{io::Read, path::PathBuf};
@@ -196,7 +196,12 @@ fn execute(args: Args) -> Result<serde_json::Value, ImportError> {
                 }
                 target.resume_source(&source, &scratch)?
             } else {
-                OfflineImportSource::open(&source, &scratch, cutoff_ms.ok_or(ImportError::Source)?)?
+                OfflineImportSource::open(
+                    &source,
+                    &scratch,
+                    cutoff_ms.ok_or(ImportError::Source)?,
+                    &ObservationVerifier,
+                )?
             };
             Ok(serde_json::json!({"import":target.stage(&reader)?}))
         }

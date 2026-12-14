@@ -112,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         hiroute_domain::TokenRateV1::known(revision * 1_000_000);
                 }
             }
-            let prices = hiroute_application::prices::PriceSnapshot::build(
+            let prices = hiroute_domain::PriceSnapshot::build(
                 original.generation_ref().configuration_revision,
                 original.generation_ref().catalog_refs.clone(),
                 entries,
@@ -232,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut refs = prices.generation_ref().catalog_refs.clone();
                 refs.push(entry.catalog_rules[0].rule_ref.clone());
                 entries.push(entry);
-                let prices = hiroute_application::prices::PriceSnapshot::build(1, refs, entries)?;
+                let prices = hiroute_domain::PriceSnapshot::build(1, refs, entries)?;
                 manifest.pricing = Some(
                     hiroute_control_protocol::snapshots::PricingSnapshotV1::from_snapshot(
                         WorkspaceId::default(),

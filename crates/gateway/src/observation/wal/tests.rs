@@ -78,13 +78,29 @@ fn native(producer: super::super::ProducerDescriptorV1, sequence: u64) -> serde_
     json!({"schema_version":hiroute_domain::NATIVE_CONTINUATION_SCHEMA_V1,"workspace_id":"workspace-1","request_id":"request-1","current_session_id":"session-1","ids":["session-1"],"complete":true,"proof_observation":null,"current_state":null,"invalid_edges":null,"ingress_at_ms":1000,"producer_id":producer.producer_id,"producer_epoch":producer.producer_epoch,"stream_id":producer.stream_id,"sequence":sequence,"event_id":format!("native-{sequence}")})
 }
 
+fn stop_observation(observation: GatewayObservation) {
+    let completions = [
+        &observation.channels.execution,
+        &observation.channels.run_relation,
+        &observation.channels.native_continuation,
+    ]
+    .map(|channel| channel.worker_completion().unwrap());
+    drop(observation);
+    let started = std::time::Instant::now();
+    for completion in completions {
+        completion
+            .wait(Duration::from_secs(5).saturating_sub(started.elapsed()))
+            .expect("observation worker must release its WAL before reopening");
+    }
+}
+
 #[test]
 fn registration_pointer_names_this_process_when_the_volume_has_history() {
     let root = PrivateWalRoot::new();
     let wal = Tier1Wal::open(root.path()).unwrap();
     let original = wal.observation(512 * 1024).unwrap();
     let original_file = wal.observation_registration_filename(&original).unwrap();
-    drop(original);
+    stop_observation(original);
     drop(wal);
 
     let wal = Tier1Wal::open(root.path()).unwrap();
@@ -99,6 +115,24 @@ fn registration_pointer_names_this_process_when_the_volume_has_history() {
             .identities,
         observation_identities(&current).unwrap()
     );
+    stop_observation(current);
+}
+
+#[test]
+fn repeated_observation_shutdown_releases_only_the_previous_wal_owner() {
+    let root = PrivateWalRoot::new();
+    for generation in 1..=8 {
+        let wal = Tier1Wal::open(root.path()).unwrap();
+        let observation = wal.observation(512 * 1024).unwrap();
+        assert_eq!(wal.producer_registrations().unwrap().len(), generation);
+        drop(wal);
+        // Only the live worker sinks own this lock. A second writer must fail.
+        assert!(Tier1Wal::open(root.path()).is_err());
+        stop_observation(observation);
+        // The next iteration opens directly, without polling or a fixed delay.
+    }
+    let wal = Tier1Wal::open(root.path()).unwrap();
+    assert_eq!(wal.producer_registrations().unwrap().len(), 8);
 }
 
 #[test]
@@ -128,19 +162,12 @@ fn synced_batches_reopen_with_exact_envelopes_and_request_bundle() {
         vec![1, 2, 1]
     );
     let expected = records.clone();
+    let completion = channel.worker_completion().unwrap();
     drop(old);
     drop(channel);
+    completion.wait(Duration::from_secs(5)).unwrap();
     drop(wal);
-    // The producer worker finishes asynchronously after its last sender drops.
-    let reopened = (0..100)
-        .find_map(|_| {
-            let result = Tier1Wal::open(&root.0).ok();
-            if result.is_none() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            result
-        })
-        .unwrap();
+    let reopened = Tier1Wal::open(&root.0).unwrap();
     records.clear();
     reopened
         .visit_pending(|batch| {

@@ -1,9 +1,9 @@
-use hiroute_application::prices::{CatalogPriceRuleV2, PriceIndexEntryV1, PriceSnapshot};
 use hiroute_control_protocol::snapshots::{
     NATIVE_NETWORK_SNAPSHOT_SCHEMA_V1, NativeNetworkComponentV1, NativeNetworkSourceV1,
     PricingSnapshotV1,
 };
 use hiroute_domain::*;
+use hiroute_domain::{CatalogPriceRuleV2, PriceIndexEntryV1, PriceSnapshot};
 
 pub fn pricing() -> PricingSnapshotV1 {
     let rule = PriceFactRefV1 {

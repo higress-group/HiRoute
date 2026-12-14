@@ -412,8 +412,8 @@ fn repeated_submillisecond_receipts_cannot_move_an_unchanged_absolute_deadline()
 
 #[test]
 fn price_only_bundles_advance_independently_of_the_publication_revision() {
-    use hiroute_application::prices::PriceSnapshot;
     use hiroute_control_protocol::snapshots::PricingSnapshotV1;
+    use hiroute_domain::PriceSnapshot;
     let (_, installer) = clocked();
     let first = fixture::full_response(1, 1_000_000, 120_000, None);
     installer.apply_verified_response(&first).unwrap();

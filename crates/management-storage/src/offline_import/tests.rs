@@ -44,7 +44,9 @@ fn interrupted_units_resume_without_duplicate_rows_and_tampering_blocks_replay()
         LocalObservationStore::open(root.join("observation"), DigestAuthority::new([7; 32]))
             .unwrap(),
     );
-    let source = OfflineImportSource::open(&root, &scratch, 1_700_000_000_000).unwrap();
+    let source =
+        OfflineImportSource::open(&root, &scratch, 1_700_000_000_000, &ObservationVerifier)
+            .unwrap();
     let key = SnapshotProtectionKey::new(ProtectedSecret::new(vec![9; 32]).unwrap()).unwrap();
     let target = OfflineImportTarget::open(config.clone(), key.clone()).unwrap();
     target.begin(source.manifest()).unwrap();
@@ -236,7 +238,7 @@ fn imports_real_local_pending_reference_and_progress_snapshot_without_replaying_
         .managed_text_progress_write_batch(&progress, "é🙂tail", false, cutoff)
         .unwrap();
     drop(local);
-    let source = OfflineImportSource::open(&root, &scratch, cutoff).unwrap();
+    let source = OfflineImportSource::open(&root, &scratch, cutoff, &ObservationVerifier).unwrap();
     let target = OfflineImportTarget::open(
         config.clone(),
         SnapshotProtectionKey::new(ProtectedSecret::new(vec![9; 32]).unwrap()).unwrap(),
@@ -469,7 +471,9 @@ fn exercise_control_recovery(crash: ControlCrash, draft: bool) {
         LocalObservationStore::open(root.join("observation"), DigestAuthority::new([7; 32]))
             .unwrap(),
     );
-    let source = OfflineImportSource::open(&root, &scratch, 1_700_000_000_000).unwrap();
+    let source =
+        OfflineImportSource::open(&root, &scratch, 1_700_000_000_000, &ObservationVerifier)
+            .unwrap();
     let key = SnapshotProtectionKey::new(ProtectedSecret::new(vec![9; 32]).unwrap()).unwrap();
     let target = OfflineImportTarget::open(config.clone(), key.clone()).unwrap();
     target.stage(&source).unwrap();

@@ -13,7 +13,6 @@ use hiroute_domain::{
     AgentAccessGrantMaterial, AgentAccessGrantRefV1, CanonicalDigest, CredentialRefV1,
     ProtectedSecret,
 };
-use hiroute_observation::{DigestAuthority, LocalObservationStore};
 use rusqlite::Connection;
 use serde::Serialize;
 use snapshot::{Scratch, StoppedRoot};
@@ -26,6 +25,33 @@ use std::{
 };
 
 pub use crate::secrets::offline_import::SecretIntegrity;
+pub use rusqlite::Connection as ObservationImportConnection;
+
+/// Observation owns its schema and keyed content format. The import composition
+/// supplies that authority while this reader owns stopped-source file access.
+pub trait ObservationImportVerifier {
+    fn validate_snapshot(
+        &self,
+        connection: &ObservationImportConnection,
+    ) -> Result<(), LocalStorageError>;
+    fn content_accumulator(
+        &self,
+        key: [u8; 32],
+        media_type: &str,
+    ) -> Box<dyn ObservationImportDigest>;
+    fn chunk_bytes(&self) -> usize;
+}
+
+/// Streaming digest state supplied by the observation format owner.
+pub trait ObservationImportDigest {
+    fn update(&mut self, bytes: &[u8]);
+    fn finish(self: Box<Self>) -> (String, u64);
+}
+
+#[cfg(test)]
+#[path = "../../../management-storage/src/offline_import/verification.rs"]
+mod verification;
+
 pub use assets::{AssetAvailability, AssetKind, AssetManifest, ControlAssetInventory};
 pub use evidence::{
     BudgetBalanceEvidence, ExternalCredentialReference, PublicationHeadEvidence, SourceEvidence,
@@ -61,10 +87,13 @@ impl DatabaseRole {
         }
     }
 
-    fn identity(self, db: &Connection) -> Result<(u32, String), LocalStorageError> {
+    fn identity(
+        self,
+        db: &Connection,
+        verifier: &dyn ObservationImportVerifier,
+    ) -> Result<(u32, String), LocalStorageError> {
         if self == Self::Observation {
-            LocalObservationStore::validate_import_snapshot(db)
-                .map_err(|_| LocalStorageError::InvalidData)?;
+            verifier.validate_snapshot(db)?;
             return Ok(db.query_row(
                 "SELECT CAST(v.value AS INTEGER),g.value FROM observation_meta v,observation_meta g
                  WHERE v.key='schema_version' AND g.key='format_generation'",
@@ -139,6 +168,7 @@ impl OfflineImportSource {
         storage_root: &Path,
         scratch_parent: &Path,
         cutoff_ms: i64,
+        verifier: &dyn ObservationImportVerifier,
     ) -> Result<Self, LocalStorageError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -152,7 +182,7 @@ impl OfflineImportSource {
         let mut stores = Vec::new();
         for role in DatabaseRole::ALL {
             let db = SqliteSource::open(&scratch.path().join(role.relative_path()))?;
-            let (schema_version, store_id) = role.identity(db.connection())?;
+            let (schema_version, store_id) = role.identity(db.connection(), verifier)?;
             let tables = db
                 .table_names()?
                 .iter()
@@ -190,9 +220,8 @@ impl OfflineImportSource {
         credentials.verify_pending_grants(&evidence.pending_operation_ids)?;
         let key = snapshot::observation_key(&root.path)?;
         let observation_key_fingerprint = CanonicalDigest::of_bytes(&key[..]).as_str().to_owned();
-        let authority = DigestAuthority::new(*key);
         let observation_assets =
-            assets::collect_observation_assets(&root.path, observation, &authority, cutoff_ms)?;
+            assets::collect_observation_assets(&root.path, observation, verifier, *key, cutoff_ms)?;
         let control_assets = assets::collect_control_assets(
             &root.path,
             &scratch.path().join(DatabaseRole::Control.relative_path()),
@@ -241,8 +270,9 @@ impl OfflineImportSource {
         scratch_parent: &Path,
         cutoff_ms: i64,
         expected_source_id: &str,
+        verifier: &dyn ObservationImportVerifier,
     ) -> Result<Self, LocalStorageError> {
-        let source = Self::open(storage_root, scratch_parent, cutoff_ms)?;
+        let source = Self::open(storage_root, scratch_parent, cutoff_ms, verifier)?;
         if source.manifest.source_id != expected_source_id {
             return Err(LocalStorageError::InvalidData);
         }

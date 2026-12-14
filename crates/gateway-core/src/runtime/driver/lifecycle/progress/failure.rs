@@ -353,7 +353,9 @@ where
                     let _release_ready = leases.mark_terminal_and_release_ready()?;
                     terminal_leases_released = true;
                     finish_attempt_bounded(&mut *exchange, self.limits.cleanup_timeout).await?;
-                    let response_deadline = handoff_deadline(deadline);
+                    // Accounting handoff may finish after request expiry, but the
+                    // client response remains bound to the original request deadline.
+                    let timed_out = failure.class == AttemptFailureClass::AttemptDeadline;
                     emit_local_response(
                         session,
                         &mut *final_writer,
@@ -363,9 +365,17 @@ where
                         request_configs,
                         &mut request_filters.filters,
                         LocalReply {
-                            status: StatusCode::BAD_GATEWAY,
+                            status: if timed_out {
+                                StatusCode::GATEWAY_TIMEOUT
+                            } else {
+                                StatusCode::BAD_GATEWAY
+                            },
                             headers: HeaderMap::new(),
-                            body: Bytes::from_static(b"upstream attempt failed"),
+                            body: if timed_out {
+                                Bytes::from_static(b"upstream attempt deadline exceeded")
+                            } else {
+                                Bytes::from_static(b"upstream attempt failed")
+                            },
                             provenance: SemanticProvenance::NonSemantic,
                         },
                         budget,
@@ -373,7 +383,7 @@ where
                         Some(route_binding),
                         Some(selected.attempt_id),
                         Some(selected.generation),
-                        response_deadline,
+                        deadline,
                         cancellation,
                         attempt_telemetry.clone(),
                         downstream_method,

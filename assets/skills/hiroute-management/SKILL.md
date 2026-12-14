@@ -10,25 +10,24 @@ metadata:
 
 # HiRoute management
 
-Use installed commands; distinguish caller, target and independent model/management/collaboration facets.
-
 ## Target and contracts
 
-Use quickstart/help and current context/Plan IDs; resolve ambiguity. Hermes needs --hermes-root
-/ABS/ROOT. Saved/loaded/selected/served differ. Install CLI via Desktop Settings → CLI or standalone;
+Resolve target ambiguity with quickstart/help and current context/Plan IDs. Hermes needs --hermes-root
+/ABS/ROOT. Saved/loaded/selected/served differ. Install via Desktop Settings → CLI or standalone.
 Agent → HiRoute management enables this Skill independently of model/delegation.
 Keep one daemon; use status/doctor/bounded logs. version --output json and hirouted --version identify
 their own build; missing compiled SHA is unknown.
 
-Use family/leaf --help and schema show --command-id COMMAND --include-schema; fall back to descriptor/
-leaf help. Planned handlers are unavailable. Resolve IDs/revisions/choices from current results. Use --output json for business reads/writes. Capture complete stdout JSON, separate stderr and real exit; never merge streams or parse just the first line. Exit 2 is input error; --error-details gives hints. Accepted is
-pending; query success may contain a failed Operation.
+Use family/leaf --help and schema show --command-id COMMAND --include-schema, or descriptor/leaf help.
+Planned handlers are unavailable. Resolve IDs/revisions/choices from current results. Use --output json for business reads/writes. Capture complete stdout JSON, separate stderr and real exit. Never merge streams or parse only line one.
+Exit 2 is input error; --error-details gives hints. Accepted is pending; query success can contain a failed Operation.
 
 ## Model access
 
 Reuse compute list sources; otherwise compute scan --request-stdin with
 `{"schema":"hiroute.compute-scan-request/v2"}` and selected Hermes native_target discovers endpoints.
-Use refs/revisions, stable prepare_id and installed prepare schema; preparation rereads credentials privately. Refs/catalogs prove no save/entitlement/inference; never patch native config.
+Use refs/revisions, stable prepare_id and installed prepare schema; preparation rereads credentials privately.
+Refs/catalogs prove no save/entitlement/inference; never patch native config.
 
 Select all selectable models unless the user requests a subset:
 
@@ -41,10 +40,10 @@ hiroute compute connection apply --request-file source.json
 use protected FD/candidates (FD >= 3) or the human terminal, never argv/env/ordinary JSON/files/chat.
 Release unused refs; never replay uncertain one-use subscription callbacks.
 
-Networking defaults to Direct. compute network show/resolve is non-probing; preview/apply needs current
-revisions/exact retry key. Changes affect new requests; Inherit uses startup env. Subscription settings differ.
-Read connection test-network/decision network test help for identity. Tests may bill; inspect
-check/network/failure. Route changes stale success; proxy auth does not justify Key replacement/disablement.
+Direct is default. compute network show/resolve never probes. Preview/Apply needs current
+revisions/exact retry key; changes affect new requests. Inherit uses startup env. Subscriptions differ.
+Read connection test-network/decision network test help. Tests may bill; inspect check/network/failure.
+Route changes stale success; proxy auth never justifies Key replacement/disablement.
 
 ## Create or edit routing
 
@@ -62,13 +61,13 @@ remain. Judgment threshold/floor: integer thousandths, 0..1000.
 
 ### Complete Plan recovery
 
-Before edits, save a private complete baseline; check exit/response:
+Save a private complete baseline before edits; check exit/response:
 
 ```sh
 (umask 077; set -C; hiroute routing show PLAN_ID --output json > /ABS/before.json)
 ```
 
-Before Apply fill **actual CLI absolute path, Plan ID and unique absolute files**; model names alone cannot restore defaults:
+Fill **CLI absolute path, Plan ID and unique absolute files** before Apply; model names cannot restore defaults:
 
 ```sh
 hiroute routing preview --plan PLAN_ID --restore-from /ABS/before.json --apply-file /ABS/restore.json
@@ -76,10 +75,9 @@ hiroute routing apply --request-file /ABS/restore.json
 hiroute routing show PLAN_ID --output json
 ```
 
-Compare order/reasoning, classifier/judgment, context/limits, requirements, mode, delegation/work
-and alias; inspect Preview/Operation. Restore advances current head. Never mix
-restore/edits, copy revisions or substitute refs. Later recovery needs fresh Preview/Apply identity;
-sources/credentials/Agent facets recover separately.
+Compare order/reasoning, classifier/judgment, context/limits, requirements, mode, delegation/work and
+alias in Preview/Operation. Restore advances head; never mix edits, copy revisions or substitute refs.
+Later recovery needs fresh Preview/Apply; sources/credentials/Agent facets recover separately.
 
 ### Decision-service onboarding
 
@@ -94,40 +92,41 @@ Never run the prompt in Agent tools. It reads a hidden bare key and adds Bearer;
 Full headers use --format raw; no auth needs --no-auth. Cancel/missing terminal saves nothing;
 restart needs fresh input/ref. Desktop/protected handles replace the terminal.
 
-Read decision services apply help for provider/endpoint/model/candidate. Prepare --apply-file, review,
-apply --request-file, inspect Operation, then decision services test --service ID@SAVED_REVISION. Bind
-that revision with routing preview --plan PLAN_ID --decision-service ID@REVISION and Apply. Edits use
---id/requested fields; omissions remain. Endpoint changes need explicit credentials/no-auth. Keep retry files; release refs. Inspect billed data.outcome/failure_code; probes prove no quality/native loading.
+Read decision services apply help. Prepare --apply-file, review and apply --request-file; inspect Operation.
+Run decision services test --service ID@SAVED_REVISION. Bind that revision via routing preview --plan
+PLAN_ID --decision-service ID@REVISION and Apply. Edits use --id/requested fields; omissions remain.
+Endpoint changes need explicit credentials/no-auth. Keep retry files; release refs. Inspect billed
+data.outcome/failure_code; probes prove no quality/native loading.
 
 Verify classifier/group/model/publication/reasoning and request outcomes. Swaps prove no complex-branch
 coverage; empty keywords keep built-in rules. Report misses/cancellation/timeouts; transport failure is not delivery.
 
 ## Connect or restore Agent facets
 
-Before restore/reconnect/grant edits, ensure independent caller continuity; processes may retain old grants.
-Unknown dependency stays pending for an operator.
+Ensure independent caller continuity before restore/reconnect/grant edits; processes may retain old grants.
+Unknown dependencies stay pending.
 
-Unknown Codex/Claude Skill loading needs agents check AGENT_ID --scope collaboration, then fresh
-Preview. This isolated native/local challenge makes no upstream call; failed prerequisites remain.
+For unknown Codex/Claude Skill loading run agents check AGENT_ID --scope collaboration, then fresh
+Preview. This native/local check makes no upstream call; failed prerequisites remain.
 
 agents connect preview --context CONTEXT_ID --apply-file PATH takes requested facets: --plan PLAN_ID,
 --management enable, --collaboration explicit|delegate_by_default. Omissions remain; management-only
 needs no Plan/plugin. Delegation requires user intent/collaboration policy.
 
-Keep model plugins on binary/Skill upgrades. Refresh the saved model facet with access_token=keep;
-reload/start native as needed, preserving other facets. Hermes needs exact root/protocol and Responses
-reasoning; >=0.21.7 is recommended for replay, but compatible older plugin/SDKs remain allowed. No
-unsolicited upgrade/patch/thinking disable. Codex needs exact root/profile/native model; preserve other
-Claude presets. Qoder/Pi/DSH entries claim no global default.
+Keep model plugins on upgrades. Refresh with access_token=keep; reload/start native as needed.
+Preserve other facets. Hermes needs exact root/protocol and Responses reasoning;
+>=0.21.7 is recommended for replay, compatible older versions allowed. No unsolicited upgrade/patch/
+thinking disable. Codex needs exact root/profile/native model. Preserve Claude presets. Qoder/Pi/DSH
+entries claim no global default.
 
-Honor blockers/native prerequisites; inspect Operation and:
+Check blockers/native prerequisites, Operation and:
 
 ```sh
 hiroute agents connect status --effective --context CONTEXT_ID --plan PLAN_ID
 ```
 
-Session selection may override config; no global IM switch is proved. Match target/request/
-publication/model/outcome; absent loading/model-call consent leaves verification pending.
+Session selection can override config; no global IM switch is proved. Match target/request/publication/
+model/outcome. Without loading/model-call consent verification stays pending.
 
 Restore owned facets using retained refs; preserve foreign edits and caller continuity:
 
@@ -136,47 +135,44 @@ hiroute agents restore preview --context CONTEXT_ID --facet management_skill --a
 hiroute agents restore apply --request-file restore.json
 ```
 
-Repeat --facet for model/collaboration or a set. Fill root/selection flags; give native follow-up and
-inspect conflicts. Backups prove neither restoration nor reload.
+Repeat --facet for model/collaboration. Fill root/selection flags; give native follow-up and inspect
+conflicts. Backups prove no restoration/reload.
 
 ## Inspect enterprise loss alerts
 
-For enterprise Tier 1 loss, run `hiroute sessions status --tier1-loss --output json`.
-Read every page using `sessions status --request-file PATH` with
-`{"view":"tier1_loss_alerts","after":<data.next>}` until `next` is absent. Append partial stream details by offset, keep its total count once, and restart stale continuations.
-Retain workspace/control epoch, PVC, full producer identity, declarations and durable
-watermarks. Replace current alerts per identity on refresh. Recovered ordinary records
-can shrink exact sequence ranges. `possible_tail` has unknown count and upper bound.
-Use independent supplier evidence for request/usage/fee reconciliation.
+Use `hiroute sessions status --tier1-loss --output json` and `sessions status --help`.
+Page to END with `sessions status --request-file PATH` and
+`{"view":"tier1_loss_alerts","after":<data.next>}`. Append partial details by offset, count each stream once,
+restart stale cursors and replace alerts per identity on refresh. Retain workspace/control epoch, PVC,
+producer identity, declarations and durable watermarks. Recovery can shrink exact ranges. `possible_tail`
+has unknown count/bound. Reconcile requests, usage and fees against independent supplier evidence.
 
 ## Review competence and routing suggestions
 
-Resolve authorized Plan/context IDs:
+Resolve authorized Plan/context:
 
 ```sh
 hiroute observation plan-trust suggestions --output json
 hiroute observation plan-trust --plan-id PLAN_ID --revision active --group-by model --output json
 ```
 
-Filter to selected Plans. Show revision, branch/model/reasoning, interval/cohort, scored/executed/session
-counts and competence/coverage/protections. Keep partial/unscored/awaiting/unavailable distinct; null is
+For selected Plans show revision, branch/model/reasoning, interval/cohort, scored/executed/session
+counts and competence/coverage/protections. Distinguish partial/unscored/awaiting/unavailable; null is
 not zero. Acceptance/no retry/low cost proves no competence; sparse scores justify no confidence.
 
-Use branches.suggestion rules/counts, full active-revision evidence and post-announcement upward cohort,
-not windowed rows/latest samples. Announcements prove no execution.
-Step up lowers threshold/more Regular; step down raises it/more conservative. plan-trust replay
-estimates allocation without model calls or new Regular competence; keep backend policy.
+Use branches.suggestion rules/counts, full active-revision evidence and post-announcement upward cohort;
+windowed/latest samples are insufficient. Announcements prove no execution. Step up lowers threshold/
+more Regular; step down raises it/more conservative. Replay estimates allocation without calls or new
+Regular competence; keep backend policy.
 
-Check pending/per-Plan failures; apply bounded read handling below, never report healthy emptiness.
+Report pending/per-Plan failures using bounded reads below; never claim healthy emptiness.
 
 ### Ongoing follow-up
 
-Offer follow-up; on request reuse Agent/host scheduler and matching job. Verify job ID, cadence/timezone
-and authorized destination; default daily, not minute-level full scans. Runs load this Skill,
-absolute CLI/target/context/Plan IDs and fresh reports. Keep minimal notes outside this Skill; compare
-matching revision/model/reasoning/cohort and disclose changes. Honor regular reports; otherwise notify
-changed advice, meaningful competence/protection changes or read gaps. Stay quiet on unchanged healthy/
-insufficient evidence. Unverified schedules stay unconfigured; give manual reads. Monitoring grants no edit authority.
+For requested monitoring verify scheduler/job, cadence/timezone and destination; default daily. Load
+this Skill, absolute CLI/target/context/Plan IDs and fresh reports. Compare revision/model/reasoning/
+cohort. Honor regular reports; otherwise notify changes/read gaps only. Unverified schedules need manual
+reads. Keep notes elsewhere. Monitoring grants no edit authority.
 
 ## Analyze history and savings
 
@@ -204,13 +200,13 @@ Keep --analysis-scope across requests/compaction/follow-ups. Traffic/settlement/
 pinned results; never silently refresh or compare cross-scope totals. Expiry/withdrawal/deletion or
 authority changes need a fresh initial query; give its command.
 
-Explain served model/reasoning/publication and recorded decisions. Stages/key relay/fallback are not
-turn switches. between_turn needs adjacent completed user turns; continuation_boundary may be mid-turn
-compression; turn_context_reset/pending/unknown proves no adjacency. Missing lineage separates
-members; matching text proves no link. Count requests/attempts once. For reference_only/partial use
-content_id/request_id, sessions.show schema, V2 catalog/content pages and minimal excerpts; exclude
-provider private state. sessions receipt is immutable; plan-quality samples explain stages. Legacy
-list --include-unlinked --query and show --content messages-and-tools remain. No database joins.
+Explain recorded model/reasoning/publication/decisions. Stages/key relay/fallback are not turn switches.
+between_turn needs adjacent completed user turns; continuation_boundary can be mid-turn compression.
+turn_context_reset/pending/unknown proves no adjacency. Missing lineage separates members; text proves
+no link. Count requests/attempts once. For reference_only/partial use content_id/request_id, sessions.show
+schema and V2 catalog/content pages with minimal excerpts. Exclude provider private state. sessions receipt
+is immutable; plan-quality samples explain stages. Keep legacy list --include-unlinked --query and
+show --content messages-and-tools. No database joins.
 
 Show progress/coverage/stall for pending/index_unavailable. For timeout/reader_busy use bounded
 error.observation_read/retry_after_ms retries, then disclose failure; narrow where allowed.
@@ -220,23 +216,23 @@ classifier/group/probability/threshold/competence/reasoning before changes.
 Rankings need no reference. Choose one currency/recorded valuation kind or --basis api-equivalent for
 current prices. Summary defaults to that estimate and an unambiguous primary model; resolve returned
 choices with real binding IDs. Separate currencies, valuation kinds and historical/current prices.
-Unknown is not free/zero. Disclose highest-known-only rankings, missing coverage, signed paired savings,
-no percentage for zero denominator and unmeasured decision overhead. Coding Plan API-equivalent
+Unknown is not free/zero. Disclose highest-known-only rankings, missing coverage, signed paired savings
+and unmeasured decision overhead. Use no percentage for zero denominators. Coding Plan API-equivalent
 estimates prove neither cash savings nor quality.
 
-Missing prices: prices effective needs Binding/currency/valuation_kind=api_equivalent. Use edit_context
-with prices override preview and exact Apply/Operation, supported per-million-token rates and no
-invented prices/FX/usage. Keep complete before.setting and filled restore Preview/Apply (follow_catalog removes
-override). Equal cache-creation/input rates remove sensitivity, not measurement gaps. Re-estimation
-changes no entitlement/history; free/subscription/paid/unknown differ.
+Missing prices: prices effective needs Binding/currency/valuation_kind=api_equivalent. Use edit_context,
+prices override preview and exact Apply/Operation with supported per-million-token rates. Never invent
+prices/FX/usage. Keep complete before.setting and restore Preview/Apply; follow_catalog removes overrides.
+Equal cache-creation/input rates retain measurement gaps. Re-estimation changes no entitlement/history.
+Distinguish free/subscription/paid/unknown.
 
 ## Exact submission and scope
 
 --apply-file creates private exact requests/keys without secrets/capabilities. Review effects; submit
-submission.arguments; keep file/operation_lookup. Use the OS socket; never mint grants. After uncertainty use operations
-find/get or the **identical file/key**; confirmed unaccepted stale input needs fresh Preview. Reuse
-completed IDs. Keep authorization/notes outside this Skill and honor scope/cancellation/quotas.
-Quickstart/status never call models.
+submission.arguments and retain file/operation_lookup. Use the OS socket; never mint grants. Resolve
+uncertainty with operations find/get or the **identical file/key**. Confirmed unaccepted stale input needs
+fresh Preview. Reuse completed IDs. Honor scope/cancellation/quotas; keep authorization/notes outside
+this Skill. Quickstart/status never call models.
 
 ## Worker and collaboration
 
@@ -256,21 +252,21 @@ status is immediate. Run wait to completion in background with exit notification
 --after-revision N observes once (default 30s). Timeout/interrupt leaves work running.
 Replay identical request/key if uncertain; cancel only on request.
 
-Policy: agents collaboration configure AGENT_ID --trigger explicit --preview; save without
---preview, with --idempotency-key KEY. explicit: only on request; delegate-by-default: suitable tasks
-within scope. hiroute-collaboration is independent of models/management.
-Read agents collaboration status AGENT_ID; remove via facet Restore. Reload Skills in a fresh session.
-No recursive or coordination/status/result-summary delegation.
+Policy: agents collaboration configure AGENT_ID --trigger explicit --preview; save without --preview,
+with --idempotency-key KEY. explicit requires a request; delegate-by-default allows suitable scoped tasks.
+hiroute-collaboration is independent of models/management. Read agents collaboration status AGENT_ID.
+Remove via facet Restore; reload Skills in a fresh session. Never delegate recursively or for coordination/
+status/result summaries.
 
 ## Listener and service changes
 
-Publish Plans/runtime settings via CLI/Operation; check completion/effective readback. They apply live;
-follow native Agent selection/reload separately.
+Publish Plans/settings via CLI/Operation; verify completion/effective readback. They apply live.
+Handle native Agent selection/reload separately.
 
 Read gateway show before set; acknowledge remote/wildcard risk. gateway set/recover owns listener restart;
 recover restores the safe listener. Applied/ready proves no firewall/TLS.
 
-Plan/settings/listener changes need no manual restart. Before necessary binary/environment restarts,
-ensure independent operator continuation if caller model access uses HiRoute. Before model verification
-require service status local_control_ready=true, system status daemon=role_all/gateway=ready and
-gateway show ready=true. Manager active/exit zero or sleep is insufficient; start is not autostart.
+Plan/settings/listener changes need no manual restart. For binary/environment restarts ensure independent
+operator continuation if caller model access uses HiRoute. Model verification requires service status
+local_control_ready=true, system status daemon=role_all/gateway=ready and gateway show ready=true.
+Manager active/exit zero or sleep is insufficient; start is not autostart.

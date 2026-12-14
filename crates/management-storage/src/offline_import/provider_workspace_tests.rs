@@ -248,7 +248,9 @@ fn imports_provider_material_into_its_consumer_workspace_and_serves_the_original
         LocalObservationStore::open(root.join("observation"), DigestAuthority::new([7; 32]))
             .unwrap(),
     );
-    let source = OfflineImportSource::open(&root, &scratch, 1_700_000_000_000).unwrap();
+    let source =
+        OfflineImportSource::open(&root, &scratch, 1_700_000_000_000, &ObservationVerifier)
+            .unwrap();
     let key = SnapshotProtectionKey::new(ProtectedSecret::new(vec![9; 32]).unwrap()).unwrap();
     let target = OfflineImportTarget::open(config.clone(), key.clone()).unwrap();
     target.stage(&source).unwrap();

@@ -132,7 +132,7 @@ pub(super) struct SnapshotCredentials {
     targets: BTreeMap<(String, IngressProtocol), Vec<ExactTarget>>,
     headers: BTreeSet<(String, String)>,
     decisions: BTreeMap<String, DecisionPool>,
-    prices: Arc<hiroute_application::prices::PriceSnapshot>,
+    prices: Arc<hiroute_domain::PriceSnapshot>,
     workspace: hiroute_domain::WorkspaceId,
     clock: Arc<dyn BundleClock>,
 }
@@ -143,7 +143,7 @@ impl SnapshotCredentials {
         values: &[v1::CredentialLease],
         decision_sources: &[v1::DecisionSourceCredentials],
         spending: Option<Arc<dyn crate::ports::AsyncKeySpendAuthority>>,
-        prices: Arc<hiroute_application::prices::PriceSnapshot>,
+        prices: Arc<hiroute_domain::PriceSnapshot>,
         clock: Arc<dyn BundleClock>,
         now: ClockSample,
     ) -> Result<Arc<dyn CredentialResolver>, BundleError> {
@@ -388,8 +388,7 @@ impl CredentialResolver for SnapshotCredentials {
             return BTreeMap::new();
         };
         let at_ms = self.clock.sample().unix_ms.min(i64::MAX as u64) as i64;
-        let handle =
-            hiroute_application::prices::PriceSnapshotHandle::Available(self.prices.clone());
+        let handle = hiroute_domain::PriceSnapshotHandle::Available(self.prices.clone());
         currencies
             .into_iter()
             .filter_map(|currency| {
