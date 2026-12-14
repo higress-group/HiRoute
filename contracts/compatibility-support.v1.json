@@ -242,6 +242,7 @@
     "hiroute.dsh-native-restore/v2",
     "hiroute.dsh-native-restore/v3",
     "hiroute.dsh-public-native-resources/v1",
+    "hiroute.employee-chat-grant/v1",
     "hiroute.employee-grant-published/v1",
     "hiroute.empty-request/v1",
     "hiroute.fixed-local-id/v2",
@@ -1745,6 +1746,19 @@
       ],
       "reason": "The current V2 operator authority file supports holder authorizations and explicit revocation IDs bound to trusted WAL assignments, together with exact producer assignments. The retained V1 reader keeps its narrower static authority; neither accepts producer-supplied authorization or bypasses control epoch checks.",
       "removal_condition": "Retire with the management Tier2 operator-authority boundary; preserve explicit V1 compatibility until its deployment support is retired."
+    },
+    {
+      "subject": "employee_chat_plan_grant",
+      "owner": "domain/agents",
+      "audited_prefixes": [
+        "hiroute.employee-chat-grant"
+      ],
+      "current_contracts": [
+        "hiroute.employee-chat-grant/v1"
+      ],
+      "legacy_support": [],
+      "reason": "Only trusted management can issue an employee Chat Completions grant. Its digest binds the employee ID and exact Plan routes. Native selections and ordinary consumerless grants keep their existing validation and digest rules.",
+      "removal_condition": "Retain until all active and restorable publications containing these grants have a verified replacement."
     },
     {
       "subject": "management_employee_grant_receipt",

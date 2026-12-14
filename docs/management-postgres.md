@@ -218,7 +218,14 @@ hiroute-management-db --config /absolute/runtime.json employee-grant \
 
 `--plan` may be repeated for up to 32 exact published Plans. Supported protocols
 are `responses`, `messages` and `chat-completions`; the selected Plan must support
-that protocol. The employee ID after `employee/` uses 1–128 ASCII letters, digits,
+that protocol. An employee Chat Completions token serves `POST /v1/chat/completions`
+on the selected aliases without granting native Hermes privileges. Use a separate
+employee ID and private token file for each protocol so existing Responses users keep
+their access. Upgrade management and its database CLI together before issuing Chat
+grants. A management build without employee Chat support cannot load a publication
+containing those grants. The Gateway still receives ordinary Plan routes.
+
+The employee ID after `employee/` uses 1–128 ASCII letters, digits,
 `-`, `_` or `.`. This namespace cannot overwrite a native AgentConnection grant.
 No all-published, fixed-model, Worker or native-installation authority is inferred.
 

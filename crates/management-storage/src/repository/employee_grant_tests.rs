@@ -50,6 +50,19 @@ fn employee_scope_contains_only_exact_selected_published_plan_routes() {
 }
 
 #[test]
+fn employee_chat_cannot_add_an_unsupported_ingress_to_an_existing_plan() {
+    let publication = baseline();
+    let mut input = spec(&publication);
+    input.protocol = AgentIngressProtocolV1::ChatCompletions;
+    let material = AgentAccessGrantMaterial::from_csprng_entropy([5; 32]);
+    input.validate().unwrap();
+    assert!(matches!(
+        desired(&input, &publication, material.sha256()),
+        Err(EmployeeGrantError::PlanUnavailable)
+    ));
+}
+
+#[test]
 fn grant_receipt_preserves_record_and_gateway_payload_identities_without_bearer() {
     let publication = baseline();
     let input = spec(&publication);

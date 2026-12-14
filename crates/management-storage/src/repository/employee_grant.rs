@@ -18,15 +18,7 @@ pub struct EmployeeGrantSpec {
 }
 impl EmployeeGrantSpec {
     pub fn validate(&self) -> Result<(), EmployeeGrantError> {
-        let employee = self
-            .grant_id
-            .strip_prefix("employee/")
-            .ok_or(EmployeeGrantError::InvalidInput)?;
-        if employee.is_empty()
-            || employee.len() > 128
-            || !employee
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        if !AgentModelGrantV2::valid_employee_id(&self.grant_id)
             || self.plans.is_empty()
             || self.plans.len() > 32
             || self.expected_generation.checked_add(1).is_none()
@@ -118,8 +110,13 @@ fn desired(
     baseline: &GatewayPublicationV1,
     verifier: CanonicalDigest,
 ) -> Result<GatewayAccessGrantV1, EmployeeGrantError> {
-    let scope = AgentModelGrantV2::from_plan_ids(spec.protocol, spec.plans.clone(), baseline)
-        .map_err(|_| EmployeeGrantError::PlanUnavailable)?;
+    let scope = AgentModelGrantV2::from_employee_plans(
+        &spec.grant_id,
+        spec.protocol,
+        spec.plans.clone(),
+        baseline,
+    )
+    .map_err(|_| EmployeeGrantError::PlanUnavailable)?;
     GatewayAccessGrantV1::new(
         &spec.grant_id,
         spec.expected_generation
