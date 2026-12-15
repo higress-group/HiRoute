@@ -301,3 +301,107 @@ fn final_annotations_cannot_remove_or_replace_an_accepted_citation() {
         assert!(decoder.feed(&stream(&input), true).is_err());
     }
 }
+
+fn tool_preamble(phase: &str) -> Vec<Value> {
+    let mut input = events(None, Some(json!(phase)));
+    let mut terminal = input.pop().unwrap();
+    for (index, name) in [(1, "lookup"), (2, "check")] {
+        let id = format!("fc-{index}");
+        let mut item = json!({"type":"function_call","id":id,"call_id":format!("call-{index}"),
+            "name":name,"arguments":"","status":"in_progress"});
+        input.push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
+        input.push(
+            json!({"type":"response.function_call_arguments.delta","output_index":index,
+            "item_id":id,"delta":"{}"}),
+        );
+        item["arguments"] = json!("{}");
+        item["status"] = json!("completed");
+        input.push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
+        terminal["response"]["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(item);
+    }
+    input.push(terminal);
+    input
+}
+
+fn chat_candidate() -> CandidateProtocolProfile {
+    CandidateProtocolProfile::exact_portable_path(
+        IngressProtocol::ChatCompletions,
+        IngressProtocol::Responses,
+        "physical",
+        fixed_reasoning("fixed"),
+    )
+}
+
+#[test]
+fn late_commentary_keeps_chat_text_and_tool_deltas_in_order() {
+    let bytes = stream(&tool_preamble("commentary"));
+    for chunk_size in [1, bytes.len()] {
+        let path = chat_candidate();
+        let mut decoder = NativeResponseDecoder::new(&path, 200, true).unwrap();
+        let profile = ClientProtocolProfile::for_candidate(&path).unwrap();
+        let mut renderer = IncrementalClientSseRenderer::new(profile, "route").unwrap();
+        let mut frames = Vec::new();
+        for chunk in bytes.chunks(chunk_size).chain(std::iter::once(&[][..])) {
+            decoder.feed(chunk, chunk.is_empty()).unwrap();
+            for event in decoder.take_events() {
+                frames.extend(
+                    renderer
+                        .push(&event)
+                        .unwrap()
+                        .into_iter()
+                        .map(|frame| frame.data),
+                );
+                assert_eq!(renderer.buffered_semantic_bytes(), 0);
+            }
+        }
+        let response = decoder.finish().unwrap().response;
+        assert!(
+            matches!(&response.blocks[0], ResponseBlock::Text { phase, .. }
+            if phase.as_deref() == Some("commentary"))
+        );
+        assert_eq!(frames.len(), 8);
+        assert_eq!(
+            frames[1]["choices"][0]["delta"]["content"],
+            "I will inspect the file."
+        );
+        for (index, name) in ["lookup", "check"].into_iter().enumerate() {
+            let start = &frames[2 + index * 2]["choices"][0]["delta"]["tool_calls"][0];
+            assert_eq!(start["index"], index);
+            assert_eq!(start["function"]["name"], name);
+            let ResponseBlock::ToolCall { logical_id, .. } = &response.blocks[index + 1] else {
+                panic!("expected tool call");
+            };
+            assert_eq!(start["id"], logical_id.as_str());
+            let delta = &frames[3 + index * 2]["choices"][0]["delta"]["tool_calls"][0];
+            assert_eq!(delta["index"], index);
+            assert_eq!(delta["function"]["arguments"], "{}");
+        }
+        assert_eq!(frames[6]["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(frames[6]["usage"]["total_tokens"], 5);
+        assert_eq!(frames[7], "[DONE]");
+    }
+}
+
+#[test]
+fn chat_tool_preamble_cannot_hide_unknown_phases_or_an_incomplete_turn() {
+    for phase in ["commentary", "unknown"] {
+        let path = chat_candidate();
+        let mut decoder = NativeResponseDecoder::new(&path, 200, true).unwrap();
+        decoder.feed(&stream(&tool_preamble(phase)), true).unwrap();
+        let mut canonical = decoder.take_events();
+        if phase == "commentary" {
+            for event in &mut canonical {
+                if let ModelEvent::FinishReason { reason } = &mut event.event {
+                    *reason = FinishReason::Length;
+                }
+            }
+        }
+        let profile = ClientProtocolProfile::for_candidate(&path).unwrap();
+        let mut renderer = IncrementalClientSseRenderer::new(profile, "route").unwrap();
+        assert!(canonical.iter().any(|event| renderer.push(event).is_err()));
+        assert!(!renderer.terminal);
+    }
+}
