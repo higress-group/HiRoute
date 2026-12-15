@@ -287,9 +287,23 @@ fn decode_chat(context: &DecodeContext, body: &Value) -> Result<ModelRequestIRV1
             "max_tokens",
             "max_completion_tokens",
             "stream_options",
+            "store",
         ],
         "chat request",
     )?;
+    // Only an explicit opt-out has a stateless cross-protocol equivalent.
+    // Keep other values on the native Chat path, as for unknown extensions.
+    let responses_options = match object.get("store") {
+        Some(Value::Bool(false)) => Some(ResponsesRequestOptionsV1 {
+            store: Some(false),
+            ..Default::default()
+        }),
+        Some(_) => {
+            context.mark_native_only();
+            None
+        }
+        None => None,
+    };
     if let Some(stream_options) = object.get("stream_options") {
         let options = checked_object(
             context,
@@ -324,7 +338,7 @@ fn decode_chat(context: &DecodeContext, body: &Value) -> Result<ModelRequestIRV1
         native_history: Some(native_history),
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),
         ingress_protocol: IngressProtocol::ChatCompletions,
-        responses_options: None,
+        responses_options,
         responses_item_ids: Default::default(),
         responses_item_statuses: Default::default(),
         served_model_id: required_string(object, "model")?,
