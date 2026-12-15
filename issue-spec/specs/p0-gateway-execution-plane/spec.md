@@ -165,8 +165,15 @@ completed value. Invalid phase types, empty/control values, changed identities
 and conflicting content remain failures; unknown nonempty phases stay native
 metadata and do not become portable or classification evidence by guessing.
 Released canonical completion events without final-phase metadata retain their
-original start-phase meaning and bytes. A newly observed final commentary phase
-SHALL NOT authorize live projection to a client lacking that phase's semantics.
+original start-phase meaning and bytes. When a Responses text item gains `commentary` at completion after its text
+has streamed to Chat Completions, the gateway MAY retain that text once as a
+tool-call preamble. Chat loses the structured phase label. A successful turn
+then requires one or more subsequent completed function calls and a
+`tool_calls` finish. Preserve call order, IDs, arguments and usage, with one
+SSE terminator. Never render the preamble as a successful standalone answer.
+An additional content block, incomplete tool call or different finish SHALL
+fail this projection. Unknown phases, refusals, buffered output, Messages
+and native Responses retain their existing rules.
 Final text annotations may append to the exact accepted annotation prefix before
 text completion; they SHALL NOT remove, replace or reorder an accepted citation,
 or extend an already sealed text item. This does not make unknown annotation

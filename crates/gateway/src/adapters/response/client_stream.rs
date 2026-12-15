@@ -56,6 +56,7 @@ pub struct IncrementalClientSseRenderer {
     message_phases: BTreeMap<u32, String>,
     tools: BTreeMap<u32, ToolState>,
     next_tool_index: u32,
+    chat_requires_tools: bool,
     pending_responses_reasoning: Option<u32>,
     responses_reasoning_state: BTreeMap<u32, Value>,
     responses_metadata: BTreeMap<String, Value>,
@@ -106,6 +107,7 @@ impl IncrementalClientSseRenderer {
             message_phases: BTreeMap::new(),
             tools: BTreeMap::new(),
             next_tool_index: 0,
+            chat_requires_tools: false,
             pending_responses_reasoning: None,
             responses_reasoning_state: BTreeMap::new(),
             responses_metadata: BTreeMap::new(),
@@ -717,7 +719,10 @@ impl IncrementalClientSseRenderer {
         Ok(())
     }
 
-    fn validate_event_capability(&self, event: &ModelEvent) -> Result<(), ProtocolAdapterError> {
+    fn validate_event_capability(
+        &mut self,
+        event: &ModelEvent,
+    ) -> Result<(), ProtocolAdapterError> {
         self.validate_final_message_phase(event)?;
         if self.profile.protocol != IngressProtocol::Responses
             && matches!(event,
