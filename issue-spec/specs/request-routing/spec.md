@@ -161,6 +161,13 @@ it MUST NOT establish session identity, turn identity or provider-state authorit
 Other roles, invalid shapes and unrecognized semantic fields retain the
 conservative native-only history boundary.
 
+Top-level Chat sampling controls alone SHALL NOT downgrade an otherwise exact
+accepted-response match. This applies to numeric `temperature` in [0, 2] and
+`top_p` in [0, 1]. Preserve both fields on native forwarding. This exception
+does not grant cross-protocol conversion, provider affinity or prefix cleanup.
+Invalid values, unknown fields and incomplete response evidence retain their
+existing conservative treatment.
+
 #### Scenario: Platform message annotations do not reset a complete conversation
 
 - **WHEN** a Chat client supplies a proven native session and continuous typed

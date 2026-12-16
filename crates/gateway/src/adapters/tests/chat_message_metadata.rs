@@ -85,3 +85,22 @@ fn opaque_message_annotations_never_enable_history_reuse() {
     assert!(request.native_only);
     assert!(visible_history_with_replay(&request, &[7; 32], None).is_none());
 }
+
+#[test]
+fn chat_sampling_stays_native_and_cannot_authorize_cleanup() {
+    let chat = IngressProtocol::ChatCompletions;
+    let native = exact_state_profile(chat, chat);
+    let mut body = document();
+    body["temperature"] = json!(0.3);
+    body["top_p"] = json!(0.95);
+    let request = decode_ingress_request(chat, &body).unwrap();
+    assert!(request.native_only);
+    let forwarded = project_candidate_request(&request, &native).unwrap().body;
+    assert_eq!(forwarded["temperature"], body["temperature"]);
+    assert_eq!(forwarded["top_p"], body["top_p"]);
+    assert!(visible_history_with_replay(&request, &[7; 32], None).is_none());
+    assert!(project_candidate_request_template_with_cleanup(&request, &native, Some(2)).is_err());
+    for target in [IngressProtocol::Responses, IngressProtocol::Messages] {
+        assert!(project_candidate_request(&request, &exact_state_profile(chat, target)).is_err());
+    }
+}

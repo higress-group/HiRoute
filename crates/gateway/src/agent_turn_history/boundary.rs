@@ -462,7 +462,7 @@ pub(crate) fn incoming_evidence_with_mode(
         }
     }
     hash.finish().map(|mut evidence| {
-        evidence.contextual = request.native_only;
+        evidence.contextual = request.native_only && !request.native_only_for_chat_sampling;
         evidence.consumed_end = consumed_end;
         evidence.chat_fields = request.ingress_protocol
             == crate::server::request_plan::IngressProtocol::ChatCompletions

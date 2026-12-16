@@ -17,14 +17,18 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        let request=adapters::decode_ingress_request(IngressProtocol::Responses,
+            &serde_json::json!({"model":"route","input":[{"role":"user","content":"original input"}]})).unwrap();
+        Self::with_request(request)
+    }
+
+    fn with_request(request: ModelRequestIRV1) -> Self {
         let (root, manager, replay) = crate::runtime_fingerprint::strong_tests::replay();
         let store = Arc::new(AgentTurnHistoryStore::new(
             10_000_000,
             Duration::from_secs(60),
         ));
         let scope = AgentTurnHistoryKey([42; 32]);
-        let request=adapters::decode_ingress_request(IngressProtocol::Responses,
-            &serde_json::json!({"model":"route","input":[{"role":"user","content":"original input"}]})).unwrap();
         let analyzed = store
             .prepare_scoped_request_with_mode(&scope, &request, &replay, None, &mode())
             .unwrap();
@@ -903,4 +907,115 @@ fn exact_full_predecessor_accepts_a_new_native_user_turn_without_weakening_tool_
     assert_eq!(admitted.branch_id, branch);
     assert!(!ticket.allow_affinity && ticket.proven_predecessor_message_count.is_none());
     target.abort(&ticket);
+}
+
+#[test]
+fn chat_sampling_preserves_only_exact_delivered_history() {
+    use serde_json::json;
+    let seed = json!({"model":"route","temperature":0.3,"messages":[
+        {"role":"user","content":"original input"}
+    ]});
+    let chat = IngressProtocol::ChatCompletions;
+    let f = Fixture::with_request(adapters::decode_ingress_request(chat, &seed).unwrap());
+    f.store.accept_output(
+        &f.ticket,
+        &[ModelStreamEventV1::new(
+            0,
+            ModelEvent::TextDelta {
+                index: 0,
+                text: "accepted".into(),
+            },
+        )],
+    );
+    let (_, branch) = f.snapshot();
+    f.store
+        .finish_request(
+            &f.ticket,
+            "original-request".into(),
+            AgentTurnStatus::Completed,
+            vec![],
+            RequestCompletion {
+                terminal: true,
+                downstream_delivered: true,
+                tool_batch: None,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    let main = f
+        .store
+        .capture_shared_scope(&f.scope, Instant::now())
+        .unwrap();
+    let receiver = AgentTurnHistoryStore::new(10_000_000, Duration::from_secs(60));
+    receiver
+        .install_shared_scope(main, Duration::ZERO, Instant::now())
+        .unwrap();
+    let decide = |body: &serde_json::Value| {
+        let request = adapters::decode_ingress_request(chat, body).unwrap();
+        let analyzed = receiver
+            .prepare_scoped_request_with_mode(
+                &f.scope,
+                &request,
+                f.replay.as_ref().unwrap(),
+                None,
+                &mode(),
+            )
+            .unwrap();
+        receiver.candidate_main_source(
+            &f.scope,
+            &branch,
+            &branch,
+            &f.ticket.agent_turn_id,
+            "original-request",
+            0,
+            1,
+            true,
+            &analyzed,
+            &inputs(),
+        )
+    };
+    let mut next = json!({"model":"route","messages":[
+        {"role":"user","content":"original input"},
+        {"role":"assistant","content":"accepted"},
+        {"role":"user","content":"follow-up"}
+    ]});
+    for fields in [
+        json!({}),
+        json!({"temperature":0}),
+        json!({"temperature":0.3}),
+        json!({"top_p":0.9}),
+        json!({"temperature":2,"top_p":0,"max_tokens":128}),
+    ] {
+        let mut body = next.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(decide(&body), MainRecoveryDecision::UseMain, "{fields}");
+    }
+    for fields in [
+        json!({"temperature":-0.1}),
+        json!({"temperature":2.1}),
+        json!({"top_p":1.1}),
+        json!({"top_p":null}),
+        json!({"temperature":"0"}),
+        json!({"temperature":1,"top_p":false}),
+        json!({"temperature":0,"vendor_extension":true}),
+        json!({"top_p":1,"stream_options":{"include_usage":false}}),
+    ] {
+        let mut body = next.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(decide(&body), MainRecoveryDecision::Reject, "{fields}");
+    }
+    next["temperature"] = json!(0.5);
+    for (i, field, value) in [
+        (0, "content", "different input"),
+        (1, "content", "different output"),
+        (1, "unknown", "opaque"),
+    ] {
+        let mut body = next.clone();
+        body["messages"][i][field] = json!(value);
+        assert_eq!(decide(&body), MainRecoveryDecision::Reject);
+    }
 }

@@ -316,7 +316,8 @@ impl ProductionGatewayRuntime {
         }
         let branch_digest = *ticket.key.branch_digest();
         let predecessor_input_count = ticket.proven_predecessor_message_count;
-        let allow_affinity = ticket.allow_affinity;
+        // Sampling-only requests can prove a delivered turn, not provider affinity.
+        let allow_affinity = ticket.allow_affinity && !request.native_only_for_chat_sampling;
         let mut guard = AgentTurnRequestGuard::new(self.agent_turn_history.clone(), ticket);
         guard.shared_history = shared_history;
         // Affinity is subordinate to execution capture. A stale or busy cache

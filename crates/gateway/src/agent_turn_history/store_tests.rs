@@ -122,6 +122,7 @@ fn request(messages: Vec<CanonicalMessage>) -> ModelRequestIRV1 {
     ModelRequestIRV1 {
         native_body: None,
         native_only: false,
+        native_only_for_chat_sampling: false,
         responses_client_tool_search: false,
         native_history: None,
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),
