@@ -13,7 +13,7 @@ impl ManagementSync {
         refresh: Option<&SnapshotStamp>,
     ) -> PortResult<v1::BundleVersion> {
         #[cfg(test)]
-        self.at_refresh_checkpoint(refresh, RefreshCheckpoint::Capture);
+        self.at_refresh_checkpoint(RefreshCheckpoint::Capture);
         let inputs = Inputs::capture(self, refresh)?;
         let materials = Materials::capture(self, &inputs, now)?;
         let (credentials, decision_source_credentials) = materials.into_values();
@@ -132,14 +132,20 @@ impl ManagementSync {
             })
             .map_err(|_| unavailable("snapshot.validator.dependencies"))?;
         #[cfg(test)]
-        self.at_refresh_checkpoint(refresh, RefreshCheckpoint::Publish);
+        self.at_refresh_checkpoint(RefreshCheckpoint::Publish);
         match self.store.publish_bundle(stamp, &manifest) {
             Err(error)
-                if refresh.is_some()
-                    && error.code == PortErrorCode::Conflict
+                if error.code == PortErrorCode::Conflict
                     && error.context == PgGatewaySnapshots::REFRESH_HEAD_ADVANCED =>
             {
-                self.reconcile_refresh(stamp, manifest)
+                let version = self.reconcile_publication(stamp, manifest)?;
+                let outcome = if refresh.is_some() {
+                    "refresh_reused"
+                } else {
+                    "publication_reused"
+                };
+                eprintln!("management snapshot sync stage=publish outcome={outcome}");
+                Ok(version)
             }
             result => result,
         }

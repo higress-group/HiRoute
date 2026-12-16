@@ -236,14 +236,15 @@ Manifest/material lease calculations retain their existing service clock. Retire
 session rows remain available for delayed-request fences and deletion obligations;
 retirement does not prove a process has been destroyed.
 
-When overlapping lease refreshes race for the same version, the management worker
-that loses the CAS can read the committed successor once. It adopts that successor
+When two workers publish the same new configuration or refresh the same leases,
+the worker that loses the CAS can read the committed successor once. It adopts that successor
 only if the control epoch, inputs and payload apart from lease timestamps still
 agree and the credential and HMAC leases are live and satisfy the refresh check. The normal
 SyncConfig transaction then selects the response and renewal. During triage,
-look for `stage=publish outcome=refresh_reused` or the static `stage`, `code` and
-`reason` fields in management process logs. Publication input changes, competing
-revisions or payloads, deletion cursors, identity and recovery have distinct reasons.
+look for `stage=publish outcome=publication_reused` on publication or
+`stage=publish outcome=refresh_reused` on lease refresh. The static `stage`, `code` and
+`reason` fields in management logs distinguish changes to publication inputs, competing
+revisions or payloads, deletion cursors, identity and recovery failures.
 Gateway RPCs retain their existing status codes and generic messages.
 
 A new process always receives Full, including when its Pod UID and WAL volume match
@@ -271,10 +272,11 @@ does not claim that enterprise administrator credential-input UI is implemented.
 仍使用原服务时钟。已退役会话继续保留供迟到请求围栏和删除义务使用，不能把
 退役视为已销毁证明。
 
-两个租约刷新争用同一版本时，CAS 落败的管理 worker 至多重读一次 PG 已提交的后继。
+两个请求并发发布同一配置或刷新同一租约时，未能提交的管理端进程最多从 PostgreSQL 重读一次已提交的直接后继版本。
 仅当控制 epoch、依赖及去除租约时间的载荷一致，凭据和 HMAC 租约仍有效且无需再次刷新时，才采用该后继。
-SyncConfig 仍由原事务选择响应和续租。排查时可在管理进程日志查看
-`stage=publish outcome=refresh_reused`，或按静态 `stage`、`code`、`reason` 区分发布输入变化、
+SyncConfig 仍由原事务选择响应和续租。首次或变更发布复用成功时，管理端记录
+`stage=publish outcome=publication_reused`，租约刷新复用成功时记录
+`stage=publish outcome=refresh_reused`。可按静态 `stage`、`code`、`reason` 区分发布输入变化、
 版本或载荷冲突、删除游标、身份和恢复围栏。RPC 保持现有状态码和通用消息。
 
 新进程必须先取得完整有效快照，即使 Pod UID、WAL 卷不变。PG 断连、依赖缺失、

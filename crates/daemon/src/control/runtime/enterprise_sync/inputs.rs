@@ -22,6 +22,8 @@ impl Inputs {
         let store = &service.store;
         let repository = store.control_repository();
         let context = store.current_context()?;
+        #[cfg(test)]
+        service.at_refresh_checkpoint(RefreshCheckpoint::InputsRead);
         if refresh.is_some_and(|stamp| !stamp.has_same_dependencies(&context.stamp)) {
             return Err(failure(PortErrorCode::Conflict, "snapshot.inputs.changed"));
         }
@@ -145,14 +147,9 @@ impl Inputs {
         }
         let overrides = store.price_overrides_for_sources(&ids)?;
         let current = store.current_context()?.stamp;
-        // A lease refresh keeps its original head for the final CAS. Head-only
-        // movement during capture can be checked against the assembled payload there.
-        let unchanged = if refresh.is_some() {
-            current.has_same_dependencies(&context.stamp)
-        } else {
-            current == context.stamp
-        };
-        if !unchanged {
+        // Keep the captured head for the final CAS. Only an equivalent immediate
+        // successor can be reused there, after validating the assembled payload.
+        if !current.has_same_dependencies(&context.stamp) {
             return Err(failure(PortErrorCode::Conflict, "snapshot.inputs.changed"));
         }
         Ok(Self {

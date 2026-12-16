@@ -2,7 +2,7 @@ use super::{
     Clock, GatewaySyncPolicy, ManagementSync, SnapshotProtectionKey, common, full, request,
 };
 use crate::control::runtime::enterprise_sync::RefreshCheckpoint::{
-    self, Capture, Publish, Readback,
+    self, Capture, InputsRead, Publish, Readback,
 };
 use hiroute_control_protocol::{bundles::manifest_sha256, snapshots::PricingSnapshotV1, v1};
 use hiroute_domain::*;
@@ -235,7 +235,13 @@ fn real_pg_overlapping_gateway_refreshes() {
     common::terminal(&repository, &mut configuration, OperationState::Succeeded);
     commit_empty_publication(&repository, 1);
 
-    let initial = left.sync(&pg).unwrap();
+    // Neither request has a previous lease. Both target the first bundle.
+    let pending = left.paused(&[Publish]);
+    pending.wait_at(Publish);
+    let initial = right.sync(&pg).unwrap();
+    let first = pending.finish().unwrap();
+    assert!(first.target_version == initial.target_version);
+    assert_eq!(initial.target_version.as_ref().unwrap().bundle_revision, 1);
     let installer = BundleInstaller::new(
         workspace,
         left.clock.clone(),
@@ -244,6 +250,25 @@ fn real_pg_overlapping_gateway_refreshes() {
     .unwrap();
     installer.apply_verified_response(&initial).unwrap();
     let mut winner = initial.clone();
+    // A new publication also requires assembly even with live leases.
+    for (revision, checkpoint) in [(2, Publish), (3, InputsRead)] {
+        let before = winner.target_version.clone().unwrap();
+        left.request.confirmed_version = Some(before.clone());
+        right.request.confirmed_version = Some(before.clone());
+        commit_empty_publication(&repository, revision);
+        let pending = left.paused(&[checkpoint]);
+        pending.wait_at(checkpoint);
+        right.set_time(10_000 + revision);
+        winner = right.sync(&pg).unwrap();
+        left.set_time(10_000 + revision);
+        let also = pending.finish().unwrap();
+        let version = winner.target_version.as_ref().unwrap();
+        assert_eq!(version.bundle_revision, before.bundle_revision + 1);
+        assert!(also.target_version.as_ref() == Some(version));
+        installer.apply_verified_response(&also).unwrap();
+        assert_committed(&left, version);
+    }
+
     for checkpoint in [Publish, Capture] {
         let before = winner.target_version.clone().unwrap();
         let now = refresh_due(&winner);
@@ -282,7 +307,7 @@ fn real_pg_overlapping_gateway_refreshes() {
     right.set_time(now);
     let pending = left.paused(&[Publish]);
     pending.wait_at(Publish);
-    commit_empty_publication(&repository, 2);
+    commit_empty_publication(&repository, 4);
     winner = right.sync(&pg).unwrap();
     assert_eq!(
         pending.finish().err().expect("refresh must fail").code(),
@@ -363,4 +388,27 @@ fn real_pg_overlapping_gateway_refreshes() {
         Code::FailedPrecondition
     );
     assert_committed(&left, winner.target_version.as_ref().unwrap());
+
+    // A second advance before readback must not be adopted, even when the
+    // losing request and first winner assembled the same new publication.
+    commit_empty_publication(&repository, 5);
+    let pending = left.paused(&[Publish, Readback]);
+    pending.wait_at(Publish);
+    let first = right.sync(&pg).unwrap();
+    pending.resume();
+    pending.wait_at(Readback);
+    let later = publish_other_payload(&right, now);
+    assert_eq!(
+        later.bundle_revision,
+        first.target_version.unwrap().bundle_revision + 1
+    );
+    assert_eq!(
+        pending
+            .finish()
+            .err()
+            .expect("must reject later head")
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_committed(&right, &later);
 }

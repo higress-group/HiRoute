@@ -931,7 +931,7 @@ actual management core in an isolated process, writes Plans through ApplicationS
 and validates PG-derived bundles with the production Gateway installer. Its trusted grant
 provisioning adapter is explicit. [Snapshot repository vectors](../../crates/management-storage/tests/snapshot.rs)
 cover PG durability/corruption, full-first process identity, deletion paging/ACK/reset and
-HMAC epoch CAS/restart. [Overlapping SyncConfig refreshes](../../crates/daemon/src/management/sync_tests/refresh.rs)
+HMAC epoch CAS/restart. [Overlapping SyncConfig publications and lease refreshes](../../crates/daemon/src/management/sync_tests/refresh.rs)
 exercise the production publisher and reply transaction with two replicas and fault injection
 at the losing publisher's readback. Run ignored PG cases serially with an owned fixture. These cases
 do not replace TLS credential delivery, live upstream/accounting or real cluster evidence.

@@ -1,15 +1,15 @@
-//! Reconcile one lost lease-refresh CAS with the committed successor.
+//! Reconcile one lost publication or lease-refresh CAS with the committed successor.
 use super::{ManagementSync, SnapshotStamp, failure, unavailable, v1};
 use hiroute_domain::{PortErrorCode, PortResult};
 
 impl ManagementSync {
-    pub(super) fn reconcile_refresh(
+    pub(super) fn reconcile_publication(
         &self,
         stamp: &SnapshotStamp,
         candidate: v1::BundleManifest,
     ) -> PortResult<v1::BundleVersion> {
         #[cfg(test)]
-        self.at_refresh_checkpoint(Some(stamp), RefreshCheckpoint::Readback);
+        self.at_refresh_checkpoint(RefreshCheckpoint::Readback);
         // This is one bounded PG read. An uncertain write, rollback, or a
         // different publication cannot cause another write attempt here.
         let active = self.store.active_bundle()?.ok_or_else(|| {
@@ -53,18 +53,17 @@ impl ManagementSync {
                 "snapshot.bundle.refresh_still_due",
             ));
         }
-        if !same_refresh_payload(candidate, active.manifest) {
+        if !same_publication_payload(candidate, active.manifest) {
             return Err(failure(
                 PortErrorCode::Conflict,
                 "snapshot.bundle.refresh_payload_changed",
             ));
         }
-        eprintln!("management snapshot sync stage=publish outcome=refresh_reused");
         Ok(version)
     }
 }
 
-fn same_refresh_payload(
+fn same_publication_payload(
     mut candidate: v1::BundleManifest,
     mut committed: v1::BundleManifest,
 ) -> bool {
@@ -95,20 +94,15 @@ fn same_refresh_payload(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RefreshCheckpoint {
     Capture,
+    InputsRead,
     Publish,
     Readback,
 }
 
 #[cfg(test)]
 impl ManagementSync {
-    pub(super) fn at_refresh_checkpoint(
-        &self,
-        refresh: Option<&SnapshotStamp>,
-        checkpoint: RefreshCheckpoint,
-    ) {
-        if refresh.is_some()
-            && let Some(hook) = &self.refresh_checkpoint
-        {
+    pub(super) fn at_refresh_checkpoint(&self, checkpoint: RefreshCheckpoint) {
+        if let Some(hook) = &self.refresh_checkpoint {
             hook(checkpoint);
         }
     }
