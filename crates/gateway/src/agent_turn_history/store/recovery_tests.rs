@@ -1019,3 +1019,6 @@ fn chat_sampling_preserves_only_exact_delivered_history() {
         assert_eq!(decide(&body), MainRecoveryDecision::Reject);
     }
 }
+
+#[path = "recovery_chat_tests.rs"]
+mod chat;

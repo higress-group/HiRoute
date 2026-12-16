@@ -1,4 +1,5 @@
-//! Evidence for a single completed native Responses client-tool batch.
+//! Bounded client-tool batches and Chat callbacks.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -198,6 +199,70 @@ impl DeliveredToolBatch {
                 .iter()
                 .all(|call| self.0.binary_search(call).is_ok())
     }
+}
+
+/// Match only the trailing result set. The caller must independently verify the
+/// entire accepted assistant message, including argument and reasoning digests.
+/// Result content is new input and says nothing about successful execution.
+pub(super) fn chat_tool_response(
+    request: &ModelRequestIRV1,
+    budget: &mut FingerprintBudget,
+) -> Option<usize> {
+    let (start, assistant) = request
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .take(MAX_CALLS + 1)
+        .find(|(_, message)| message.role == MessageRole::Assistant)?;
+    let results = &request.messages[start + 1..];
+    if results.is_empty() {
+        return None;
+    }
+    budget.items(assistant.content.len() + results.len())?;
+    let mut outstanding = BTreeMap::new();
+    for part in &assistant.content {
+        match part {
+            ContentPart::ToolCall {
+                logical_id,
+                name,
+                tool_kind: ToolKindV1::Function,
+                raw_arguments: None,
+                ..
+            } => {
+                budget.bytes(logical_id.len())?;
+                if outstanding.len() == MAX_CALLS
+                    || logical_id.trim().is_empty()
+                    || outstanding.insert(logical_id, name).is_some()
+                {
+                    return None;
+                }
+            }
+            ContentPart::Text { .. } | ContentPart::ProviderState { .. } => {}
+            _ => return None,
+        }
+    }
+    if outstanding.len() != results.len() {
+        return None;
+    }
+    for message in results {
+        let [
+            ContentPart::ToolResult {
+                logical_id,
+                tool_kind: ToolKindV1::Function,
+                ..
+            },
+        ] = message.content.as_slice()
+        else {
+            return None;
+        };
+        budget.bytes(logical_id.len())?;
+        let name = outstanding.remove(logical_id)?;
+        if message.role != MessageRole::User || message.name.as_ref().is_some_and(|n| n != name) {
+            return None;
+        }
+    }
+    Some(start)
 }
 
 pub(super) struct ToolResultSuffix {

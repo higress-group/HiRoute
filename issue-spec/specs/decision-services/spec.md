@@ -1035,6 +1035,14 @@ budgets lose the edge. The proof reuses measured tool digests without additional
 reads or larger budgets; it does not combine encoding changes with reasoning omission.
 It SHALL NOT grant exact ancestry, human origin or provider affinity. Multiple compatible
 predecessors remain ambiguous under the existing pending-request and branch-ranking rules.
+For a shared Chat takeover, a unique completed main request awaiting tools MAY
+continue its open stage when its exact accepted assistant message is immediately
+followed by one result per function call, in any result order. A missing, duplicate,
+foreign or extra result, a changed call, an appended user message or a contextual
+response projection SHALL NOT establish this callback edge. The result body is
+new client input. It proves neither successful tool execution nor provider affinity.
+A prepared candidate alone SHALL NOT qualify for this edge.
+
 When the full response comparison is unavailable, a native Responses stream MAY
 prove a tool continuation separately. Within the same authorized scope and Plan
 revision, the request prefix must match, no user input may be appended, and the

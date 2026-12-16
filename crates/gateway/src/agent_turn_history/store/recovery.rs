@@ -110,6 +110,20 @@ fn matching_edge(
             {
                 return Some(RecoveryEdge::FullResponse);
             }
+            // Chat results continue the open turn, so they cannot satisfy the
+            // new-user edge above. Require a completed main write, never just
+            // a prepared candidate or a projected/omitted response.
+            Some(false)
+                if proof.source == RecoverySource::DeliveredHop
+                    && entry.delivery_confirmed
+                    && entry.response_boundary.is_some()
+                    && !entry.active.finalized
+                    && entry.active.decision.is_some()
+                    && analyzed.chat_tool_response == Some(position)
+                    && !opening::has_appended_input(&entry.checkpoint, analyzed) =>
+            {
+                return Some(RecoveryEdge::FullResponse);
+            }
             Some(_) => {}
         }
     }

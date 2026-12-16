@@ -35,6 +35,7 @@ pub(super) struct BranchAdmission {
     pub(super) scope: AgentTurnHistoryKey,
     pub(super) relation: HistoryRelation,
     projected: bool,
+    chat_callback: bool,
     retry: bool,
     pub(super) inputs: TurnDecisionInputs,
     seed: VecDeque<ClosedTurn>,
@@ -274,6 +275,13 @@ impl AgentTurnHistoryStore {
                 .map(|digest| (*position, digest))
             })
             .collect();
+        if request.ingress_protocol == IngressProtocol::ChatCompletions
+            && mode.stamp().is_some()
+            && !analyzed.boundaries.is_empty()
+        {
+            analyzed.chat_tool_response =
+                super::super::tool_continuation::chat_tool_response(request, &mut boundary_budget);
+        }
         analyzed.anchors = crate::context_hold::branch_anchors_with_mode(
             request,
             &self.instance_nonce,
@@ -609,6 +617,9 @@ impl AgentTurnHistoryStore {
             scope: scope.clone(),
             relation,
             projected,
+            chat_callback: reusable
+                && exact
+                && selected.is_some_and(|c| analyzed.chat_tool_response == Some(c.2)),
             retry,
             inputs,
             seed,
@@ -686,8 +697,10 @@ impl AgentTurnHistoryStore {
         ticket.proven_predecessor_message_count = selection
             .proven_predecessor_message_count
             .filter(|_| selection.recovered_source.is_none());
-        ticket.allow_affinity =
-            !selection.projected && !selection.retry && selection.recovered_source.is_none();
+        ticket.allow_affinity = !selection.projected
+            && !selection.chat_callback
+            && !selection.retry
+            && selection.recovered_source.is_none();
         if !selection.forked || selection.seed.is_empty() {
             let old = entry.accounted_bytes;
             entry.accounted_bytes = entry_bytes(&selection.key, entry);

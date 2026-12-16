@@ -12,6 +12,8 @@ pub(crate) struct AnalyzedRequest {
     pub(super) measured: bool,
     pub(super) branch_cursor: (Option<[u8; 32]>, Option<[u8; 32]>),
     pub(super) boundaries: Vec<(usize, super::boundary::BoundaryEvidence)>,
+    /// Assistant position of a complete Chat callback, never proof by itself.
+    pub(super) chat_tool_response: Option<usize>,
     pub(super) tool_suffixes: Vec<(usize, super::tool_continuation::ToolResultSuffix)>,
     pub(super) anchors: Option<crate::context_hold::HistoryAnchors>,
     pub(super) retry_setup: Option<[u8; 32]>,
@@ -170,6 +172,7 @@ pub(super) fn analyze_request(
         measured: false,
         branch_cursor: (None, None),
         boundaries: Vec::new(),
+        chat_tool_response: None,
         tool_suffixes: Vec::new(),
         anchors: None,
         retry_setup: None,
