@@ -97,6 +97,8 @@ pub(crate) enum RefreshCheckpoint {
     InputsRead,
     Publish,
     Readback,
+    BeforeReply,
+    WriterPending,
 }
 
 #[cfg(test)]

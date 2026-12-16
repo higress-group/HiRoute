@@ -2,7 +2,7 @@ use super::{
     Clock, GatewaySyncPolicy, ManagementSync, SnapshotProtectionKey, common, full, request,
 };
 use crate::control::runtime::enterprise_sync::RefreshCheckpoint::{
-    self, Capture, InputsRead, Publish, Readback,
+    self, BeforeReply, Capture, InputsRead, Publish, Readback, WriterPending,
 };
 use hiroute_control_protocol::{bundles::manifest_sha256, snapshots::PricingSnapshotV1, v1};
 use hiroute_domain::*;
@@ -191,9 +191,7 @@ fn publish_other_payload(replica: &Replica, now: u64) -> v1::BundleVersion {
     store.publish_bundle(&stamp, &manifest).unwrap()
 }
 
-#[test]
-#[ignore = "requires an exclusive owned PostgreSQL 16.16 fixture"]
-fn real_pg_overlapping_gateway_refreshes() {
+fn replicas() -> (common::Fixture, PgControlRepository, Replica, Replica) {
     let pg = common::Fixture::load_native();
     pg.bootstrap();
     pg.runtime().block_on(async {
@@ -207,8 +205,8 @@ fn real_pg_overlapping_gateway_refreshes() {
     let workspace = common::workspace();
     let repository = pg.repository(workspace.clone());
     let key = SnapshotProtectionKey::new(ProtectedSecret::new(vec![29; 32]).unwrap()).unwrap();
-    let mut left = Replica::new(repository.clone(), key.clone(), "gateway-0");
-    let mut right = Replica::new(pg.repository(workspace.clone()), key, "gateway-1");
+    let left = Replica::new(repository.clone(), key.clone(), "gateway-0");
+    let right = Replica::new(pg.repository(workspace.clone()), key, "gateway-1");
     let mut configuration = common::operation(
         &workspace,
         "refresh-config",
@@ -235,6 +233,70 @@ fn real_pg_overlapping_gateway_refreshes() {
     common::terminal(&repository, &mut configuration, OperationState::Succeeded);
     commit_empty_publication(&repository, 1);
 
+    (pg, repository, left, right)
+}
+
+#[test]
+#[ignore = "requires an exclusive owned PostgreSQL 16.16 fixture"]
+fn real_pg_sync_waits_for_writer_and_finalization() {
+    let (pg, repository, mut left, right) = replicas();
+    let initial = left.sync(&pg).unwrap();
+    left.request.confirmed_version = initial.target_version.clone();
+    let pending = left.paused(&[BeforeReply, WriterPending]);
+    pending.wait_at(BeforeReply);
+
+    // A control operation starts after publication but before the reply transaction.
+    let source = common::source("refresh-source");
+    let mut desired = source.clone();
+    desired.revision = 2;
+    desired.display_name = "Updated source".into();
+    let mut op = common::operation(
+        repository.workspace(),
+        "pending-writer",
+        1,
+        Some(&source),
+        desired,
+    );
+    let auth = common::authorize(&repository, &op, "pending-writer");
+    repository.begin_operation(&op, &auth).unwrap();
+    pending.resume();
+    pending.wait_at(WriterPending);
+
+    op.state = OperationState::RolledBack;
+    repository.finish_operation(&mut op).unwrap();
+    assert!(repository.operation_finalization_pending(&op).unwrap());
+    pending.resume();
+    pending.wait_at(WriterPending);
+    repository.complete_operation_finalization(&op).unwrap();
+    pending.resume();
+    pending.wait_at(BeforeReply);
+    let reply = pending.finish().unwrap();
+    assert!(reply.target_version == initial.target_version);
+    assert!(matches!(
+        reply.configuration,
+        Some(v1::sync_config_response::Configuration::Unchanged(_))
+    ));
+
+    // A writer that stays active must never obtain a stale reply or renewal.
+    let mut stuck = common::operation(repository.workspace(), "stuck-writer", 1, Some(&source), {
+        let mut another = source.clone();
+        another.revision = 2;
+        another.display_name = "Another update".into();
+        another
+    });
+    let auth = common::authorize(&repository, &stuck, "stuck-writer");
+    repository.begin_operation(&stuck, &auth).unwrap();
+    let error = right.sync(&pg).err().expect("writer should fence sync");
+    assert_eq!(error.code(), Code::Unavailable);
+    common::terminal(&repository, &mut stuck, OperationState::RolledBack);
+    assert_committed(&right, initial.target_version.as_ref().unwrap());
+}
+
+#[test]
+#[ignore = "requires an exclusive owned PostgreSQL 16.16 fixture"]
+fn real_pg_overlapping_gateway_refreshes() {
+    let (pg, repository, mut left, mut right) = replicas();
+    let workspace = repository.workspace().clone();
     // Neither request has a previous lease. Both target the first bundle.
     let pending = left.paused(&[Publish]);
     pending.wait_at(Publish);

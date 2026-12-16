@@ -236,6 +236,13 @@ Manifest/material lease calculations retain their existing service clock. Retire
 session rows remain available for delayed-request fences and deletion obligations;
 retirement does not prove a process has been destroyed.
 
+When a workspace has an active control writer or awaits finalization, SyncConfig
+can retry the complete check up to five times within the same RPC. Retry delays
+total at most 2.5 seconds. No retry starts after the three-second scheduling
+window. Each attempt reads PostgreSQL again. A successful retry logs
+`outcome=writer_recovered`. A persistent writer still returns `Unavailable`
+without renewing the lease. Database failures and conflicts do not enter this retry path.
+
 When two workers publish the same new configuration or refresh the same leases,
 the worker that loses the CAS can read the committed successor once. It adopts that successor
 only if the control epoch, inputs and payload apart from lease timestamps still
@@ -271,6 +278,11 @@ does not claim that enterprise administrator credential-input UI is implemented.
 删除进度和 PG 服务端联系时间；后续同步校验失败时整体回滚。清单／凭据租约
 仍使用原服务时钟。已退役会话继续保留供迟到请求围栏和删除义务使用，不能把
 退役视为已销毁证明。
+
+工作区有写操作或尚未完成最终确认时，SyncConfig 可在同一次 RPC 内重新检查，最多重试五次。
+计划等待时间合计不超过 2.5 秒，三秒后不再安排重试。每次都重新读取 PostgreSQL。
+重试成功时记录 `outcome=writer_recovered`。持续占用仍返回 `Unavailable`，不会续租。
+数据库故障和版本冲突不触发此重试。
 
 两个请求并发发布同一配置或刷新同一租约时，未能提交的管理端进程最多从 PostgreSQL 重读一次已提交的直接后继版本。
 仅当控制 epoch、依赖及去除租约时间的载荷一致，凭据和 HMAC 租约仍有效且无需再次刷新时，才采用该后继。

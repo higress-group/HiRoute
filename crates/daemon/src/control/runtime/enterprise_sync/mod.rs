@@ -15,6 +15,8 @@ use hiroute_management_storage::{
 };
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
 use tonic::Status;
 
 /// Explicit deployment policy; T65 owns production calibration, not hidden defaults.
@@ -166,27 +168,74 @@ impl ManagementSync {
             );
             return Err(Status::permission_denied("workload/workspace mismatch"));
         }
-        let service = self.clone();
-        tokio::task::spawn_blocking(move || {
-            service
-                .publish_current()
-                .map_err(|error| status("publish", error))?;
-            service
-                .store
-                .sync_reply(
-                    &request,
-                    &caller.pod_uid,
-                    service.clock.sample().unix_ms,
-                    service.policy.manifest_ttl_ms,
-                    service.policy.deletion_page_size,
-                )
-                .map_err(|error| status("reply", error))
-        })
-        .await
-        .map_err(|_| {
-            report_sync_failure("worker", &unavailable("snapshot.worker.unavailable"));
-            Status::unavailable("snapshot worker unavailable")
-        })?
+        // Leave headroom in the Gateway's five-second RPC timeout. Never hold a
+        // blocking worker or a database transaction across the backoff.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut delays = [100, 200, 400, 800, 1_000].into_iter();
+        let mut retries = 0;
+        let request = Arc::new(request);
+        loop {
+            let service = self.clone();
+            let request = request.clone();
+            let pod_uid = caller.pod_uid.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let result = service.sync_attempt(&request, &pod_uid);
+                #[cfg(test)]
+                if matches!(&result, Err((_, error)) if writer_pending(error)) {
+                    service.at_refresh_checkpoint(RefreshCheckpoint::WriterPending);
+                }
+                result
+            })
+            .await
+            .map_err(|_| {
+                report_sync_failure("worker", &unavailable("snapshot.worker.unavailable"));
+                Status::unavailable("snapshot worker unavailable")
+            })?;
+            let (stage, error) = match result {
+                Ok(reply) => {
+                    if retries > 0 {
+                        eprintln!(
+                            "management snapshot sync outcome=writer_recovered retries={retries}"
+                        );
+                    }
+                    return Ok(reply);
+                }
+                Err(failure) => failure,
+            };
+            // A pending writer fences both publish and reply. Restart from a
+            // fresh read, never from a partially assembled reply or cached lease.
+            let Some(ms) = delays.next().filter(|_| writer_pending(&error)) else {
+                return Err(status(stage, error));
+            };
+            let wake = Instant::now() + Duration::from_millis(ms);
+            if wake >= deadline {
+                return Err(status(stage, error));
+            }
+            tokio::time::sleep_until(wake).await;
+            if Instant::now() >= deadline {
+                return Err(status(stage, error));
+            }
+            retries += 1;
+        }
+    }
+
+    fn sync_attempt(
+        &self,
+        request: &SyncConfigRequest,
+        pod_uid: &str,
+    ) -> Result<SyncConfigResponse, (&'static str, PortError)> {
+        self.publish_current().map_err(|error| ("publish", error))?;
+        #[cfg(test)]
+        self.at_refresh_checkpoint(RefreshCheckpoint::BeforeReply);
+        self.store
+            .sync_reply(
+                request,
+                pod_uid,
+                self.clock.sample().unix_ms,
+                self.policy.manifest_ttl_ms,
+                self.policy.deletion_page_size,
+            )
+            .map_err(|error| ("reply", error))
     }
 }
 
@@ -218,6 +267,10 @@ fn invalid(context: &'static str) -> PortError {
     failure(PortErrorCode::InvalidData, context)
 }
 
+fn writer_pending(error: &PortError) -> bool {
+    error.code == PortErrorCode::Unavailable && error.context == "snapshot.control_writer_pending"
+}
+
 fn report_sync_failure(stage: &'static str, error: &PortError) {
     // Port errors carry static reason labels. Keep request data and PG error text out.
     eprintln!(
@@ -239,5 +292,29 @@ fn status(stage: &'static str, error: PortError) -> Status {
             Status::failed_precondition("snapshot version or cursor requires alignment")
         }
         _ => Status::unavailable("committed complete snapshot unavailable"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pending_control_writer_is_retryable() {
+        assert!(writer_pending(&unavailable(
+            "snapshot.control_writer_pending"
+        )));
+        for reason in [
+            "snapshot.pg.acquire",
+            "control.pg.operation_timeout",
+            "snapshot.bundle.material_revoked",
+            "snapshot.recovery.not_fenced",
+        ] {
+            assert!(!writer_pending(&unavailable(reason)));
+        }
+        assert!(!writer_pending(&failure(
+            PortErrorCode::Conflict,
+            "snapshot.control_writer_pending"
+        )));
     }
 }
