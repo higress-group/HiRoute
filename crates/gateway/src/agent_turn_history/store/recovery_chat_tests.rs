@@ -183,3 +183,143 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
     assert!(!ticket.allow_affinity);
     assert!(ticket.proven_predecessor_message_count.is_none());
 }
+
+#[test]
+fn shared_chat_fields_require_both_parts_without_granting_affinity() {
+    let chat = IngressProtocol::ChatCompletions;
+    let mut body = json!({"model":"route","messages":[{"role":"user","content":"original input"}]});
+    let f = Fixture::with_request(adapters::decode_ingress_request(chat, &body).unwrap());
+    f.store.accept_output(
+        &f.ticket,
+        &[
+            ModelStreamEventV1::new(
+                0,
+                ModelEvent::ReasoningDelta {
+                    index: 0,
+                    text: "planning".into(),
+                },
+            ),
+            ModelStreamEventV1::new(
+                1,
+                ModelEvent::TextDelta {
+                    index: 1,
+                    text: "answer".into(),
+                },
+            ),
+        ],
+    );
+    let (prepared, branch) = f.snapshot();
+    f.store
+        .finish_request(
+            &f.ticket,
+            "original-request".into(),
+            AgentTurnStatus::Completed,
+            vec![],
+            RequestCompletion {
+                terminal: true,
+                downstream_delivered: true,
+                tool_batch: None,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    let main = f
+        .store
+        .capture_shared_scope(&f.scope, Instant::now())
+        .unwrap();
+    let proof = RecoveredPredecessor {
+        source: RecoverySource::DeliveredHop,
+        boundary: main.branches[0].state.response_boundary,
+        tools: None,
+    };
+    let receiver = AgentTurnHistoryStore::new(10_000_000, Duration::from_secs(60));
+    receiver
+        .install_shared_scope(main.clone(), Duration::ZERO, Instant::now())
+        .unwrap();
+    body["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant","content":"answer","reasoning_content":"planning"}),
+        json!({"role":"user","content":"next"}),
+    ]);
+    let analyze = |body: &Value| {
+        let req = adapters::decode_ingress_request(chat, body).unwrap();
+        receiver
+            .prepare_scoped_request_with_mode(
+                &f.scope,
+                &req,
+                f.replay.as_ref().unwrap(),
+                None,
+                &mode(),
+            )
+            .unwrap()
+    };
+    let decide = |a: &AnalyzedRequest| {
+        receiver.candidate_main_source(
+            &f.scope,
+            &branch,
+            &branch,
+            &f.ticket.agent_turn_id,
+            "original-request",
+            0,
+            1,
+            true,
+            a,
+            &inputs(),
+        )
+    };
+    for assistant in [
+        json!({"role":"assistant","content":"answer"}),
+        json!({"role":"assistant","content":"answer","reasoning_content":""}),
+        json!({"role":"assistant","content":"answer","reasoning_content":"different"}),
+        json!({"role":"assistant","content":"changed","reasoning_content":"planning"}),
+        json!({"role":"assistant","content":"answer","reasoning_content":"planning","unknown":true}),
+    ] {
+        let mut bad = body.clone();
+        bad["messages"][1] = assistant;
+        assert_eq!(decide(&analyze(&bad)), MainRecoveryDecision::Reject);
+    }
+    let mut bad = body.clone();
+    bad["vendor"] = json!(true);
+    assert_eq!(decide(&analyze(&bad)), MainRecoveryDecision::Reject);
+    let mut bad = body.clone();
+    bad["messages"][0]["content"] = json!("changed");
+    assert_eq!(decide(&analyze(&bad)), MainRecoveryDecision::Reject);
+    let analyzed = analyze(&body);
+    assert!(!prepared.verify_recovery(
+        &branch,
+        &f.ticket.agent_turn_id,
+        &proof,
+        &analyzed,
+        &inputs()
+    ));
+    assert_eq!(decide(&analyzed), MainRecoveryDecision::UseMain);
+    let mut ambiguous = main;
+    let mut sibling = ambiguous.branches[0].clone();
+    sibling.key = AgentTurnHistoryKey([43; 32]);
+    sibling.state.branch_id = "other".into();
+    ambiguous.branches.push(sibling);
+    let other = AgentTurnHistoryStore::new(10_000_000, Duration::from_secs(60));
+    other
+        .install_shared_scope(ambiguous, Duration::ZERO, Instant::now())
+        .unwrap();
+    assert!(!other.completed_main_continuity(&f.scope, &branch, &analyzed, &inputs()));
+    let (begin, _) = receiver
+        .begin_with_admission(
+            f.scope.clone(),
+            plan(),
+            analyzed,
+            inputs(),
+            Instant::now(),
+            || Some(()),
+        )
+        .unwrap()
+        .unwrap();
+    let AgentTurnBegin::NewTurn { ticket, .. } = begin else {
+        panic!("next user input must open a new turn")
+    };
+    assert!(!ticket.allow_affinity && ticket.proven_predecessor_message_count.is_none());
+    let inner = receiver.inner.lock();
+    let entry = &inner.entries[&ticket.key];
+    assert_eq!(entry.branch_id, branch);
+    assert_eq!(entry.active.ordinal, 2);
+    assert!(entry.active.association_unverified);
+}

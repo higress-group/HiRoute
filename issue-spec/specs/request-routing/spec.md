@@ -706,6 +706,14 @@ is actual new input, not part of the previously accepted assistant-output proof.
 Coverage metadata is request-local and bounded; serialization, capacity failure
 or missing Replay backing cannot manufacture it. Losing optional evidence SHALL
 leave routing and actual capture available under their existing fallback rules.
+During shared takeover, one fully modeled Chat assistant message immediately
+before a new user input MAY identify a unique, delivered, finalized main turn
+when its single plaintext reasoning field and ordered visible output both match
+the accepted response. Chat does not retain their relative arrival order.
+This association stays contextual and SHALL NOT authorize provider affinity,
+prefix cleanup or recovery from a prepared candidate. Missing or changed
+reasoning, unknown semantics and ambiguous predecessors do not qualify.
+
 When a native client omits the entire actually accepted plaintext reasoning from
 its latest response replay, one uniquely matching old request prefix and nonempty
 accepted visible text or typed tool boundary MAY continue that captured stage.

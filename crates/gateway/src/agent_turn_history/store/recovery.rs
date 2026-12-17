@@ -104,9 +104,18 @@ fn matching_edge(
         match saved.matches(*incoming) {
             // A comparable conflict is stronger than any tool-only association.
             None => return None,
-            Some(false)
+            // A completed main write may also be identified by the two
+            // complete Chat fields. Branch selection still marks that match
+            // contextual. A prepared response or omitted reasoning cannot qualify.
+            Some(projected)
                 if Some(incoming.consumed_end) == analyzed.current_input_start
-                    && incoming.consumed_end.checked_add(1) == Some(analyzed.message_count) =>
+                    && incoming.consumed_end.checked_add(1) == Some(analyzed.message_count)
+                    && (!projected
+                        || (entry.delivery_confirmed
+                            && entry.active.finalized
+                            && entry.response_boundary.is_some()
+                            && proof.source == RecoverySource::DeliveredHop
+                            && saved.modeled_chat_replay(*incoming))) =>
             {
                 return Some(RecoveryEdge::FullResponse);
             }
