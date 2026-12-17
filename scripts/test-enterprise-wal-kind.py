@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -298,6 +299,102 @@ class KindCutoverTests(unittest.TestCase):
         with self.assertRaises(wal.RegistrationError):
             self.tool.preflight(False)
         self.assertEqual(self.writes, [])
+
+    def test_live_preflight_checks_template_and_current_processes(self):
+        self.move_to_stage()
+        self.activate()
+        writes = copy.deepcopy(self.writes)
+        static = json.loads(self.cm['data'][self.v1])
+        static['producers'].extend({'volume': static['mounts'][0]['volume'], 'producer': producer}
+                                   for producer in self.registration('static-only')[1])
+        self.cm['data'][self.v1] = kind.encode(static)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.tool.preflight(False)
+        observed = json.loads(report.getvalue())
+        self.assertNotIn('image_pointer_pods', observed)
+        self.assertEqual(observed['static_binding_mismatches'], 3)
+        self.assertEqual(observed['producers'], len(json.loads(self.cm['data'][self.v2])['registrations']['producers']))
+        container = self.sts['spec']['template']['spec']['containers'][0]
+        pointer = next(e for e in container['env'] if e['name'] == kind.POINTER)
+        original_env = copy.deepcopy(container['env'])
+        for declared in ([], [dict(pointer, value='/tmp/wrong')], [pointer, pointer]):
+            with self.subTest(declared=declared):
+                container['env'] = [e for e in original_env if e['name'] != kind.POINTER] + declared
+                with self.assertRaisesRegex(wal.RegistrationError, 'template.*pointer'):
+                    self.tool.preflight(False)
+        container['env'] = original_env
+        self.closed_marker = kind.PODS[0]
+        with self.assertRaisesRegex(wal.RegistrationError, 'running container process'):
+            self.tool.preflight(False)
+        self.closed_marker = None
+        self.replace(kind.PODS[0], self.holder(kind.PODS[0])['pod_uid'], 'wal-' + kind.PODS[0])
+        with self.assertRaisesRegex(wal.RegistrationError, 'not been registered'):
+            self.tool.preflight(False)
+        self.assertEqual(self.writes, writes)
+
+    def test_live_preflight_rejects_revoked_current_producer(self):
+        self.move_to_stage()
+        self.activate()
+        live = json.loads(self.cm['data'][self.v2])
+        producer = live['registrations']['producers'][-1]['producer']
+        live['revoked_producers'] = [{k: producer[k] for k in ('stream', 'producer_epoch')}]
+        live['revision'] += 1
+        self.checkpoint = self.cm['data'][self.v2] = kind.encode(live)
+        with self.assertRaisesRegex(wal.RegistrationError, 'revoked'):
+            self.tool.preflight(False)
+
+    def test_live_preflight_accepts_image_pointer_and_rejects_bad_runtime_values(self):
+        self.move_to_stage()
+        self.activate()
+        name = kind.PODS[0]
+        container = self.objects['pod', name]['spec']['containers'][0]
+        container['env'] = [e for e in container['env'] if e['name'] != kind.POINTER]
+        expected = b'valid\n'
+        original = self.exec
+        runtime = expected
+
+        def execute(args):
+            if args[1] == name and args[5] == 'sh' and '/proc/1/environ' in args[7]:
+                return runtime
+            return original(args)
+
+        writes = copy.deepcopy(self.writes)
+        with patch.object(wal, 'kube', side_effect=execute):
+            with contextlib.redirect_stdout(io.StringIO()) as report:
+                self.tool.preflight(False)
+            observed = json.loads(report.getvalue())
+            self.assertEqual(observed['image_pointer_pods'], [name])
+            self.assertIn('same-Pod image updates', observed['image_pointer_requirement'])
+            with self.assertRaisesRegex(wal.RegistrationError, 'live Pod lacks'):
+                self.stage('current_gateway', name)
+            container['env'].append({'name': kind.POINTER, 'value': '/tmp/wrong'})
+            with self.assertRaisesRegex(wal.RegistrationError, 'live Pod lacks'):
+                self.tool.preflight(False)
+            container['env'].pop()
+            for runtime in (b'', b'valid', expected * 2):
+                with self.subTest(runtime=runtime):
+                    with self.assertRaisesRegex(wal.RegistrationError, 'running.*pointer'):
+                        self.tool.preflight(False)
+        self.assertEqual(self.writes, writes)
+
+    def test_runtime_pointer_probe_filters_effective_pid1_environment(self):
+        source = self.out / 'environment'
+        probe = kind.RUNTIME_POINTER_PROBE.replace('/proc/1/environ', '"$3"')
+        expected = (kind.POINTER + '=' + wal.CURRENT_PRODUCER).encode()
+        for environment, valid in (
+            (b'OTHER=private\0' + expected + b'\0', True),
+            (b'OTHER=private\0', False),
+            (b'OTHER=private\n' + expected + b'\0', False),
+            (expected + b'\nOTHER=private\0', False),
+            (b'HIROUTE_WAL_REGISTRATION_FILE=/tmp/wrong\0', False),
+            (expected + b'\0' + expected + b'\0', False),
+        ):
+            with self.subTest(environment=environment):
+                source.write_bytes(environment)
+                result = subprocess.run(['sh', '-ec', probe, 'sh', kind.POINTER,
+                                         wal.CURRENT_PRODUCER, str(source)], check=True, capture_output=True)
+                self.assertEqual(result.stdout, b'valid\n' if valid else b'')
+                self.assertEqual(result.stderr, b'')
 
     def test_local_live_takeover_checks_proof_and_preserves_preview(self):
         self.move_to_stage()

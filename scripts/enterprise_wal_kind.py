@@ -22,6 +22,10 @@ WATCH_LABEL = 'io.hiroute.kind-wal-registration'
 BEFORE_SCHEMA = 'hiroute.kind-wal-takeover-before/v1'
 APPROVAL_SCHEMA = 'hiroute.kind-wal-takeover-approval/v1'
 TAKEOVER_RECORDS = ('old-writer-fence', 'receiver-and-writer-drain', 'exclusive-volume-transfer')
+RUNTIME_POINTER_PROBE = r'''tr '\n' '?' < /proc/1/environ | tr '\000' '\n' | awk -v key="$1=" -v expected="$1=$2" '
+    index($0, key) == 1 { count++; if ($0 == expected) matched++ }
+    END { if (count == 1 && matched == 1) print "valid" }'
+'''
 
 
 def encode(value):
@@ -190,7 +194,7 @@ class Cutover:
                              for b in self.baseline['producers']),
                          'static authority lost or changed a preflight producer')
 
-    def gateway(self, name, *, pointer=False):
+    def gateway(self, name, *, pointer=False, inherited_pointers=None):
         wal = self.wal
         pod = wal.get('pod', name)
         all_pods = wal.kube_json(['get', 'pods', '-o', 'json'])['items']
@@ -200,9 +204,15 @@ class Cutover:
         holder = dict(self.mounts[name]['holder'], pod_uid=fingerprint[0])
         if pointer:
             container = wal.named(pod['spec']['containers'], 'gateway')
-            self.require([env for env in container.get('env', []) if env.get('name') == POINTER]
-                         == [{'name': POINTER, 'value': wal.CURRENT_PRODUCER}],
-                         f'{name}: live Pod lacks the expected registration pointer environment')
+            declared = [env for env in container.get('env', []) if env.get('name') == POINTER]
+            if inherited_pointers is not None and not declared:
+                valid = wal.kube(['exec', name, '-c', 'gateway', '--', 'sh', '-ec',
+                                  RUNTIME_POINTER_PROBE, 'sh', POINTER, wal.CURRENT_PRODUCER])
+                self.require(valid == b'valid\n', f'{name}: running process lacks the expected registration pointer')
+                inherited_pointers.append(name)
+            else:
+                self.require(declared == [{'name': POINTER, 'value': wal.CURRENT_PRODUCER}],
+                             f'{name}: live Pod lacks the expected registration pointer environment')
             process, filename, pid1 = wal.live_process(name, holder, self.epoch, include_pid1=True)
             registration = wal.kube(['exec', name, '-c', 'gateway', '--', 'head', '-c', '65537',
                                      wal.WAL_DIRECTORY + '/' + filename])
@@ -213,7 +223,27 @@ class Cutover:
 
     def preflight(self, apply):
         self.read(initial=True)
-        holders = {name: self.gateway(name)[0] for name in PODS}
+        inherited_pointers = []
+        details = {}
+        bindings = self.static_bindings
+        if self.key == self.v2:
+            template = self.wal.named(self.controller['spec']['template']['spec']['containers'], 'gateway')
+            self.require([env for env in template.get('env', []) if env.get('name') == POINTER]
+                         == [{'name': POINTER, 'value': self.wal.CURRENT_PRODUCER}],
+                         'Gateway template lacks the expected registration pointer; preserve it during image updates')
+            self.receiver()
+            _, bindings, _, revoked = self.active_bindings()
+            details['static_binding_mismatches'] = sum(
+                bindings.get(key) != row for key, row in self.static_bindings.items())
+            holders = {}
+            for name in PODS:
+                holder, _, _, producers = self.current_gateway(name, inherited_pointers=inherited_pointers)
+                self.require(all(self.wal.producer_key(p) not in revoked for p in producers),
+                             f'{name}: current producer has been revoked')
+                holders[name] = holder
+            self.check_sources()
+        else:
+            holders = {name: self.gateway(name)[0] for name in PODS}
         if self.baseline is None:
             self.require(all(holders[name] == self.mounts[name]['holder'] for name in PODS),
                          'initial Pod holders do not match installed static authority')
@@ -230,8 +260,13 @@ class Cutover:
             if apply:
                 self.wal.save_json(self.out / BASELINE, {'identity': self.identity,
                     'holders': holders, 'producers': self.static['producers']})
+        if inherited_pointers:
+            details['image_pointer_pods'] = inherited_pointers
+            details['image_pointer_requirement'] = (
+                'Preserve the effective registration pointer during same-Pod image updates. '
+                'OnDelete does not apply the template environment to existing Pods.')
         self.report('preflight', mode=self.key, identity=self.identity, holders=holders,
-                    producers=len(self.static_bindings), baseline_saved=bool(self.baseline or apply))
+                    producers=len(bindings), baseline_saved=bool(self.baseline or apply), **details)
 
     def report(self, stage, **values):
         print(json.dumps({'stage': stage, **values}), flush=True)
@@ -443,8 +478,8 @@ class Cutover:
                      'receiver mount lineages differ from the original ordinal bindings')
         return mounts, bindings, sessions, revoked
 
-    def current_gateway(self, name):
-        holder, fingerprint, process, producers = self.gateway(name, pointer=True)
+    def current_gateway(self, name, *, inherited_pointers=None):
+        holder, fingerprint, process, producers = self.gateway(name, pointer=True, inherited_pointers=inherited_pointers)
         mounts, bindings, sessions, _ = self.active_bindings()
         mount = mounts[name]
         self.require(mount['holder'] == holder, 'running holder is outside the configured authority')

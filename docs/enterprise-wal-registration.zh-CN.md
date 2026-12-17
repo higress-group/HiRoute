@@ -308,7 +308,11 @@ python3 scripts/enterprise-wal-registration.py revoke --producer "$STREAM" "$PRO
 
 **核对与修复。** `watch` 会记录预览、更新、无变化与失败。对照 Management
 日志的 `WAL authority applied revision=`、`WAL authority fenced`、
-`WAL report refused` 和实际持久前缀。可通过现有只读 exec 定期查看 WAL 目录
+`WAL report refused` 和实际持久前缀。拒绝日志按接收端每 60 秒最多打印一次。
+`rpc=ReportLossEvidence` 的 `registration_sha256` 对应原始登记文件名中摘要的前 12 个十六进制字符。
+`rpc=ReportUsageBatch` 的 `first_producer_epoch_sha256` 取首条记录生产代的 SHA-256 前 12 位，
+只用于定位批次，实际被拒的记录可能位于批次内其他位置。缺少相应输入时省略摘要。
+可通过现有只读 exec 定期查看 WAL 目录
 下最老的 `segment-*.wal` 文件年龄。该年龄也包括尚未回收的已确认 segment，
 需要结合真实 `confirmed-prefix-*.json` 与相应计费回执判断。Gateway Ready
 仅表示配置就绪，持久确认证据见第 3 节。
