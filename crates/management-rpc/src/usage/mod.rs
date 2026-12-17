@@ -27,6 +27,39 @@ use tonic::Status;
 
 use crate::{ManagementHandlers, WorkloadIdentity};
 
+// Keep fingerprints comparable to the WAL filename or producer epoch without
+// printing caller-supplied text. Only hash a request after the rate limit.
+#[derive(Clone, Copy)]
+enum DeniedReport<'a> {
+    Usage(&'a ReportUsageBatchRequest),
+    Loss(&'a ReportLossEvidenceRequest),
+}
+
+impl DeniedReport<'_> {
+    fn diagnostic(self) -> String {
+        let (rpc, field, bytes) = match self {
+            Self::Usage(batch) => (
+                "ReportUsageBatch",
+                "first_producer_epoch_sha256",
+                batch
+                    .records
+                    .first()
+                    .map(|record| record.producer_epoch.as_bytes()),
+            ),
+            Self::Loss(loss) => (
+                "ReportLossEvidence",
+                "registration_sha256",
+                Some(loss.registration.as_slice()),
+            ),
+        };
+        let Some(bytes) = bytes.filter(|value| !value.is_empty()) else {
+            return format!("rpc={rpc}");
+        };
+        let digest = hiroute_domain::CanonicalDigest::of_bytes(bytes);
+        format!("rpc={rpc} {field}={}", &digest.as_str()[7..19])
+    }
+}
+
 /// One management accounting generation. All handler clones share its admission fence.
 #[derive(Clone)]
 pub struct UsageReceiver {
@@ -85,7 +118,7 @@ impl UsageReceiver {
         }
     }
 
-    fn log_denial(&self, stage: &str, status: &Status) {
+    fn log_denial(&self, stage: &str, status: &Status, report: DeniedReport<'_>) {
         if self.management_epoch_fence
             && matches!(
                 status.code(),
@@ -96,8 +129,9 @@ impl UsageReceiver {
         {
             *last = Some(Instant::now());
             eprintln!(
-                "management WAL report refused stage={stage} code={:?}",
-                status.code()
+                "management WAL report refused stage={stage} code={:?} {}",
+                status.code(),
+                report.diagnostic()
             );
         }
     }
@@ -121,10 +155,14 @@ impl UsageReceiver {
         let authority = guard
             .as_ref()
             .ok_or_else(authority::quarantined)
-            .inspect_err(|status| self.log_denial("projection", status))?;
+            .inspect_err(|status| {
+                self.log_denial("projection", status, DeniedReport::Usage(&request))
+            })?;
         authority
             .authorize(&caller, &request)
-            .inspect_err(|status| self.log_denial("assignment", status))?;
+            .inspect_err(|status| {
+                self.log_denial("assignment", status, DeniedReport::Usage(&request))
+            })?;
         #[cfg(all(unix, debug_assertions))]
         let observation = metadata::Observation::admitted(&caller, &request);
         let result = if authority.session_bound() {
@@ -149,7 +187,7 @@ impl UsageReceiver {
                 .await
         }
         .map_err(report_status)
-        .inspect_err(|status| self.log_denial("commit", status));
+        .inspect_err(|status| self.log_denial("commit", status, DeniedReport::Usage(&request)));
         #[cfg(all(unix, debug_assertions))]
         if let Some(observation) = observation {
             observation.finish(&result);
@@ -168,10 +206,14 @@ impl UsageReceiver {
         let authority = guard
             .as_ref()
             .ok_or_else(authority::quarantined)
-            .inspect_err(|status| self.log_denial("projection", status))?;
+            .inspect_err(|status| {
+                self.log_denial("projection", status, DeniedReport::Loss(&request))
+            })?;
         let scope = authority
             .authorize_loss(&caller, &request)
-            .inspect_err(|status| self.log_denial("assignment", status))?;
+            .inspect_err(|status| {
+                self.log_denial("assignment", status, DeniedReport::Loss(&request))
+            })?;
         if authority.session_bound() || self.management_epoch_fence {
             let instance = request
                 .instance
@@ -202,7 +244,7 @@ impl UsageReceiver {
                 .await
         }
         .map_err(loss_status)
-        .inspect_err(|status| self.log_denial("commit", status))?;
+        .inspect_err(|status| self.log_denial("commit", status, DeniedReport::Loss(&request)))?;
         Ok(ReportLossEvidenceResponse {
             control_epoch: authority.control_epoch.clone(),
             batch_id: request.batch_id,

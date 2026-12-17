@@ -306,3 +306,35 @@ fn wire_capture_requires_the_committed_producer_owner_even_for_an_allowed_pod() 
             .is_err()
     );
 }
+
+#[test]
+fn refusal_diagnostics_match_wal_hashes_and_never_echo_input() {
+    let mut batch = report(&pod("private-pod"));
+    batch.records[0].producer_epoch = "abc".into();
+    assert_eq!(
+        DeniedReport::Usage(&batch).diagnostic(),
+        "rpc=ReportUsageBatch first_producer_epoch_sha256=ba7816bf8f01"
+    );
+    let mut loss = ReportLossEvidenceRequest {
+        registration: b"abc".to_vec(),
+        batch_id: "private-batch".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        DeniedReport::Loss(&loss).diagnostic(),
+        "rpc=ReportLossEvidence registration_sha256=ba7816bf8f01"
+    );
+    loss.registration = b"secret\ncode=OK".to_vec();
+    let line = DeniedReport::Loss(&loss).diagnostic();
+    assert!(!line.contains("secret") && !line.contains('\n'));
+    batch.records.clear();
+    loss.registration.clear();
+    assert_eq!(
+        DeniedReport::Usage(&batch).diagnostic(),
+        "rpc=ReportUsageBatch"
+    );
+    assert_eq!(
+        DeniedReport::Loss(&loss).diagnostic(),
+        "rpc=ReportLossEvidence"
+    );
+}
