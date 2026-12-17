@@ -542,6 +542,47 @@ class SettingsBlockerEvidenceTests(unittest.TestCase):
         self.assertTrue(all(len(row['capabilities']) == 7 for row in error.diagnostic_blockers))
 
 
+class ProtectedGrantAckTests(unittest.TestCase):
+    def setUp(self):
+        self.product = SimpleNamespace(cap_w=10, cap_ack_r=11)
+        self.frame = {'registration_id': 'a' * 64}
+        self.reply = {'schema': 'hiroute.protected-apply-ack/v2',
+                      'registration_id': self.frame['registration_id'], 'registered': True}
+
+    def exchange(self, reply, first_delay, byte_delay=0):
+        data = iter(json.dumps(reply).encode() + b'\n')
+        now = 0
+
+        def wait(readers, _writers, _errors, remaining):
+            nonlocal now
+            delay = first_delay if now == 0 else byte_delay
+            now += delay
+            return (readers if delay <= remaining else [], [], [])
+
+        with patch('publication_product.time.monotonic', side_effect=lambda: now), \
+                patch('publication_product.select.select', side_effect=wait), \
+                patch('publication_product.os.read', side_effect=lambda *_: bytes([next(data)])), \
+                patch('publication_product.os.write') as write:
+            try:
+                Product.register_protected_frame(self.product, self.frame)
+            finally:
+                write.assert_called_once()
+
+    def test_delayed_ack_requires_the_original_positive_reply(self):
+        self.exchange(self.reply, 2.2)
+        for reply in (dict(self.reply, registered=False), dict(self.reply, registration_id='b' * 64)):
+            with self.assertRaises(AssertionError):
+                self.exchange(reply, 0)
+
+    def test_oversized_ack_is_rejected_before_decoding(self):
+        with self.assertRaisesRegex(AssertionError, 'oversized protected grant acknowledgement'):
+            self.exchange(dict(self.reply, registration_id='b' * 1024), 0)
+
+    def test_partial_ack_cannot_renew_the_deadline(self):
+        with self.assertRaisesRegex(AssertionError, 'acknowledgement timeout'):
+            self.exchange(self.reply, 0.1, byte_delay=0.1)
+
+
 class ProductFailureEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
