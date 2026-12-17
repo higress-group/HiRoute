@@ -821,3 +821,42 @@ mod other {
 
 #[cfg(not(any(unix, windows)))]
 pub use other::{FileIdentity, PrivateDir, VerifiedFile};
+
+/// Holds a verified single-writer lock for the lifetime of its owner.
+pub struct ExclusiveFileLock(VerifiedFile);
+
+impl ExclusiveFileLock {
+    pub fn acquire(file: VerifiedFile) -> Result<Self, FileSafetyError> {
+        file.try_lock_exclusive()?;
+        Ok(Self(file))
+    }
+
+    pub fn sync(&mut self) -> Result<(), FileSafetyError> {
+        self.0.sync()
+    }
+}
+
+impl Drop for ExclusiveFileLock {
+    fn drop(&mut self) {
+        // A fork can briefly retain the same open file description even
+        // with close-on-exec. Closing just this handle need not release it.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn exclusive_writer_handoff_with_an_inherited_descriptor() {
+    let temp = crate::private_tempdir();
+    let dir = PrivateDir::open_or_create(&temp.path().join("wal")).unwrap();
+    let claim = || ExclusiveFileLock::acquire(dir.open_lock(WRITER_LOCK_FILE).unwrap());
+    let owner = claim().unwrap();
+    let inherited = owner.0.duplicate_for_test().unwrap();
+    assert!(matches!(claim(), Err(FileSafetyError::Locked)));
+    drop(owner);
+    let successor = claim().expect("handoff must not wait for the inherited descriptor");
+    drop(inherited);
+    assert!(matches!(claim(), Err(FileSafetyError::Locked)));
+    drop(successor);
+    claim().unwrap();
+}

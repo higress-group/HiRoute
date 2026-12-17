@@ -17,7 +17,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use hiroute_diagnostics::files::{PrivateDir, VerifiedFile, WRITER_LOCK_FILE};
+use hiroute_diagnostics::files::{ExclusiveFileLock, PrivateDir, WRITER_LOCK_FILE};
 use hiroute_platform::{durable, private_fs};
 use model::{Segment, digest};
 use thiserror::Error;
@@ -46,7 +46,7 @@ fn invalid() -> WalError {
 pub struct Tier1Wal {
     root: PathBuf,
     root_identity: [u64; 2],
-    _writer_lock: VerifiedFile,
+    _writer_lock: ExclusiveFileLock,
     directory: PrivateDir,
     next_segment: Mutex<u64>,
     reclamation: parking_lot::RwLock<()>,
@@ -86,10 +86,10 @@ impl Tier1Wal {
         }
         let root_identity = private_fs::directory_identity(root)?;
         let directory = PrivateDir::open_existing(root).map_err(|_| invalid())?;
-        let mut lock = directory
+        let file = directory
             .open_lock(WRITER_LOCK_FILE)
             .map_err(|_| invalid())?;
-        lock.try_lock_exclusive()
+        let mut lock = ExclusiveFileLock::acquire(file)
             .map_err(|_| io::Error::other("enterprise WAL already owned"))?;
         lock.sync().map_err(|_| invalid())?;
         durable::directory_barrier(root)?;
