@@ -21,6 +21,10 @@ use super::CapturedNativeEvent;
 const NATIVE_CAPTURE_PENDING_LIMIT: usize = 1024 * 1024;
 
 #[cfg(test)]
+#[path = "chat_refusal_tests.rs"]
+mod chat_refusal_tests;
+
+#[cfg(test)]
 #[path = "memory_tests.rs"]
 mod memory_tests;
 
