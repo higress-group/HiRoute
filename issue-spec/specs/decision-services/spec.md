@@ -1036,10 +1036,13 @@ reads or larger budgets; it does not combine encoding changes with reasoning omi
 It SHALL NOT grant exact ancestry, human origin or provider affinity. Multiple compatible
 predecessors remain ambiguous under the existing pending-request and branch-ranking rules.
 For a shared Chat takeover, a unique completed main request awaiting tools MAY
-continue its open stage when its exact accepted assistant message is immediately
-followed by one result per function call, in any result order. A missing, duplicate,
-foreign or extra result, a changed call, an appended user message or a contextual
-response projection SHALL NOT establish this callback edge. The result body is
+continue its open stage when its complete accepted assistant message is immediately
+followed by one result per function call, in any result order. When Chat separates
+one complete plaintext reasoning field from the visible text and ordered calls,
+the relative arrival order of those fields may be unavailable. Both must match
+independently and the association remains contextual, without cleanup authority.
+A missing, duplicate, foreign or extra result, changed call, omitted reasoning,
+unknown semantics or appended user message SHALL NOT establish this callback edge. The result body is
 new client input. It proves neither successful tool execution nor provider affinity.
 A prepared candidate alone SHALL NOT qualify for this edge.
 

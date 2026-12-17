@@ -101,39 +101,30 @@ fn matching_edge(
             .iter()
             .find(|(start, _)| *start == position)
     {
-        match saved.matches(*incoming) {
-            // A comparable conflict is stronger than any tool-only association.
-            None => return None,
-            // A completed main write may also be identified by the two
-            // complete Chat fields. Branch selection still marks that match
-            // contextual. A prepared response or omitted reasoning cannot qualify.
-            Some(projected)
-                if Some(incoming.consumed_end) == analyzed.current_input_start
-                    && incoming.consumed_end.checked_add(1) == Some(analyzed.message_count)
-                    && (!projected
-                        || (entry.delivery_confirmed
-                            && entry.active.finalized
-                            && entry.response_boundary.is_some()
-                            && proof.source == RecoverySource::DeliveredHop
-                            && saved.modeled_chat_replay(*incoming))) =>
-            {
-                return Some(RecoveryEdge::FullResponse);
-            }
-            // Chat results continue the open turn, so they cannot satisfy the
-            // new-user edge above. Require a completed main write, never just
-            // a prepared candidate or a projected/omitted response.
-            Some(false)
-                if proof.source == RecoverySource::DeliveredHop
-                    && entry.delivery_confirmed
-                    && entry.response_boundary.is_some()
-                    && !entry.active.finalized
-                    && entry.active.decision.is_some()
-                    && analyzed.chat_tool_response == Some(position)
-                    && !opening::has_appended_input(&entry.checkpoint, analyzed) =>
-            {
-                return Some(RecoveryEdge::FullResponse);
-            }
-            Some(_) => {}
+        // A comparable conflict is stronger than any tool-only association.
+        let projected = saved.matches(*incoming)?;
+        let delivered = proof.source == RecoverySource::DeliveredHop
+            && entry.delivery_confirmed
+            && entry.response_boundary.is_some();
+        // Chat fields can preserve the full reasoning and ordered visible/tool
+        // output without their relative stream order. This never upgrades the
+        // contextual branch match, or validates a prepared/omitted response.
+        let complete_fields = delivered && saved.modeled_chat_replay(*incoming);
+        if Some(incoming.consumed_end) == analyzed.current_input_start
+            && incoming.consumed_end.checked_add(1) == Some(analyzed.message_count)
+            && (!projected || (entry.active.finalized && complete_fields))
+        {
+            return Some(RecoveryEdge::FullResponse);
+        }
+        // A complete result set continues the open turn without new user input.
+        if delivered
+            && !entry.active.finalized
+            && entry.active.decision.is_some()
+            && analyzed.chat_tool_response == Some(position)
+            && !opening::has_appended_input(&entry.checkpoint, analyzed)
+            && (!projected || complete_fields)
+        {
+            return Some(RecoveryEdge::FullResponse);
         }
     }
     strict_tools().then_some(RecoveryEdge::StrictTools)

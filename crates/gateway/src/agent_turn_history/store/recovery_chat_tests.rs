@@ -7,6 +7,15 @@ use serde_json::{Value, json};
 
 #[test]
 fn chat_tool_results_continue_only_the_exact_delivered_batch() {
+    check_chat_tool_results("");
+}
+
+#[test]
+fn chat_tool_results_preserve_complete_reasoning_and_preamble() {
+    check_chat_tool_results("Checking now.");
+}
+
+fn check_chat_tool_results(preamble: &str) {
     let chat = IngressProtocol::ChatCompletions;
     let mut body = json!({"model":"route","messages":[{"role":"user","content":"original input"}]});
     let f = Fixture::with_request(adapters::decode_ingress_request(chat, &body).unwrap());
@@ -20,6 +29,12 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
         index: 0,
         text: "planning".into(),
     }];
+    if !preamble.is_empty() {
+        events.push(ModelEvent::TextDelta {
+            index: 1,
+            text: preamble.into(),
+        });
+    }
     let mut calls = vec![];
     for index in 1..=2 {
         let id = format!("call-{index}");
@@ -29,7 +44,7 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
             "function":{"name":"lookup","arguments":arguments.to_string()}
         }));
         events.push(ModelEvent::ToolCallStarted {
-            index,
+            index: index + 1,
             logical_id: id.clone(),
             native_id: id.clone(),
             tool_kind: ToolKindV1::Function,
@@ -39,7 +54,7 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
             item_id: None,
         });
         events.push(ModelEvent::ToolCallFinished {
-            index,
+            index: index + 1,
             logical_id: id,
             tool_kind: ToolKindV1::Function,
             namespace: None,
@@ -111,12 +126,15 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
         )
     };
     body["messages"].as_array_mut().unwrap().extend([
-        json!({"role":"assistant","content":"","reasoning_content":"planning","tool_calls":calls}),
+        json!({"role":"assistant","content":preamble,"reasoning_content":"planning","tool_calls":calls}),
         json!({"role":"tool","tool_call_id":"call-2","content":"two"}),
         json!({"role":"tool","tool_call_id":"call-1","content":"one"}),
     ]);
     for (path, value) in [
         ("/messages/0/content", json!("modified")),
+        ("/messages/1/content", json!("modified")),
+        ("/messages/1/reasoning_content", json!("changed")),
+        ("/messages/1/reasoning_content", json!("")),
         (
             "/messages/1/tool_calls/0/function/arguments",
             json!("{\"n\":9}"),
@@ -180,6 +198,10 @@ fn chat_tool_results_continue_only_the_exact_delivered_batch() {
         panic!("callback must keep the original turn")
     };
     assert_eq!(ticket.agent_turn_id, f.ticket.agent_turn_id);
+    let inner = receiver.inner.lock();
+    let entry = &inner.entries[&ticket.key];
+    assert_eq!(entry.active.association_unverified, !preamble.is_empty());
+    assert_eq!(entry.branch_id, branch);
     assert!(!ticket.allow_affinity);
     assert!(ticket.proven_predecessor_message_count.is_none());
 }
