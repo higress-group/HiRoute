@@ -18,8 +18,8 @@ pub struct ModelRequestIRV1 {
     /// or history-prefix reuse/cleanup admission.
     #[serde(skip)]
     pub native_only: bool,
-    /// Only recognized top-level Chat sampling controls prevented conversion.
-    /// This fact may preserve a response match, never authorize prefix cleanup.
+    /// Valid Chat sampling controls are the only native extension. They have
+    /// an explicit Responses mapping but never authorize prefix cleanup.
     #[serde(skip)]
     pub native_only_for_chat_sampling: bool,
     /// Ingress observed a client tool discovery declaration or history item.

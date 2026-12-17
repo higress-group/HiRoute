@@ -163,10 +163,13 @@ conservative native-only history boundary.
 
 Top-level Chat sampling controls alone SHALL NOT downgrade an otherwise exact
 accepted-response match. This applies to numeric `temperature` in [0, 2] and
-`top_p` in [0, 1]. Preserve both fields on native forwarding. This exception
-does not grant cross-protocol conversion, provider affinity or prefix cleanup.
-Invalid values, unknown fields and incomplete response evidence retain their
-existing conservative treatment.
+`top_p` in [0, 1]. Preserve both fields on native forwarding. When these
+controls are the only native extension, Chat to Responses projection SHALL
+copy the supplied numbers unchanged and leave absent controls absent, both
+during candidate sizing and on delivery. This mapping does not authorize
+Messages conversion, provider affinity or prefix cleanup. Invalid values,
+unknown fields and incomplete response evidence retain their existing
+conservative treatment.
 
 #### Scenario: Platform message annotations do not reset a complete conversation
 
