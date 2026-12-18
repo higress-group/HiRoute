@@ -288,7 +288,7 @@ function RequestCaptures({ request, language }: { request: string; language: 'zh
       window.clearTimeout(timer);
       const now = Date.now();
       if (expires > now) {
-        timer = window.setTimeout(retireExpired, expires - now);
+        timer = window.setTimeout(retireExpired, Math.min(expires - now, 0x7fffffff));
         return;
       }
       setPage(previous => previous && {

@@ -1,6 +1,7 @@
 //! Owner-scoped management of optional capture retention and capacity.
 use super::{auth::SessionIdentity, contexts::Context, http::auth_failure, server::Server};
 use hiroute_domain::{ObservationPrincipalV1, ObservationQueryError, ObservationReaderContext};
+use hiroute_management_storage::observation_query::capture_storage::CaptureStorageStatus;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,6 +52,23 @@ enum Operation {
     Cleanup {
         revision: u64,
     },
+}
+
+impl Operation {
+    fn check_available(&self, stopping: bool, managed_available: bool) -> Result<(), Failure> {
+        if stopping || (!managed_available && !matches!(self, Self::Read)) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+}
+
+fn response(status: CaptureStorageStatus, managed_available: bool) -> Result<Value, Failure> {
+    let revision = status.revision.to_string();
+    let mut value = serde_json::to_value(status).map_err(|_| UNAVAILABLE)?;
+    value["revision"] = Value::String(revision);
+    value["managed_available"] = Value::Bool(managed_available);
+    Ok(value)
 }
 
 fn revision(value: &str) -> Result<u64, Failure> {
@@ -127,9 +145,8 @@ impl Command {
                         .map_err(auth_failure)?;
                 }
             }
-            if server.stop.is_cancelled() || !capture.managed_available() {
-                return Err(UNAVAILABLE);
-            }
+            let managed_available = capture.managed_available();
+            operation.check_available(server.stop.is_cancelled(), managed_available)?;
             let store = capture.upstream_captures.get().ok_or(UNAVAILABLE)?;
             let now = i64::try_from(
                 SystemTime::now()
@@ -161,11 +178,7 @@ impl Command {
                 }
             }
             .map_err(failure)?;
-            let revision = status.revision.to_string();
-            let mut value = serde_json::to_value(status).map_err(|_| UNAVAILABLE)?;
-            value["revision"] = Value::String(revision);
-            value["managed_available"] = Value::Bool(true);
-            Ok(value)
+            response(status, managed_available)
         })
         .await
         .map_err(|_| UNAVAILABLE)?
@@ -192,6 +205,61 @@ fn failure(error: ObservationQueryError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmanaged_capture_allows_reads_and_rejects_mutations() {
+        for (command, body, unmanaged_result) in [
+            (Command::Read, b"{}".as_slice(), Ok(())),
+            (
+                Command::Set,
+                br#"{"expected_revision":"0","capacity_bytes":1048576,"retention_days":1}"#,
+                Err(UNAVAILABLE),
+            ),
+            (
+                Command::Cleanup,
+                br#"{"expected_revision":"0"}"#,
+                Err(UNAVAILABLE),
+            ),
+        ] {
+            let operation = command.parse(body).unwrap();
+            assert_eq!(operation.check_available(false, false), unmanaged_result);
+            assert_eq!(operation.check_available(false, true), Ok(()));
+            for managed_available in [false, true] {
+                assert_eq!(
+                    operation.check_available(true, managed_available),
+                    Err(UNAVAILABLE)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_reports_actual_management_availability_and_lossless_revision() {
+        use hiroute_management_storage::observation_query::capture_storage::CaptureCapacityState;
+
+        for managed_available in [false, true] {
+            let value = response(
+                CaptureStorageStatus {
+                    revision: 9007199254740993,
+                    capacity_bytes: 512 * 1024 * 1024,
+                    retained_bytes: 0,
+                    retention_days: 7,
+                    rejected_captures: 0,
+                    last_rejected_at_ms: None,
+                    last_rejected_bytes: None,
+                    last_cleanup_at_ms: None,
+                    last_cleanup_bytes: 0,
+                    capacity_state: CaptureCapacityState::Available,
+                    cleanup_pending: false,
+                },
+                managed_available,
+            )
+            .unwrap();
+            assert_eq!(value["managed_available"], managed_available);
+            assert_eq!(value["revision"], "9007199254740993");
+            assert_eq!(value["retention_days"], 7);
+        }
+    }
 
     #[test]
     fn input_is_strict_and_cannot_select_a_workspace() {

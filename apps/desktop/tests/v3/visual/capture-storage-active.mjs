@@ -141,6 +141,7 @@ try {
     await waitFor(client, `!!document.querySelector('[name="capture-capacity"]')`);
     await open('unmanaged=1');
     assert.equal(await evaluate(client, `document.querySelectorAll('input').length`),0);
+    assert.ok(await evaluate(client, `!document.querySelector('.capture-storage-settings [role="alert"]')`));
     assert.ok(await evaluate(client, `document.querySelector('.capture-storage-settings').textContent.includes('unavailable on this deployment')`));
     assert.equal(await evaluate(client, `captureStorageFixture.trace.filter(x=>!x.command.endsWith('_read')).length`),0);
   });

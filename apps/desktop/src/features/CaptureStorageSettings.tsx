@@ -72,7 +72,9 @@ export function CaptureStorageSettings({ language }: { language: Language }) {
     mutating.current = true; setBusy(true); setError(''); setNotice('');
     try {
       const value = validateStatus(await invoke<Status>(update ? 'workspace_capture_storage_set' : 'workspace_capture_storage_cleanup', update ?? { expected_revision: status.revision }));
-      if (update && value.retention_days < status.retention_days) notifyContentInvalidated();
+      if (update === null ? value.last_cleanup_bytes > 0 : value.retention_days < status.retention_days) {
+        notifyContentInvalidated();
+      }
       if (!mounted.current) return;
       setStatus(value);
       if (update) {

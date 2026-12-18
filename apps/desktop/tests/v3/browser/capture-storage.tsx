@@ -39,7 +39,10 @@ mockIPC(async (command, args: any) => {
   if (hold) await new Promise<void>(resolve => { release = resolve; });
   status = { ...status, revision: String(BigInt(status.revision) + 1n) };
   if (command === 'workspace_capture_storage_set') status = { ...status, capacity_bytes: args.capacity_bytes, retention_days: args.retention_days };
-  else status = { ...status, retained_bytes: Math.max(0, status.retained_bytes - 32 * mib), last_cleanup_at_ms: 1796916561086, last_cleanup_bytes: 32 * mib };
+  else {
+    const released = Math.min(status.retained_bytes, 32 * mib);
+    status = { ...status, retained_bytes: status.retained_bytes - released, last_cleanup_at_ms: 1796916561086, last_cleanup_bytes: released };
+  }
   return { ...status };
 });
 Object.assign(window, { captureStorageFixture: {

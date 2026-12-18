@@ -115,7 +115,15 @@ export async function checkCaptureRetention({ settings, port, base, changeDays, 
 
     await viewer.send('Page.navigate', { url: new URL('session-window.html?transport=console&recent', base).href });
     await waitFor(viewer, '!!document.querySelector(".sessions-page") && location.search.includes("recent")');
-    await seed(0.5, 1);
+    await evaluate(viewer, `window.expiryDelay = null;
+      window.originalSetTimeout = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay >= 0x7fffffff && expiryDelay === null) expiryDelay = delay;
+        return originalSetTimeout(callback, delay, ...args);
+      }`);
+    await seed(0.5, 30);
+    await evaluate(viewer, 'window.setTimeout = originalSetTimeout');
+    assert.equal(await evaluate(viewer, 'expiryDelay'), 0x7fffffff);
     await evaluate(viewer, `rawRetention.failure = 'UPSTREAM_CAPTURE_UNAVAILABLE'; rawRetention.holdNext = true;
       window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('focus'))`);
     await waitFor(viewer, '!!rawRetention.releaseRecheck');
@@ -150,6 +158,28 @@ export async function checkCaptureRetention({ settings, port, base, changeDays, 
       finally { HTMLAnchorElement.prototype.click = originalClick; }
     })()`);
     assert.deepEqual(download, ['upstream-attempt-0-request.bin', 'still-retained body']);
+
+    await evaluate(viewer, `window.cleanupSignals = [];
+      window.cleanupProbe = new BroadcastChannel('hiroute-content-invalidated');
+      cleanupProbe.onmessage = ({data}) => cleanupSignals.push(data)`);
+    const cleanupNotice = size => `document.querySelector('.capture-storage-settings').textContent.includes('Ran expired-content cleanup and released ${size}')`;
+    await evaluate(settings, 'captureStorageFixture.set({retained_bytes: 0})');
+    await click('Clean up expired content');
+    await waitFor(settings, cleanupNotice('0 MiB'));
+    assert.equal(await evaluate(settings, 'retentionInvalidations'), 1);
+    assert.equal(await evaluate(viewer, `${payload}.textContent`), 'still-retained body');
+
+    await evaluate(settings, 'captureStorageFixture.set({retained_bytes: 32 * 1024 * 1024})');
+    await evaluate(viewer, 'rawRetention.retentionDays = 0; rawRetention.holdNext = true');
+    await click('Clean up expired content');
+    await waitFor(settings, cleanupNotice('32 MiB'));
+    assert.equal(await evaluate(settings, 'retentionInvalidations'), 2);
+    await waitFor(viewer, 'cleanupSignals.length && !!rawRetention.releaseRecheck');
+    assert.deepEqual(await evaluate(viewer, 'cleanupSignals'), [null]);
+    assert.ok(await evaluate(viewer, unavailable));
+    await shot('cleanup-rechecking', viewer);
+    await evaluate(viewer, 'rawRetention.releaseRecheck()');
+    await waitFor(viewer, empty);
   } finally {
     viewer?.close();
     await settings.send('Target.closeTarget', { targetId });
