@@ -5,6 +5,11 @@ through T09 TLS and TokenReview. Gateway retains no PostgreSQL configuration or
 driver dependency. Existing management calls omit this listener; `--role all`
 and standalone Gateway file calls keep their existing entry points.
 
+Gateway accepts up to 64 MiB of protobuf data per `GatewayControl` response.
+For `SyncConfig`, this includes the full bundle and all other response fields.
+When the gRPC message header declares a larger size, Gateway returns
+`OUT_OF_RANGE` from the client call before allocating a buffer for that payload.
+
 For Kubernetes startup commands, see the [cluster deployment guide](enterprise-kubernetes.zh-CN.md).
 The [fresh-deployment acceptance reference](enterprise-deployment-acceptance.md)
 connects schema bootstrap, normal source/price/Plan authoring, employee issuance,
