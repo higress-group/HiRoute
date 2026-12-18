@@ -319,6 +319,7 @@ impl PgGatewaySnapshots {
         let schema = self.repository.schema().to_owned();
         let workspace = self.workspace().clone();
         let key = self.protection.clone();
+        Self::check_delivery_size(manifest)?;
         let stamp = stamp.clone();
         let manifest = manifest.clone();
         self.repository.run(move|pool|async move{

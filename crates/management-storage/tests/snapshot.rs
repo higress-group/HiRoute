@@ -299,6 +299,23 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
         .put_credential(&second_reference, &secret, None, Some(cap))
         .unwrap();
     let version = publish_with_credentials(&store, 1000, leases).unwrap();
+    // Admission runs before the write transaction, including for direct PG callers.
+    {
+        let active = store.active_bundle().unwrap().unwrap();
+        let mut oversized = active.manifest;
+        oversized.version.as_mut().unwrap().bundle_revision += 1;
+        oversized.publication.as_mut().unwrap().payload.resize(
+            hiroute_control_protocol::bundles::MAX_CONTROL_RESPONSE_BYTES,
+            0,
+        );
+        let error = store
+            .publish_bundle(&active.current_stamp, &oversized)
+            .err()
+            .expect("oversized candidate must not replace the active version");
+        assert_eq!(error.context, PgGatewaySnapshots::RESPONSE_TOO_LARGE);
+        let retained = store.active_bundle().unwrap().unwrap();
+        assert!(retained.manifest.version.as_ref() == Some(&version));
+    }
     let mut req = request(&workspace, "process-1");
     req.confirmed_version = Some(version.clone());
     let initial = store.sync_reply(&req, "pod-uid", 1500, 2000, 2).unwrap();

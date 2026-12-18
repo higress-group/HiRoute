@@ -116,6 +116,8 @@ impl ManagementSync {
             .as_mut()
             .expect("constructed version")
             .bundle_sha256 = digest.to_vec();
+        // Reject before cloning the complete candidate into the Gateway validator.
+        PgGatewaySnapshots::check_delivery_size(&manifest)?;
         let installer = hiroute_gateway::server::remote::bundle::BundleInstaller::new(
             self.store.workspace().clone(),
             self.clock.clone(),

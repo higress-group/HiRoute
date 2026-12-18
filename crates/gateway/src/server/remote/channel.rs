@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hiroute_control_protocol::bundles::MAX_CONTROL_RESPONSE_BYTES;
 use hiroute_control_protocol::v1::gateway_control_client::GatewayControlClient;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use tokio::sync::Mutex;
@@ -14,10 +15,6 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use zeroize::Zeroizing;
 
 use super::ControlPlaneOrigin;
-
-// Full SyncConfig snapshots can exceed tonic's 4 MiB default. Allow room for
-// large bundles while bounding each response buffer in the 1 GiB Gateway pod.
-const MAX_CONTROL_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Clones share one connection, including with other management RPC producers.
 /// Call `prepare` immediately before each RPC and retain its client for that call.

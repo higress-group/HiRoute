@@ -7,6 +7,19 @@ and standalone Gateway file calls keep their existing entry points.
 
 Gateway accepts up to 64 MiB of protobuf data per `GatewayControl` response.
 For `SyncConfig`, this includes the full bundle and all other response fields.
+Before advancing the active bundle, Management measures the protobuf target
+version and full bundle including their field framing. It reserves 4 KiB for
+lease renewal, deletion cursors, barriers and recovery metadata. A candidate
+over this budget leaves the active bundle unchanged. This does not renew a
+stale snapshot or bypass dependency checks.
+
+Management checks the final Full or Unchanged response before committing the
+session watermark. If necessary it sends a shorter contiguous deletion page
+with `has_more` and advances the cursor only through the offered prefix.
+If even one required barrier or the reset/recovery envelope cannot fit, the
+transaction rolls back. Both size failures return `RESOURCE_EXHAUSTED` and
+log `snapshot.sync.response_too_large` with the publish or reply stage.
+
 When the gRPC message header declares a larger size, Gateway returns
 `OUT_OF_RANGE` from the client call before allocating a buffer for that payload.
 

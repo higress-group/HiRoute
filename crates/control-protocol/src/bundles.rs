@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 
 use crate::v1::{BundleManifest, BundleVersion};
 
+/// Maximum protobuf message size for a GatewayControl response, excluding gRPC framing.
+pub const MAX_CONTROL_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn manifest_sha256(manifest: &BundleManifest) -> [u8; 32] {
     let mut canonical = manifest.clone();
     canonical.validity = None;

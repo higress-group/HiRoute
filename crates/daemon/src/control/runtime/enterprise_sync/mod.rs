@@ -281,6 +281,9 @@ fn report_sync_failure(stage: &'static str, error: &PortError) {
 
 fn status(stage: &'static str, error: PortError) -> Status {
     report_sync_failure(stage, &error);
+    if error.context == PgGatewaySnapshots::RESPONSE_TOO_LARGE {
+        return Status::resource_exhausted("snapshot exceeds the GatewayControl response budget");
+    }
     match error.code {
         PortErrorCode::PermissionDenied => {
             Status::permission_denied("snapshot identity/authority rejected")
@@ -298,6 +301,16 @@ fn status(stage: &'static str, error: PortError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_budget_failure_is_not_a_writer_retry_or_a_bad_gateway_request() {
+        let error = invalid(PgGatewaySnapshots::RESPONSE_TOO_LARGE);
+        assert!(!writer_pending(&error));
+        assert_eq!(
+            status("publish", error).code(),
+            tonic::Code::ResourceExhausted
+        );
+    }
 
     #[test]
     fn only_a_pending_control_writer_is_retryable() {
