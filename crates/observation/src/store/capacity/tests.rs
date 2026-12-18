@@ -5,6 +5,63 @@ fn due(store: &LocalObservationStore) {
     store.capacity.lock().next_due = Instant::now();
 }
 #[test]
+fn importable_retirement_has_already_committed_its_visibility_barrier() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_store(directory.path());
+    let fixture = Fixture::new("import-capacity");
+    let writer = writer(&store);
+    let channel = fact_channel(&fixture, 512 * 1024);
+    for event in request_facts(
+        &fixture,
+        "import-capacity",
+        finished("import-capacity"),
+        100,
+    ) {
+        assert!(matches!(
+            offer_fact(&writer, &channel, event),
+            crate::WriterCycleOutcome::Ack(_)
+        ));
+    }
+    store
+        .capacity_retire(
+            &mut store.connection.lock(),
+            fixture.workspace.as_str(),
+            fixture.session.as_str(),
+            fixture.request.as_str(),
+            1000,
+        )
+        .unwrap();
+    let db = store.connection.lock();
+    assert_eq!(
+        db.query_row(
+            "SELECT step FROM observation_capacity_pending_v5 WHERE workspace=?1 AND request=?2",
+            params![fixture.workspace.as_str(), fixture.request.as_str()],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(db.query_row("SELECT deleted_ms FROM observation_request_tombstones_v2 WHERE workspace_id=?1 AND request_id=?2", params![fixture.workspace.as_str(),fixture.request.as_str()], |row| row.get::<_, i64>(0)).unwrap(), 1000);
+    assert!(
+        !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM logical_requests WHERE workspace_id=?1 AND request_id=?2)",
+            params![fixture.workspace.as_str(), fixture.request.as_str()],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert!(LocalObservationStore::capacity_retirement_stage_is_known(0));
+    assert!(LocalObservationStore::capacity_retirement_stage_is_known(
+        (CLEANUP.len() + 2) as i64
+    ));
+    assert!(!LocalObservationStore::capacity_retirement_stage_is_known(
+        -1
+    ));
+    assert!(!LocalObservationStore::capacity_retirement_stage_is_known(
+        (CLEANUP.len() + 3) as i64
+    ));
+}
+#[test]
 fn default_twenty_gb_persists_positive_u64_and_explicit_disable() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(dir.path());

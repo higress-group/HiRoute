@@ -1,5 +1,6 @@
 import type { ConsoleIdentity, HostCapabilities, HostTransport } from './types.ts';
 import { browserCapabilities, linuxShellWindow } from './types.ts';
+import { safeDiagnosticCode } from '../error-code.ts';
 const SESSION_KEY = 'hiroute.console.session';
 const CONTEXT_KEY = 'hiroute.console.context';
 const API = '/api/console/v1';
@@ -59,7 +60,7 @@ export async function readConsoleSession(): Promise<ConsoleIdentity> {
   const identity = await request<ConsoleIdentity>('/session');
   if (!identity.session?.id || !['loopback', 'network_plaintext'].includes(identity.transport) || typeof identity.assets_available !== 'boolean') throw failure('RESPONSE_DATA_INVALID');
   transport = identity.transport;
-  capabilities = { ...browserCapabilities, platform: typeof identity.capabilities?.platform === 'string' ? identity.capabilities.platform : 'browser', diagnostic_directory: identity.capabilities?.diagnostic_directory, recovery_directory: identity.capabilities?.recovery_directory };
+  capabilities = { ...browserCapabilities, platform: typeof identity.capabilities?.platform === 'string' ? identity.capabilities.platform : 'browser', diagnostic_directory: identity.capabilities?.diagnostic_directory, recovery_directory: identity.capabilities?.recovery_directory, workstation_model_tools: identity.capabilities?.workstation_model_tools };
   return identity;
 }
 export async function logoutConsole(): Promise<void> { try { await request('/session', { method: 'DELETE' }); } finally { clearConsoleSession(); window.dispatchEvent(new Event(CONSOLE_EXPIRED_EVENT)); } }
@@ -73,6 +74,25 @@ export const consoleTransport: HostTransport = {
       // instead of turning an earlier request error into a startup failure.
       await readConsoleSession();
       return { state: 'ready', recovery_available: false } as T;
+    }
+    if (['workspace_content_capture_read', 'workspace_content_capture_set', 'workspace_upstream_capture_read', 'workspace_upstream_capture_set'].includes(command)) {
+      const action = command.endsWith('_read') ? 'read' : 'set';
+      const policy = command.startsWith('workspace_upstream_') ? 'upstream-capture' : 'content-capture';
+      return request<T>(`/workspace/${policy}/${action}`, { method: 'POST', body: JSON.stringify(args) }, true, false);
+    }
+    if (['workspace_capture_storage_read', 'workspace_capture_storage_set', 'workspace_capture_storage_cleanup'].includes(command)) {
+      const action = command.slice('workspace_capture_storage_'.length);
+      return request<T>(`/workspace/capture-storage/${action}`, { method: 'POST', body: JSON.stringify(args) }, true, false);
+    }
+    if (command === 'workspace_upstream_capture_attempts') {
+      const path = '/workspace/upstream-capture/attempts';
+      try {
+        return await request<T>(path, { method: 'POST', body: JSON.stringify({ ...args, encoding: 'base64' }) }, true, false);
+      } catch (error) {
+        // The prior management API rejects the additional encoding field.
+        if (safeDiagnosticCode(error, 'UPSTREAM_CAPTURE_UNAVAILABLE') !== 'REQUEST_INVALID') throw error;
+        return request<T>(path, { method: 'POST', body: JSON.stringify(args) }, true, false);
+      }
     }
     // Observation reads report a network interruption to their page owner.
     // Authentication failures still expire the session in request().

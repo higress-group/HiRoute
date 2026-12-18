@@ -34,7 +34,7 @@ function selectionGroups(editor: Editor, language: 'zh' | 'en'): SelectionGroup[
   }
 }
 
-export function replacementSlots(editor: Editor, options: Options, candidate: Candidate, language: 'zh' | 'en') {
+export function replacementSlots(editor: Editor, options: Options, candidate: Candidate | undefined, language: 'zh' | 'en') {
   const zh = language === 'zh';
   const names = new Map([
     ...(options.unavailable_candidates ?? []).map(value => [value.binding_id, value.display_name] as const),
@@ -42,7 +42,7 @@ export function replacementSlots(editor: Editor, options: Options, candidate: Ca
   ]);
   return selectionGroups(editor, language).flatMap(group => group.selections.map((selection, index) => {
     const label = `${group.name} · ${zh ? `第 ${index + 1} 位` : `Position ${index + 1}`}`;
-    const reason = group.selections.some(value => value.binding_id === candidate.binding_id)
+    const reason = !candidate ? '' : group.selections.some(value => value.binding_id === candidate.binding_id)
       ? (zh ? '此组已包含所选接入' : 'This group already uses the selected connection')
       : group.free && candidate.billing_class !== 'free'
         ? (zh ? '此位置仅限免费模型' : 'This position requires a free model')

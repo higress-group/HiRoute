@@ -50,6 +50,46 @@ impl ComputeManagementPreparedPreviewV2 {
     pub fn plan(&self) -> &TransactionPlanV1 {
         &self.plan
     }
+
+    /// Seal this exact reproduced preview after the host has checked its admission facts.
+    pub fn into_prepared_apply(
+        self,
+        request: ComputeConnectionApplyRequestV1,
+    ) -> Result<PreparedTransactionV1, ComputeManagementPlanningErrorV2> {
+        if request.idempotency_key.is_empty() {
+            return Err(ComputeManagementPlanningErrorV2::InvalidChange);
+        }
+        if !self.result.affected_plan_refs.is_empty()
+            && self
+                .result
+                .changes
+                .iter()
+                .any(|change| change.action == "remove" && change.resource_kind == "model_binding")
+        {
+            return Err(ComputeManagementPlanningErrorV2::RevisionConflict);
+        }
+        if self.result.spec != request.spec
+            || self.result.accept_digest != request.accept_digest
+            || self.result.expected_revisions != request.expected_revisions
+        {
+            return Err(ComputeManagementPlanningErrorV2::PreviewStale);
+        }
+        let apply = hiroute_application_api::ApplyRequestV1 {
+            schema_version: CHANGE_SPEC_SCHEMA_V1,
+            spec: request.spec,
+            accept_digest: request.accept_digest.clone(),
+            expected_revisions: request.expected_revisions,
+            idempotency_key: request.idempotency_key,
+            apply_capability: None,
+        };
+        PreparedTransactionV1::for_compute_management(
+            apply,
+            request.accept_digest,
+            self.plan,
+            self.discovery_guards,
+        )
+        .map_err(|_| ComputeManagementPlanningErrorV2::InvalidChange)
+    }
 }
 
 /// Admission-only discovery evidence. This value is never serialized into the ChangeSpec or
@@ -69,6 +109,7 @@ pub struct ComputeManagementPlanner<'a, C, R, S, I> {
     secrets: &'a S,
     protected_inputs: &'a I,
     workspace: WorkspaceId,
+    sealed_key_replacement: bool,
 }
 
 impl<'a, C, R, S, I> ComputeManagementPlanner<'a, C, R, S, I>
@@ -85,7 +126,21 @@ where
             secrets,
             protected_inputs: inputs,
             workspace: WorkspaceId::default(),
+            sealed_key_replacement: false,
         }
+    }
+
+    pub fn with_workspace(mut self, workspace: WorkspaceId) -> Self {
+        self.workspace = workspace;
+        self
+    }
+
+    /// The store admits a replacement from the sealed before/after source images.
+    /// Its generation lookup uses the current authority even when the intended
+    /// replacement binds the new secret to a different destination.
+    pub fn with_sealed_key_replacement(mut self) -> Self {
+        self.sealed_key_replacement = true;
+        self
     }
 
     pub fn preview(
@@ -270,37 +325,8 @@ where
         if request.idempotency_key.is_empty() {
             return Err(ComputeManagementPlanningErrorV2::InvalidChange);
         }
-        let reproduced = self.preview_saved_state(request.spec.desired_state.clone())?;
-        if !reproduced.result.affected_plan_refs.is_empty()
-            && reproduced
-                .result
-                .changes
-                .iter()
-                .any(|change| change.action == "remove" && change.resource_kind == "model_binding")
-        {
-            return Err(ComputeManagementPlanningErrorV2::RevisionConflict);
-        }
-        if reproduced.result.spec != request.spec
-            || reproduced.result.accept_digest != request.accept_digest
-            || reproduced.result.expected_revisions != request.expected_revisions
-        {
-            return Err(ComputeManagementPlanningErrorV2::PreviewStale);
-        }
-        let apply = hiroute_application_api::ApplyRequestV1 {
-            schema_version: CHANGE_SPEC_SCHEMA_V1,
-            spec: request.spec,
-            accept_digest: request.accept_digest.clone(),
-            expected_revisions: request.expected_revisions,
-            idempotency_key: request.idempotency_key,
-            apply_capability: None,
-        };
-        PreparedTransactionV1::for_compute_management(
-            apply,
-            request.accept_digest,
-            reproduced.plan,
-            reproduced.discovery_guards,
-        )
-        .map_err(|_| ComputeManagementPlanningErrorV2::InvalidChange)
+        self.preview_saved_state(request.spec.desired_state.clone())?
+            .into_prepared_apply(request)
     }
 
     pub fn prepare_subscription_maintenance_apply(
@@ -504,7 +530,7 @@ where
                     desired,
                     candidate,
                     &key_id,
-                    0,
+                    None,
                     input_slot,
                     discovery_guards,
                 )?;
@@ -581,7 +607,7 @@ where
                         desired,
                         &input,
                         &key_id,
-                        0,
+                        None,
                         slot,
                         discovery_guards,
                     )?;
@@ -605,7 +631,7 @@ where
                         desired,
                         &input,
                         key_id,
-                        *expected_generation,
+                        Some(&desired.credentials[index].credential),
                         slot,
                         discovery_guards,
                     )?;
@@ -718,7 +744,7 @@ where
         desired: &ComputeManagementSourceV2,
         input: &ComputeCandidateFactsV2,
         key_id: &str,
-        expected_generation: u64,
+        before: Option<&CredentialRefV1>,
         input_slot: &str,
         discovery_guards: &mut Vec<ComputePreparedDiscoveryGuardV1>,
     ) -> Result<(ComputeManagedCredentialV2, SecretMutationV1), ComputeManagementPlanningErrorV2>
@@ -727,6 +753,7 @@ where
         let destinations = desired
             .native_destinations()
             .map_err(|_| ComputeManagementPlanningErrorV2::InvalidCandidate)?;
+        let expected_generation = before.map_or(0, CredentialRefV1::generation);
         let reference = CredentialRefV1::new(
             key_id,
             format!("source/{}", desired.source_id),
@@ -736,7 +763,12 @@ where
             expected_generation,
         )
         .map_err(|_| ComputeManagementPlanningErrorV2::InvalidKeyEdit)?;
-        if self.secrets.generation(&reference)? != expected_generation {
+        let generation_reference = if self.sealed_key_replacement {
+            before.unwrap_or(&reference)
+        } else {
+            &reference
+        };
+        if self.secrets.generation(generation_reference)? != expected_generation {
             return Err(ComputeManagementPlanningErrorV2::CredentialConflict);
         }
         let secret = self.protected_inputs.read_secret(input_slot)?;

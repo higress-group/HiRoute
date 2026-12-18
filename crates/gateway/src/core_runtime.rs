@@ -10,6 +10,8 @@ pub use classification::{
 };
 #[path = "core_runtime/decision_history.rs"]
 mod decision_history;
+#[path = "core_runtime/local_mirrors.rs"]
+mod local_mirrors;
 #[path = "model_ir/mod.rs"]
 pub mod model_ir;
 #[path = "core_runtime/native_routing_view.rs"]
@@ -24,7 +26,7 @@ mod timing;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -53,9 +55,7 @@ use crate::content_ref::{
     ContentRef, compact_ingress_document_with_markers, externalize_model_request,
     model_content_refs, parse_ingress_document, scan_ingress_document,
 };
-use crate::context_hold::{
-    ContextHoldStore, ContextRequest, HoldCompletion, PreparedContext, prepare_context,
-};
+use crate::context_hold::{ContextHoldStore, ContextRequest, HoldCompletion, PreparedContext};
 use crate::replay::{ReplayError, ReplayManager, ReplayReader, ReplayStore, ReplayWriter};
 #[path = "core_runtime/credentials.rs"]
 mod credentials;
@@ -92,7 +92,10 @@ pub struct ProductionGatewayRuntime {
     context_holds: Arc<ContextHoldStore>,
     responses_reasoning: Arc<crate::responses_reasoning::ReasoningStore>,
     agent_turn_history: Arc<AgentTurnHistoryStore>,
-    replay: Option<ReplayManager>,
+    replay: Arc<OnceLock<Option<ReplayManager>>>,
+    mirror_gate: Option<Arc<local_mirrors::MirrorGate>>,
+    shared_mirrors_enabled: bool,
+    readiness_requires_publication: bool,
     executable_sha256: Option<Arc<str>>,
     capture_observation_content: bool,
 }
@@ -129,10 +132,47 @@ impl ProductionGatewayRuntime {
 
     /// Use the owning daemon's state layout as the Replay default.
     pub fn compose_with_replay_root(
-        mut ports: ProductionPorts,
+        ports: ProductionPorts,
         planner_inputs: Arc<dyn PlannerInputAuthority>,
         observation: Arc<GatewayObservation>,
         replay_root: Option<PathBuf>,
+    ) -> Self {
+        Self::compose_runtime(
+            ports,
+            planner_inputs,
+            observation,
+            OnceLock::from(ReplayManager::from_environment_with_root(replay_root).ok()),
+            false,
+        )
+    }
+
+    pub(super) fn compose_control_plane(ports: ProductionPorts) -> Self {
+        Self::compose_control_plane_with_observation(
+            ports,
+            Arc::new(GatewayObservation::disabled()),
+        )
+    }
+
+    pub(super) fn compose_control_plane_with_observation(
+        ports: ProductionPorts,
+        observation: Arc<GatewayObservation>,
+    ) -> Self {
+        // Cold remote startup has no local configuration or replay directory.
+        Self::compose_runtime(
+            ports,
+            Arc::new(PublicationPlannerInputAuthority),
+            observation,
+            OnceLock::new(),
+            true,
+        )
+    }
+
+    fn compose_runtime(
+        mut ports: ProductionPorts,
+        planner_inputs: Arc<dyn PlannerInputAuthority>,
+        observation: Arc<GatewayObservation>,
+        replay: OnceLock<Option<ReplayManager>>,
+        readiness_requires_publication: bool,
     ) -> Self {
         ports.credentials = Arc::new(ObservedCredentialResolver::new(Arc::clone(
             &ports.credentials,
@@ -140,6 +180,15 @@ impl ProductionGatewayRuntime {
         ports.runtime_state = Arc::new(ObservedRuntimeStateStore::new(Arc::clone(
             &ports.runtime_state,
         )));
+        let context_holds = ports
+            .shared_redis
+            .as_ref()
+            .map_or_else(ContextHoldStore::default, |redis| {
+                ContextHoldStore::default().with_shared_redis(Arc::clone(redis))
+            });
+        let responses_reasoning = Arc::new(crate::responses_reasoning::ReasoningStore::new(
+            ports.shared_redis.clone(),
+        ));
         let ports = Arc::new(ports);
         let publications = Arc::clone(&ports.publications);
         let connector = PingoraConnectorAdapter::new();
@@ -171,10 +220,13 @@ impl ProductionGatewayRuntime {
             execution,
             classifier_connector: connector,
             observation,
-            context_holds: Arc::new(ContextHoldStore::default()),
-            responses_reasoning: Default::default(),
+            context_holds: Arc::new(context_holds),
+            responses_reasoning,
             agent_turn_history: Arc::new(AgentTurnHistoryStore::default()),
-            replay: ReplayManager::from_environment_with_root(replay_root).ok(),
+            replay: Arc::new(replay),
+            mirror_gate: None,
+            shared_mirrors_enabled: true,
+            readiness_requires_publication,
             executable_sha256: None,
             capture_observation_content: true,
         }
@@ -207,12 +259,22 @@ impl ProductionGatewayRuntime {
         &self.authority
     }
 
+    fn replay_manager(&self) -> Option<&ReplayManager> {
+        self.replay
+            .get_or_init(|| ReplayManager::from_environment().ok())
+            .as_ref()
+    }
+
     pub fn catalog(&self) -> &GatewayCatalog {
         &self.catalog
     }
 
     pub fn ports(&self) -> &ProductionPorts {
         &self.ports
+    }
+
+    pub(crate) fn set_content_capture(&mut self, enabled: bool) {
+        self.capture_observation_content = enabled;
     }
 
     pub fn observation(&self) -> &Arc<GatewayObservation> {
@@ -244,6 +306,49 @@ impl GatewayLifecycle for ProductionGatewayRuntime {
 }
 
 impl ProductionGatewayRuntime {
+    pub(super) async fn reject_admission(
+        &self,
+        session: &mut dyn GatewaySession,
+        code: &'static str,
+    ) -> Result<SessionReuse, TransportError> {
+        let request = session.request_head()?;
+        if request.method == Method::GET
+            && request.path_and_query.split('?').next() == Some("/_hiroute/ready")
+        {
+            return self.write_readiness(session, true).await;
+        }
+        write_typed_error(session, StatusCode::SERVICE_UNAVAILABLE, code).await
+    }
+
+    async fn write_readiness(
+        &self,
+        session: &mut dyn GatewaySession,
+        admission_closed: bool,
+    ) -> Result<SessionReuse, TransportError> {
+        let publication = self.publications().pin();
+        let revision = publication
+            .as_ref()
+            .map(|publication| publication.publication_revision());
+        let publication_digest = publication
+            .as_ref()
+            .map(|publication| publication.payload_digest());
+        let ready =
+            !admission_closed && (!self.readiness_requires_publication || publication.is_some());
+        let body = serialize_body(serde_json::json!({
+            "schema_version": "hiroute.gateway.ready/v2",
+            "status": if ready { "ready" } else { "not_ready" },
+            "publication_revision": revision,
+            "publication_digest": publication_digest,
+            "executable_sha256": self.executable_sha256.as_deref(),
+        }))?;
+        let status = if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        write_response(session, status, body, None).await
+    }
+
     async fn process_request(
         &self,
         session: &mut dyn GatewaySession,
@@ -253,22 +358,30 @@ impl ProductionGatewayRuntime {
             .path_and_query
             .split_once('?')
             .map_or(request.path_and_query.as_ref(), |(path, _)| path);
+        if let Some(redis) = &self.ports.shared_redis {
+            redis.ensure_monitoring();
+        }
+        if request.method == Method::GET
+            && path == "/_hiroute/redis"
+            && (self.readiness_requires_publication || self.ports.shared_redis.is_some())
+        {
+            let status = self
+                .ports
+                .shared_redis
+                .as_ref()
+                .map_or_else(crate::shared_redis::RedisDiagnostics::local, |redis| {
+                    redis.diagnostics()
+                });
+            return write_response(
+                session,
+                StatusCode::OK,
+                serialize_body(serde_json::json!(status))?,
+                None,
+            )
+            .await;
+        }
         if request.method == Method::GET && path == "/_hiroute/ready" {
-            let publication = self.publications().pin();
-            let revision = publication
-                .as_ref()
-                .map(|publication| publication.publication_revision());
-            let publication_digest = publication
-                .as_ref()
-                .map(|publication| publication.payload_digest());
-            let body = serialize_body(serde_json::json!({
-                "schema_version": "hiroute.gateway.ready/v2",
-                "status": "ready",
-                "publication_revision": revision,
-                "publication_digest": publication_digest,
-                "executable_sha256": self.executable_sha256.as_deref(),
-            }))?;
-            return write_response(session, StatusCode::OK, body, None).await;
+            return self.write_readiness(session, false).await;
         }
         let authorization = inbound_authorization(path, &request.headers);
         let native_network = match self
@@ -354,6 +467,19 @@ impl ProductionGatewayRuntime {
             Ok(authenticated) => authenticated,
             Err(error) => return write_dispatch_error(session, error).await,
         };
+        let native_network = authenticated
+            .request_snapshot()
+            .map(|snapshot| Arc::clone(&snapshot.native_network))
+            .or(native_network);
+        #[cfg(feature = "e2e-test-control")]
+        if std::env::var("HIROUTE_E2E_ENTERPRISE_PIN_RECEIPTS").as_deref() == Ok("1")
+            && let Some(snapshot) = authenticated.request_snapshot()
+        {
+            eprintln!(
+                "enterprise request pinned bundle_revision={}",
+                snapshot.version.bundle_revision
+            );
+        }
         let budget = match self.execution.allocate_bound_stream_budget() {
             Ok(budget) => budget,
             Err(_) => {
@@ -366,7 +492,7 @@ impl ProductionGatewayRuntime {
                 .await;
             }
         };
-        let Some(replay_manager) = &self.replay else {
+        let Some(replay_manager) = self.replay_manager() else {
             return write_typed_error_phase(
                 session,
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -737,9 +863,12 @@ impl ProductionGatewayRuntime {
                 hold: prepared_hold,
                 native_user_unavailable,
                 retry_setup,
-            } = prepare_context(
+            } = crate::context_hold::shared_runtime::prepare_context(
                 &self.context_holds,
-                &self.observation.correlation_key(),
+                &authorized.request_snapshot().map_or_else(
+                    || self.observation.correlation_key(),
+                    |snapshot| snapshot.correlation_key(),
+                ),
                 &authorized,
                 ContextRequest {
                     ingress: protocol,
@@ -753,8 +882,12 @@ impl ProductionGatewayRuntime {
                             .starts_with(hiroute_domain::QODER_MODEL_BASE_PATH),
                     replay: &replay,
                 },
-                Instant::now(),
-            );
+                crate::ports::ExecutionScope::new(
+                    authorized.deadline(),
+                    session.cancellation_token(),
+                ),
+            )
+            .await;
             let current_input_origin_unverified = routing_view.origin_unverified()
                 || identity.input_origin_unverified(prepared_hold.as_ref());
             drop(identity_document);
@@ -782,6 +915,21 @@ impl ProductionGatewayRuntime {
                 Some((&request.headers, routing_view.projection())),
             );
             let _observation_guard = ObservationRequestGuard(request_observation.clone());
+            #[cfg(feature = "e2e-test-control")]
+            if authorized.request_snapshot().is_some()
+                && std::env::var("HIROUTE_E2E_ENTERPRISE_IDENTITY_RECEIPTS").as_deref() == Ok("1")
+            {
+                eprintln!(
+                    "enterprise identity {}",
+                    serde_json::json!({
+                        "schema_version":"hiroute.gateway.identity-receipt/v1",
+                        "request_id":request_observation.metadata().request_id,
+                        "session_id":request_observation.metadata().conversation_id,
+                        "provenance":request_observation.metadata().correlation_provenance,
+                        "keys":request_observation.shared_identity(),
+                    })
+                );
+            }
             request_observation.record_pipeline_stages(
                 parse_elapsed,
                 externalize_elapsed,
@@ -820,15 +968,18 @@ impl ProductionGatewayRuntime {
                     )
                     .await;
                 };
-                let capture_scope = self.context_holds.digest_key().and_then(|key| {
-                    decision_history::CaptureScope::authorized(
-                        &authorized,
-                        protocol,
-                        &identity,
-                        &key,
-                        prepared_hold.as_ref(),
-                    )
-                });
+                let capture_scope = self
+                    .context_holds
+                    .digest_key_for_request(&authorized)
+                    .and_then(|key| {
+                        decision_history::CaptureScope::authorized(
+                            &authorized,
+                            protocol,
+                            &identity,
+                            &key,
+                            prepared_hold.as_ref(),
+                        )
+                    });
                 set_phase(LocalPhase::History);
                 let tracking = match self
                     .begin_authorized_decision_history_after_handoff(
@@ -870,6 +1021,10 @@ impl ProductionGatewayRuntime {
                 let mut classification = Box::pin(self.classify_for_planner(
                     &strategy,
                     classification::ClassificationRequest {
+                        spending_request_id: Some(
+                            request_observation.metadata().request_id.as_str(),
+                        ),
+                        runtime_snapshot: authorized.request_snapshot().map(Arc::clone),
                         native_network: native_network.clone(),
                         admitted_network: None,
                         request: routing_request,
@@ -958,19 +1113,63 @@ impl ProductionGatewayRuntime {
                 }
             } else {
                 hold_ticket = prepared_hold
+                    .filter(|prepared| {
+                        prepared.shared.as_ref().is_none_or(|shared| {
+                            if shared.unusable {
+                                return false;
+                            }
+                            if !shared.degraded {
+                                return true;
+                            }
+                            let proven = prepared.ordered_mirror_continuity_proven(
+                                &canonical_request,
+                                &replay,
+                                &authorized.request_snapshot().map_or_else(
+                                    crate::runtime_fingerprint::FingerprintMode::default,
+                                    |snapshot| snapshot.fingerprint_mode(),
+                                ),
+                                Instant::now(),
+                            );
+                            crate::context_hold::shared_runtime::record_ordered_continuity(
+                                prepared.key(),
+                                proven,
+                            );
+                            proven
+                        })
+                    })
                     .and_then(|prepared| self.context_holds.commit(prepared, Instant::now()))
                     .map(Box::new);
+                if let Some(ticket) = hold_ticket.as_mut() {
+                    crate::context_hold::shared_runtime::publish_checkpoint(
+                        &self.context_holds,
+                        ticket,
+                    )
+                    .await;
+                }
                 None
             };
+            let capture_ticket = agent_turn_guard.as_ref().map(|guard| guard.ticket());
+            let inherited = capture_ticket
+                .and_then(|ticket| ticket.capture_inherited_input)
+                .filter(|&index| {
+                    input_capture_current.is_none_or(|current| index == current)
+                        && canonical_request
+                            .messages
+                            .get(index)
+                            .is_some_and(|message| message.role == model_ir::MessageRole::User)
+                });
+            let turn_anchor = capture_ticket
+                .filter(|ticket| {
+                    inherited.is_some()
+                        || ticket.new_turn && ticket.capture_inherited_input.is_none()
+                })
+                .map(|ticket| ticket.capture_turn_anchor.clone());
             request_observation.select_input_capture(
                 &canonical_request,
-                agent_turn_guard
-                    .as_ref()
-                    .and_then(|guard| guard.ticket().capture_input_start),
-                input_capture_current,
-                agent_turn_guard
-                    .as_ref()
-                    .map(|guard| guard.ticket().capture_turn_anchor.clone()),
+                capture_ticket.and_then(|ticket| ticket.capture_input_start),
+                inherited.or(input_capture_current),
+                turn_anchor,
+                inherited.is_some(),
             );
             request_observation.capture_request_async(&canonical_request, &replay);
             drop(routing_view);
@@ -1435,6 +1634,7 @@ impl ProductionGatewayRuntime {
                 );
             request_observation.bind_tool_id_projection(active_continuation.tool_id_projection());
             let response_delivery = active_continuation.clone();
+            let request_snapshot = authorized.request_snapshot().map(Arc::clone);
             let admission = BoundRequestAdmission {
                 route_binding,
                 accepted_response_body_plan: authorized.accepted_response_plan().body_plan.clone(),
@@ -1448,6 +1648,18 @@ impl ProductionGatewayRuntime {
                 .reader(&raw_body)
                 .map_err(|_| TransportError::Io("replay integrity failure".into()))?;
             let runtime_state_authority = crate::runtime::RuntimeStateAuthoritySignal::default();
+            let ordered_hold_output = hold_ticket
+                .as_mut()
+                .filter(|ticket| ticket.shared.is_some() && agent_turn_guard.is_none())
+                .map(|ticket| {
+                    ticket.response_proof_pending = true;
+                    let mut output = (**ticket).clone();
+                    output.response_proof_pending = false;
+                    output
+                });
+            if ordered_hold_output.is_some() {
+                request_observation.bind_hold_response(&budget);
+            }
             let route_context = ProductionRouteContext {
                 ingress: protocol,
                 context_holds: Arc::clone(&self.context_holds),
@@ -1466,6 +1678,7 @@ impl ProductionGatewayRuntime {
                 replay_disk_backed: replay.snapshot().disk_backed,
             };
             let seed = Arc::new(ProductionReplaySeedEnvelope::new(ProductionReplaySeed {
+                request_snapshot,
                 templates: prepared_templates,
                 native_network,
                 ingress: protocol,
@@ -1476,12 +1689,25 @@ impl ProductionGatewayRuntime {
                 route_context,
             }));
             let mut core_session = Box::new(ReplayBodySession {
+                response_deadline: admission.overall_deadline,
+                shared_history: agent_turn_guard.as_mut().and_then(|guard| {
+                    guard
+                        .shared_history
+                        .take()
+                        .map(|lease| PreparedHistoryWrite {
+                            lease,
+                            ticket: guard.ticket().clone(),
+                            attempted: false,
+                            deadline: admission.overall_deadline,
+                        })
+                }),
                 inner: session,
                 request_head,
                 request_body: Some(replay_reader),
                 budget: budget.clone(),
                 response_capture: AcceptedResponseCapture::new(request_observation.clone()),
                 response_started: false,
+                response_completed: false,
                 runtime_state_authority: runtime_state_authority.clone(),
                 continuation_scanner: active_continuation.scanner(),
             });
@@ -1510,6 +1736,12 @@ impl ProductionGatewayRuntime {
                 eprintln!("Gateway fixture execution failed: {error:?}");
             }
             let response_started = core_session.response_started;
+            let downstream_delivered = core_session.response_completed;
+            if let Some(prepared) = core_session.shared_history.take()
+                && let Some(guard) = agent_turn_guard.as_mut()
+            {
+                guard.shared_history = Some(prepared.lease);
+            }
             drop(core_session);
             let runtime_state_authority_failed =
                 !response_started && runtime_state_authority.failed();
@@ -1526,6 +1758,20 @@ impl ProductionGatewayRuntime {
                 )
             };
             set_phase(LocalPhase::History);
+            if downstream_delivered
+                && result.is_ok()
+                && !model_failed
+                && let Some(ticket) = ordered_hold_output.as_ref()
+            {
+                if let Some(evidence) = request_observation.finish_hold_response().await {
+                    self.context_holds
+                        .record_delivered_response(ticket, evidence, Instant::now());
+                }
+                crate::context_hold::shared_runtime::publish_completion(
+                    &self.context_holds,
+                    ticket,
+                );
+            }
             if let Some(mut guard) = agent_turn_guard.take() {
                 let tool_batch = guard
                     .tool_handoff
@@ -1591,12 +1837,20 @@ impl ProductionGatewayRuntime {
                         RequestCompletion {
                             terminal,
                             tool_batch,
+                            downstream_delivered,
                         },
                         Instant::now(),
                     )
                 {
                     if let Some(completed) = completed {
                         request_observation.agent_turn_finished(&completed);
+                    }
+                    if let Some(shared) = guard.shared_history.take() {
+                        let scope = crate::ports::ExecutionScope::new(
+                            Instant::now() + std::time::Duration::from_millis(500),
+                            tokio_util::sync::CancellationToken::new(),
+                        );
+                        shared.commit(guard.ticket(), &scope).await;
                     }
                     guard.disarm();
                 }
@@ -1799,6 +2053,7 @@ impl Drop for ObservationRequestGuard {
 }
 
 struct AgentTurnRequestGuard {
+    shared_history: Option<crate::agent_turn_history::SharedHistoryLease>,
     store: Arc<AgentTurnHistoryStore>,
     ticket: Option<AgentTurnTicket>,
     decision_deferred: bool,
@@ -1808,6 +2063,7 @@ struct AgentTurnRequestGuard {
 impl AgentTurnRequestGuard {
     fn new(store: Arc<AgentTurnHistoryStore>, ticket: AgentTurnTicket) -> Self {
         Self {
+            shared_history: None,
             store,
             ticket: Some(ticket),
             decision_deferred: false,
@@ -1842,14 +2098,24 @@ impl Drop for AgentTurnRequestGuard {
 }
 
 struct ReplayBodySession<'a> {
+    response_deadline: Instant,
+    shared_history: Option<PreparedHistoryWrite>,
     inner: &'a mut dyn GatewaySession,
     request_head: GatewayRequestHead,
     request_body: Option<ReplayReader>,
     budget: StreamBudget,
     response_capture: AcceptedResponseCapture,
     response_started: bool,
+    response_completed: bool,
     runtime_state_authority: crate::runtime::RuntimeStateAuthoritySignal,
     continuation_scanner: adapters::AcceptedResponseDeliveryScanner,
+}
+
+struct PreparedHistoryWrite {
+    lease: crate::agent_turn_history::SharedHistoryLease,
+    ticket: AgentTurnTicket,
+    attempted: bool,
+    deadline: Instant,
 }
 
 #[async_trait]
@@ -1922,11 +2188,59 @@ impl GatewaySession for ReplayBodySession<'_> {
         body: Bytes,
         end_stream: bool,
     ) -> Result<(), TransportError> {
+        if self.continuation_scanner.take_terminal_preparation()
+            && let Some(prepared) = self.shared_history.as_mut()
+            && !prepared.attempted
+        {
+            prepared.attempted = true;
+            let preparation_started = Instant::now();
+            let scope = crate::ports::ExecutionScope::new(
+                (Instant::now() + std::time::Duration::from_millis(200)).min(prepared.deadline),
+                self.inner.cancellation_token().child_token(),
+            );
+            let mut persisted = false;
+            if let Some(output) = self
+                .response_capture
+                .request()
+                .prepare_agent_turn_output(body.clone(), &scope)
+                .await
+            {
+                let request_id = self
+                    .response_capture
+                    .request()
+                    .metadata()
+                    .request_id
+                    .clone();
+                persisted = prepared
+                    .lease
+                    .prepare(&prepared.ticket, &request_id, output.into_parts(), &scope)
+                    .await;
+            }
+            #[cfg(all(unix, debug_assertions, feature = "e2e-test-control"))]
+            {
+                eprintln!(
+                    "prepared boundary {}",
+                    serde_json::json!({
+                        "request_id":self.response_capture.request().metadata().request_id,
+                        "persisted":persisted,"elapsed_ms":preparation_started.elapsed().as_millis(),
+                    })
+                );
+                if let Some(path) =
+                    super::test_control::observation_marker("response-terminal-prepared.pause")
+                {
+                    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+                    while path.exists() && Instant::now() < deadline {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
+            }
+            let _ = (persisted, preparation_started);
+        }
         let captured = body.clone();
-        let reasoning = end_stream
-            .then(adapters::take_reasoning_delivery)
-            .flatten()
-            .map(crate::responses_reasoning::ReasoningDelivery::register);
+        let reasoning = match end_stream.then(adapters::take_reasoning_delivery).flatten() {
+            Some(delivery) => Some(delivery.register().await),
+            None => None,
+        };
         #[cfg(all(unix, debug_assertions, feature = "e2e-test-control"))]
         if end_stream
             && super::test_control::observation_marker("response-final-write.fail")
@@ -1939,19 +2253,44 @@ impl GatewaySession for ReplayBodySession<'_> {
             self.inner.write_response_body(body, end_stream),
         )
         .await?;
-        if end_stream {
+        let completion = if end_stream {
+            let cancellation = self.inner.cancellation_token();
+            tokio::select! {
+                // A completed fact survives a later disconnect/deadline. The
+                // transport future only reads its existing local write receipt.
+                biased;
+                proof = self.inner.response_write_completion() => proof.ok().flatten(),
+                _ = tokio::time::sleep_until(self.response_deadline.into()) => None,
+                _ = cancellation.cancelled() => None,
+            }
+        } else {
+            None
+        };
+        if let Some(boundary) = completion {
+            self.response_completed = true;
             adapters::confirm_tool_handoff();
+            if let Some(prepared) = self.shared_history.as_mut() {
+                prepared.lease.confirm_prepared_delivery(boundary);
+            }
+        } else if end_stream {
+            self.response_capture.request().agent_turn_hop_unconfirmed();
         }
-        if let Some(delivery) = reasoning {
+        if let Some(delivery) = reasoning.filter(|_| completion.is_some()) {
             #[cfg(all(unix, debug_assertions, feature = "e2e-test-control"))]
             if let Some(path) = super::test_control::observation_marker("reasoning-delivery.pause")
             {
+                if path.exists()
+                    && let Some(paused) =
+                        super::test_control::observation_marker("reasoning-delivery.paused")
+                {
+                    let _ = std::fs::write(paused, b"");
+                }
                 let deadline = Instant::now() + std::time::Duration::from_secs(2);
                 while path.exists() && Instant::now() < deadline {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
             }
-            delivery.confirm();
+            delivery.confirm().await;
         }
         self.continuation_scanner
             .accept_bytes(&captured, Instant::now());

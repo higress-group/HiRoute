@@ -2,12 +2,13 @@
 use super::*;
 use crate::ports::{CredentialLease, KeySpendGuard};
 
-pub(super) fn reserve(
+pub(super) async fn reserve(
     credential: Option<&CredentialLease>,
     ir: &crate::server::core_runtime::model_ir::ModelRequestIRV1,
     profile: &CandidateProtocolProfile,
     stable_target: &str,
     expected_profile_digest: &str,
+    scope: &crate::ports::ExecutionScope,
 ) -> Result<Option<KeySpendGuard>, Arc<str>> {
     let currency = credential
         .map(CredentialLease::spending_currency)
@@ -38,19 +39,19 @@ pub(super) fn reserve(
     } else {
         None
     };
-    credential
-        .map(|lease| lease.reserve_spending(spend_estimate.as_ref()))
-        .transpose()
-        .map(Option::flatten)
-        .map_err(|error| match error {
-            hiroute_domain::KeyBudgetGateErrorV1::Authority(_) => {
-                Arc::from(MATERIALIZATION_AUTHORITY_FAILED)
-            }
-            _ => Arc::from(MATERIALIZATION_CREDENTIAL_EXHAUSTED),
-        })
+    let result = match credential {
+        Some(lease) => lease.reserve_spending(spend_estimate.as_ref(), scope).await,
+        None => Ok(None),
+    };
+    result.map_err(|error| match error {
+        hiroute_domain::KeyBudgetGateErrorV1::Authority(_) => {
+            Arc::from(MATERIALIZATION_AUTHORITY_FAILED)
+        }
+        _ => Arc::from(MATERIALIZATION_CREDENTIAL_EXHAUSTED),
+    })
 }
 
-pub(super) fn settle(
+pub(super) async fn settle(
     spending: Option<&KeySpendGuard>,
     facts: &ProviderClassificationFacts,
     completion: &ProviderAttemptCompletion,
@@ -80,6 +81,6 @@ pub(super) fn settle(
         } else {
             Settlement::Unknown
         };
-        spending.settle(settlement);
+        spending.settle(settlement).await;
     }
 }

@@ -1,0 +1,8 @@
+instance {
+  namespace: "hiroute"
+  service_account: "hiroute-gateway"
+  pod_name: "gateway-0"
+  pod_uid: "sample-pod-uid"
+  process_epoch: "00000000000000000000000000000001"
+}
+workspace_id: "sample-workspace"

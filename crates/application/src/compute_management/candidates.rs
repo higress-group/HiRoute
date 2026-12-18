@@ -32,6 +32,16 @@ impl TrustedComputeCandidateRegistry {
         Self::default()
     }
 
+    /// The trusted producer retires the facts when it releases or evicts its reference.
+    pub fn remove_compute_candidate(&self, candidate_ref: &str) -> PortResult<()> {
+        self.state
+            .write()
+            .map_err(|_| unavailable("compute.candidate.registry.write"))?
+            .entries
+            .remove(candidate_ref);
+        Ok(())
+    }
+
     fn read(&self) -> PortResult<std::sync::RwLockReadGuard<'_, CandidateRegistryState>> {
         self.state
             .read()

@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 
+import { Disclosure } from '../../ui';
+import type { ManagedSource } from '../models/types';
 import { canSave, checkStatusText, saveIntent, statusText } from './model';
 import type { SubscriptionCandidate, SubscriptionCheckResult, SubscriptionSaveIntent } from './types';
 
@@ -59,5 +61,23 @@ export function Subscriptions({ candidates, checkResults = {}, language, busy = 
         </div>
       </article>;
     })}
+  </section>;
+}
+
+export function SubscriptionCheckReview({ language, source }: { language: 'zh' | 'en'; source?: ManagedSource }) {
+  const text = (zh: string, en: string) => language === 'zh' ? zh : en;
+  return <section className="oc-scan-detail" aria-label={text('订阅来源', 'Subscription sources')}>
+    <div className="oc-status-row"><div className="row-main"><strong>{source?.display_name ?? text('订阅检查与模型', 'Subscription check and models')}</strong><p>{text('当前授权与检查状态未知。', 'Current access and check status are unknown.')}</p></div></div>
+    <Disclosure label={text('凭据与检查详情', 'Credential and check details')} language={language}>
+      <dl><dt>{text('保存的接入', 'Saved connection')}</dt><dd>{source?.display_name ?? text('尚未读取', 'Unavailable')}</dd><dt>{text('凭据验证', 'Credential verification')}</dt><dd>{text('未知', 'Unknown')}</dd><dt>{text('模型目录', 'Model directory')}</dt><dd>{text('尚未读取', 'Unavailable')}</dd></dl>
+    </Disclosure>
+    <p className="oc-meta">{text('选择要通过这项订阅接入的模型。', 'Choose models to connect through this subscription.')}</p>
+    <div className="native-list v3-catalog">{source?.models.map(model => <label className="check-row" key={model.binding_id}>
+      <input type="checkbox" disabled checked />
+      <div><strong>{model.display_name}</strong><span>{model.upstream_model_id} · {text('已保存', 'Saved')}</span></div>
+    </label>)}</div>
+    {!source?.models.length && <p className="field-help" role="status">{text('当前可接入的模型未知。', 'Connectable models are unknown.')}</p>}
+    <p className="field-help">{text('此管理服务不提供订阅检查与保存。', 'This management service does not provide subscription checking or saving.')}</p>
+    <div className="task-actions"><button className="btn" type="button" disabled>{text('检查订阅', 'Check subscription')}</button><button className="btn btn-primary" type="button" disabled>{text('保存接入', 'Save connection')}</button></div>
   </section>;
 }

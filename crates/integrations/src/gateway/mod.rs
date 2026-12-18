@@ -9,20 +9,22 @@
 use hiroute_domain::{
     CONVERSATION_CONTENT_PORT_DIGEST_V2, CONVERSATION_CONTENT_SCHEMA_V2,
     ConversationContentEnvelopeV1 as ProductContentEnvelopeV2, EXECUTION_FACT_PORT_DIGEST_V2,
-    EXECUTION_FACT_SCHEMA_V2, ExecutionFactEnvelopeV1 as ProductExecutionEnvelopeV1,
-    LIFECYCLE_FACT_PORT_DIGEST_V2, LIFECYCLE_FACT_SCHEMA_V2,
-    LifecycleFactEnvelopeV2 as ProductLifecycleEnvelopeV2, ObservationAckV2 as ProductAckV2,
-    ObservationFeedback, ObservationGapHeartbeatV1 as ProductGapHeartbeatV1,
-    ObservationNackV1 as ProductNackV1,
+    EXECUTION_FACT_PORT_DIGEST_WITH_CONTENT_CAPTURE,
+    EXECUTION_FACT_PORT_DIGEST_WITH_FAILURE_REASON, EXECUTION_FACT_SCHEMA_V2,
+    ExecutionFactEnvelopeV1 as ProductExecutionEnvelopeV1, LIFECYCLE_FACT_PORT_DIGEST_V2,
+    LIFECYCLE_FACT_SCHEMA_V2, LifecycleFactEnvelopeV2 as ProductLifecycleEnvelopeV2,
+    ObservationAckV2 as ProductAckV2, ObservationFeedback,
+    ObservationGapHeartbeatV1 as ProductGapHeartbeatV1, ObservationNackV1 as ProductNackV1,
 };
 use hiroute_gateway::server::core_runtime::observation::{
     CONVERSATION_CONTENT_PORT_DIGEST, CONVERSATION_CONTENT_SCHEMA,
     ConversationContentEnvelopeV1 as GatewayContentEnvelopeV2, EXECUTION_FACT_PORT_DIGEST,
     EXECUTION_FACT_SCHEMA, ExecutionFactEnvelopeV1 as GatewayExecutionEnvelopeV2,
-    LIFECYCLE_FACT_PORT_DIGEST, LIFECYCLE_FACT_SCHEMA,
+    ExecutionFactV1 as GatewayExecutionFactV1, LIFECYCLE_FACT_PORT_DIGEST, LIFECYCLE_FACT_SCHEMA,
     LifecycleFactEnvelopeV1 as GatewayLifecycleEnvelopeV2, OBSERVATION_GAP_HEARTBEAT_SCHEMA,
     ObservationAckV2 as GatewayAckV2, ObservationGapHeartbeatV1 as GatewayGapHeartbeatV1,
-    ObservationNackV1 as GatewayNackV1,
+    ObservationNackV1 as GatewayNackV1, PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST,
+    PRE_FAILURE_REASON_EXECUTION_FACT_PORT_DIGEST,
 };
 use hiroute_gateway::server::publication::GatewayPublicationSnapshotV3;
 use serde_json::{Map, Value};
@@ -60,8 +62,27 @@ pub fn project_execution_payload(
     payload: &[u8],
 ) -> Result<ProductExecutionEnvelopeV1, GatewayProjectionError> {
     let gateway: GatewayExecutionEnvelopeV2 = decode(payload)?;
+    let has_capture_evidence = matches!(
+        &gateway.fact,
+        GatewayExecutionFactV1::RequestFinished {
+            content_capture_enabled: Some(_),
+            ..
+        }
+    );
+    let has_failure_reason = matches!(
+        &gateway.fact,
+        GatewayExecutionFactV1::RequestFinished {
+            failure_reason: Some(_),
+            ..
+        }
+    );
     if gateway.schema_version != EXECUTION_FACT_SCHEMA
-        || gateway.schema_digest != EXECUTION_FACT_PORT_DIGEST
+        || !(gateway.schema_digest == EXECUTION_FACT_PORT_DIGEST
+            || (gateway.schema_digest == PRE_FAILURE_REASON_EXECUTION_FACT_PORT_DIGEST
+                && !has_failure_reason)
+            || (gateway.schema_digest == PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST
+                && !has_capture_evidence
+                && !has_failure_reason))
     {
         return Err(GatewayProjectionError::UnsupportedSchema);
     }
@@ -75,7 +96,16 @@ pub fn project_execution_payload(
     );
     object.insert(
         "schema_digest".into(),
-        Value::String(EXECUTION_FACT_PORT_DIGEST_V2.into()),
+        Value::String(
+            if has_failure_reason {
+                EXECUTION_FACT_PORT_DIGEST_WITH_FAILURE_REASON
+            } else if has_capture_evidence {
+                EXECUTION_FACT_PORT_DIGEST_WITH_CONTENT_CAPTURE
+            } else {
+                EXECUTION_FACT_PORT_DIGEST_V2
+            }
+            .into(),
+        ),
     );
     let mut trust = Map::new();
     for field in [

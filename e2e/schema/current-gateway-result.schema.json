@@ -38,7 +38,7 @@
       "maxLength": 71
     },
     "aggregate_port_digest": {
-      "const": "sha256:5c42ebbd44a6b5697ae6b08a42744d6ce9fb7bd40bb7fa7d4c663c696abf9e78"
+      "const": "sha256:ac1ff18fafaf053b1431135732fc26116dc2d798ff1f2ee41e1d47e10bb05e0a"
     },
     "schema_digests": {
       "type": "object",

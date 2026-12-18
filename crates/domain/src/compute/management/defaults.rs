@@ -237,3 +237,43 @@ impl ComputeManagementMutation {
         }
     }
 }
+
+/// Shared storage-independent transition. SQLite and enterprise PostgreSQL keep
+/// changed model declarations conservative without inventing new default policy.
+pub fn management_defaults_after(
+    mutation: &ComputeManagementMutation,
+    before: &SourceDefaultPreferencesV1,
+) -> SourceDefaultPreferencesV1 {
+    if let Some((_, after)) = mutation.preferences() {
+        return after.clone();
+    }
+    let mut values = before.clone();
+    values.retain(|binding, _| {
+        mutation
+            .desired()
+            .is_some_and(|s| s.models.iter().any(|m| &m.binding_id == binding))
+    });
+    // V2 did not express a reset. Explicitly changed declarations cannot inherit a V3 default.
+    for model in mutation.desired().into_iter().flat_map(|s| &s.models) {
+        let old = mutation
+            .expected()
+            .and_then(|s| s.models.iter().find(|m| m.binding_id == model.binding_id));
+        if let Some(fields) = values.get_mut(&model.binding_id) {
+            use crate::{ModelDefaultFieldV1::*, ModelDefaultPreferenceV1::PreserveSaved};
+            macro_rules! changed {
+                ($field:ident, $key:ident) => {
+                    if old.is_none_or(|old| old.capabilities.$field != model.capabilities.$field) {
+                        fields.insert($key, PreserveSaved);
+                    }
+                };
+            }
+            changed!(tool, Tool);
+            changed!(vision, Vision);
+            changed!(streaming, Streaming);
+            changed!(context_tokens, ContextTokens);
+            changed!(max_output_tokens, MaxOutputTokens);
+            changed!(native_reasoning, NativeReasoning);
+        }
+    }
+    values
+}

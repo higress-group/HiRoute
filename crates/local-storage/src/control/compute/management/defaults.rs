@@ -60,38 +60,8 @@ pub(super) fn after(
     workspace: &WorkspaceId,
     mutation: &ComputeManagementMutation,
 ) -> PortResult<SourceDefaultPreferencesV1> {
-    if let Some((_, after)) = mutation.preferences() {
-        return Ok(after.clone());
-    }
-    let mut values = read(connection, workspace, mutation.source_id())?;
-    values.retain(|binding, _| {
-        mutation
-            .desired()
-            .is_some_and(|s| s.models.iter().any(|m| &m.binding_id == binding))
-    });
-    // V2 did not express a reset. Explicitly changed declarations cannot inherit a V3 default.
-    for model in mutation.desired().into_iter().flat_map(|s| &s.models) {
-        let old = mutation
-            .expected()
-            .and_then(|s| s.models.iter().find(|m| m.binding_id == model.binding_id));
-        if let Some(fields) = values.get_mut(&model.binding_id) {
-            use hiroute_domain::{ModelDefaultFieldV1::*, ModelDefaultPreferenceV1::PreserveSaved};
-            macro_rules! changed {
-                ($field:ident, $key:ident) => {
-                    if old.is_none_or(|old| old.capabilities.$field != model.capabilities.$field) {
-                        fields.insert($key, PreserveSaved);
-                    }
-                };
-            }
-            changed!(tool, Tool);
-            changed!(vision, Vision);
-            changed!(streaming, Streaming);
-            changed!(context_tokens, ContextTokens);
-            changed!(max_output_tokens, MaxOutputTokens);
-            changed!(native_reasoning, NativeReasoning);
-        }
-    }
-    Ok(values)
+    let before = read(connection, workspace, mutation.source_id())?;
+    Ok(hiroute_domain::management_defaults_after(mutation, &before))
 }
 
 pub(super) fn stage(

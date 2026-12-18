@@ -1,4 +1,5 @@
 //! Content-only queue admission and workspace ownership. No durable IO is done here.
+use super::super::ContentAdmission;
 use super::*;
 use crate::replay::{OverflowFactory, OverflowQuota, OverflowStats, OverflowWriter};
 use std::sync::OnceLock;
@@ -81,16 +82,19 @@ pub(crate) struct ContentResources {
     pub(super) drain_peak: AtomicUsize,
     pub(super) io_failures: AtomicUsize,
     pub(super) integrity_failures: AtomicUsize,
-    pub(super) loss_wake_queued: AtomicBool,
 }
 
 use std::sync::atomic::AtomicBool;
 
 impl ContentResources {
     pub(super) fn new(limits: ContentQueueLimits) -> Arc<Self> {
+        Self::with_quota(limits, OverflowQuota::new(limits.disk))
+    }
+
+    pub(super) fn with_quota(limits: ContentQueueLimits, quota: Arc<OverflowQuota>) -> Arc<Self> {
         Arc::new(Self {
             limits,
-            quota: OverflowQuota::new(limits.disk),
+            quota,
             slots: AtomicUsize::new(0),
             control_bytes: AtomicUsize::new(0),
             progress_busy: AtomicBool::new(false),
@@ -105,7 +109,6 @@ impl ContentResources {
             drain_peak: AtomicUsize::new(0),
             io_failures: AtomicUsize::new(0),
             integrity_failures: AtomicUsize::new(0),
-            loss_wake_queued: AtomicBool::new(false),
         })
     }
 
@@ -324,6 +327,7 @@ impl ContentPublishFailure {
 struct SequenceOwner {
     shared: Arc<ProducerShared>,
     sequence: u64,
+    bundle_version: Option<Arc<super::super::super::wal::WalBundleVersion>>,
     armed: bool,
 }
 
@@ -335,6 +339,7 @@ impl Drop for SequenceOwner {
                 &self.shared,
                 self.sequence,
                 ObservationLossReason::SinkFailed,
+                self.bundle_version.clone(),
             );
         }
     }
@@ -426,6 +431,7 @@ impl ByteBoundedObservationProducer {
         })
     }
 
+    #[cfg(test)]
     pub(in super::super) async fn publish_content<F>(
         &self,
         timing: Option<super::super::super::latency::RequestLatency>,
@@ -438,10 +444,44 @@ impl ByteBoundedObservationProducer {
     where
         F: FnOnce(ObservationSequenceStamp) -> Result<Vec<u8>, serde_json::Error>,
     {
+        self.publish_content_in_bundle(
+            timing,
+            ContentAdmission {
+                estimate,
+                background,
+                control,
+            },
+            spool,
+            None,
+            build,
+        )
+        .await
+    }
+
+    pub(in super::super) async fn publish_content_in_bundle<F>(
+        &self,
+        timing: Option<super::super::super::latency::RequestLatency>,
+        admission: ContentAdmission,
+        spool: &Arc<ContentSpool>,
+        bundle_version: Option<Arc<super::super::super::wal::WalBundleVersion>>,
+        build: F,
+    ) -> Result<(), ContentPublishFailure>
+    where
+        F: FnOnce(ObservationSequenceStamp) -> Result<Vec<u8>, serde_json::Error>,
+    {
+        let ContentAdmission {
+            estimate,
+            background,
+            control,
+        } = admission;
         let resources = self.shared.content.as_ref().expect("Content producer");
-        let estimate = estimate.max(CONTENT_RECORD_BYTES);
         let timing_bytes = usize::from(timing.is_some()) * 64;
-        let descriptor_bytes = CONTENT_RECORD_BYTES + timing_bytes;
+        let descriptor_bytes = (CONTENT_RECORD_BYTES + timing_bytes).saturating_add(
+            bundle_version
+                .as_ref()
+                .map_or(0, |version| version.accounted_bytes()),
+        );
+        let estimate = estimate.max(descriptor_bytes);
         // An envelope is nonempty. Without backing, its descriptor must leave
         // room for payload; with backing, the descriptor itself must fit.
         // This intrinsic refusal cannot be repaired by draining queue credit.
@@ -449,8 +489,12 @@ impl ByteBoundedObservationProducer {
             || (descriptor_bytes == resources.limits.bytes && !(background && spool.can_spill()))
         {
             drop(timing.map(|timing| timing.record()));
-            let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
-            self.restore_and_drop(sequence, ObservationLossReason::EventTooLarge);
+            let sequence = self.reserve_sequence(bundle_version.as_deref());
+            self.restore_and_drop(
+                sequence,
+                ObservationLossReason::EventTooLarge,
+                bundle_version.clone(),
+            );
             return Err(ContentPublishFailure::Capacity);
         }
         let class = if control {
@@ -500,20 +544,22 @@ impl ByteBoundedObservationProducer {
             drop(scratch);
             if !background {
                 drop(timing.map(|timing| timing.record()));
-                self.declare_work_loss();
+                self.declare_work_loss(bundle_version.clone());
                 return Err(ContentPublishFailure::Capacity);
             }
             notified.await;
         };
-        let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let sequence = self.reserve_sequence(bundle_version.as_deref());
         let mut sequence_owner = SequenceOwner {
             shared: Arc::clone(&self.shared),
             sequence,
+            bundle_version: bundle_version.clone(),
             armed: true,
         };
         let stamp = ObservationSequenceStamp {
             identity: self.identity.clone(),
             sequence,
+            bundle_version,
             loss_watermark: None,
         };
         let payload = build(stamp.clone()).map_err(|_| ContentPublishFailure::Encoding)?;

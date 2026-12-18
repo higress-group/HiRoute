@@ -14,6 +14,13 @@ pub(crate) fn dispatch(
     let Some(price_port) = ports.prices.as_ref() else {
         return failed(ErrorCode::DaemonUnavailable, request.request_id);
     };
+    if matches!(
+        request.operation_id.as_str(),
+        "PreviewPriceOverrideChange" | "ApplyPriceOverrideChange"
+    ) && !price_port.price_mutations_available()
+    {
+        return failed(ErrorCode::CapabilityUnavailable, request.request_id);
+    }
     if request.operation_id == "ApplyPriceOverrideChange" {
         return apply(service, request);
     }
@@ -73,10 +80,10 @@ pub(crate) fn dispatch(
         }) else {
             return failed(ErrorCode::Internal, request.request_id);
         };
-        let edit_context = (target.valuation_kind
-            == hiroute_domain::PriceValuationKindV1::ApiEquivalent
-            || (source_origin != hiroute_domain::SourceOrigin::Cpa
-                && binding.billing_class != hiroute_domain::BillingClass::Subscription))
+        let edit_context = (price_port.price_mutations_available()
+            && (target.valuation_kind == hiroute_domain::PriceValuationKindV1::ApiEquivalent
+                || (source_origin != hiroute_domain::SourceOrigin::Cpa
+                    && binding.billing_class != hiroute_domain::BillingClass::Subscription)))
             .then(|| PriceEditContextV1 {
                 target_locator: PriceTargetLocatorV1::Binding {
                     binding_id: binding.binding_id.clone(),
@@ -122,7 +129,7 @@ fn apply(service: &ApplicationService, request: LocalControlRequestV2) -> Machin
     };
     let ports = service.ports.as_ref().expect("dispatch checked ports");
     match ports.control.operation_for_idempotency(
-        &hiroute_domain::WorkspaceId::default(),
+        &ports.workspace_id,
         hiroute_application_api::PrincipalKind::InteractiveUser,
         "ApplyPriceOverrideChange",
         &payload.idempotency_key,

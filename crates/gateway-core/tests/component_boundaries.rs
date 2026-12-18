@@ -200,6 +200,8 @@ fn new_exchange(
         plain_target("127.0.0.1:18080".parse().unwrap(), 1),
         transport,
         PreparedAttemptHttpRequest {
+            send_commit: None,
+            send_guard: None,
             network_route: None,
             head: PreparedRequestHead {
                 method: Method::POST,

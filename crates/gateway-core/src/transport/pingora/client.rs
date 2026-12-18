@@ -14,6 +14,7 @@ pub struct PingoraClientSession {
     connected: Option<ConnectedPingoraSession>,
     request_head_written: bool,
     response_eos_emitted: bool,
+    response_observer: Option<Arc<dyn crate::runtime::attempt::AttemptResponseObserver>>,
 }
 
 struct ConnectedPingoraSession {

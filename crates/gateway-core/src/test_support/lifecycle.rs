@@ -357,6 +357,8 @@ impl ProviderRuntimePort for PassthroughBootstrapProvider {
         let lease = context.leases.acquire().map_err(string_error)?;
         Ok((
             PreparedAttemptHttpRequest {
+                send_commit: None,
+                send_guard: None,
                 network_route: None,
                 head: PreparedRequestHead {
                     method: logical.head.method.clone(),
@@ -483,7 +485,7 @@ impl ProviderRuntimePort for PassthroughBootstrapProvider {
         })
     }
 
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         _state: &mut Self::AttemptState,
         _readiness: Option<&mut Self::Readiness>,

@@ -44,6 +44,7 @@ fn execution_record_growth_leaves_room_for_the_next_tool_request() {
                 AgentTurnStatus::Completed,
                 vec![execution("model", "profile", "regular", &id)],
                 RequestCompletion {
+                    downstream_delivered: true,
                     terminal: false,
                     tool_batch: Some(batch),
                 },

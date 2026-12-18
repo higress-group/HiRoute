@@ -6,6 +6,9 @@
 //! durable saga journal; no code claims an ACID transaction across SQLite files or managed
 //! artifacts.
 
+#[cfg(test)]
+extern crate self as hiroute_local_storage;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -13,6 +16,7 @@ pub mod agents;
 pub mod backup;
 pub mod control;
 pub mod migrations;
+pub mod offline_import;
 mod physical_read_stamp;
 pub mod runtime;
 pub mod secrets;

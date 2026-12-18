@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hiroute-pg-runtime-config
+  namespace: {{ .Release.Namespace | quote }}
+data:
+  runtime.json: |
+    {{- include "hiroute.pgConfig" (dict "root" . "role" "runtime") | nindent 4 }}
+{{- with .Values.bootstrap.runId }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hiroute-pg-migration-config-{{ . }}
+  namespace: {{ $.Release.Namespace | quote }}
+data:
+  migration.json: |
+    {{- include "hiroute.pgConfig" (dict "root" $ "role" "migration") | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hiroute-bootstrap-{{ . }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $.Values.bootstrap.activeDeadlineSeconds }}
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "hiroute.appPodSecurity" $ | nindent 8 }}
+      {{- include "hiroute.imagePullSecrets" $ | trim | nindent 6 }}
+      containers:
+        - name: bootstrap
+          image: {{ $.Values.management.image | quote }}
+          imagePullPolicy: {{ $.Values.management.imagePullPolicy }}
+          securityContext:
+            {{- include "hiroute.containerSecurity" $ | nindent 12 }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              /usr/local/bin/hiroute-management-db --config /run/pg-migration-config/migration.json bootstrap-control --runtime-role {{ $.Values.postgresql.runtimeRole }}
+              /usr/local/bin/hiroute-management-db --config /run/pg-migration-config/migration.json bootstrap-observation --runtime-role {{ $.Values.postgresql.runtimeRole }}
+              exec /usr/local/bin/hiroute-management-db --config /run/pg-config/runtime.json probe
+          resources:
+            {{- toYaml $.Values.management.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "hiroute.pgRuntimeMounts" $ | nindent 12 }}
+            - {name: tmp, mountPath: /tmp}
+            - {name: pg-migration, mountPath: /run/pg-migration, readOnly: true}
+            - {name: pg-migration-config, mountPath: /run/pg-migration-config, readOnly: true}
+      volumes:
+        {{- include "hiroute.pgRuntimeVolumes" $ | nindent 8 }}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: pg-migration
+          secret:
+            secretName: {{ $.Values.postgresql.migrationSecret | quote }}
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: pg-migration-config
+          configMap: {name: hiroute-pg-migration-config-{{ . }}}
+{{- end }}

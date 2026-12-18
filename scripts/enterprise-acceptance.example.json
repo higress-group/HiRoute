@@ -1,0 +1,41 @@
+{
+  "schema": "hiroute.enterprise-acceptance-input/v1",
+  "source_sha": "REPLACE_WITH_FINAL_FROZEN_40_HEX_SOURCE",
+  "cli": "/opt/hiroute-management/hiroute",
+  "management_runtime": "/run/hiroute-management",
+  "employee_token_file": "/run/private/employee-model-key",
+  "workspace": "enterprise/main",
+  "plan_id": "REPLACE_FROM_PLAN_OPERATION",
+  "binding_id": "REPLACE_FROM_SAVED_SOURCE",
+  "native_model": "REPLACE_WITH_ACTUAL_UPSTREAM_MODEL",
+  "model_alias": "REPLACE_FROM_ACTIVE_EMPLOYEE_PUBLICATION",
+  "publication_revision": "REPLACE_FROM_ACTIVE_PUBLICATION",
+  "publication_record_digest": "REPLACE_FROM_EMPLOYEE_RECEIPT_PUBLICATION_DIGEST",
+  "gateway_payload_digest": "REPLACE_FROM_EMPLOYEE_RECEIPT_GATEWAY_PUBLICATION_DIGEST",
+  "grant_id": "REPLACE_FROM_EMPLOYEE_GRANT_RECEIPT",
+  "grant_generation": 1,
+  "currency": "USD",
+  "max_output_tokens": 64,
+  "clock_skew_ms": 1000,
+  "query_timeout_seconds": 10,
+  "request_timeout_seconds": 120,
+  "settlement_timeout_seconds": 60,
+  "gateways": [
+    {
+      "origin": "http://127.0.0.1:18417",
+      "execution_producer": {
+        "producer_id": "REPLACE_FROM_TRUSTED_REGISTRATION_A",
+        "producer_epoch": "REPLACE_WITH_A_ORIGINAL_EPOCH",
+        "stream_id": "REPLACE_WITH_A_ORIGINAL_STREAM"
+      }
+    },
+    {
+      "origin": "http://127.0.0.1:18418",
+      "execution_producer": {
+        "producer_id": "REPLACE_FROM_TRUSTED_REGISTRATION_B",
+        "producer_epoch": "REPLACE_WITH_B_ORIGINAL_EPOCH",
+        "stream_id": "REPLACE_WITH_B_ORIGINAL_STREAM"
+      }
+    }
+  ]
+}

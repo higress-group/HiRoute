@@ -43,28 +43,29 @@ pub(super) fn bind_current(
         .map_or(execution.credential_destination_ref.as_str(), |target| {
             target.credential_destination_ref.as_str()
         });
-    let current = ports
-        .credentials
-        .current_credential_refs(CredentialLeaseRequest {
-            execution_binding_id: &execution.stable_target_key,
-            stable_binding_id: execution.credential_binding_id(),
-            credential_ref: original.as_str(),
-            credential_destination_ref: destination,
-            excluded_key_ids: &[],
-            connector_runtime: execution.connector_runtime,
-            connector_id: &profile.connector.connector_id,
-            upstream_protocol: profile.capability.upstream_protocol,
-            upstream_model_id: &execution.upstream_model_id,
-            native_transport_model: &execution.native_transport_model,
-            logical_endpoint: target.uri(),
-            operational_target: target.uri(),
-            operational_target_digest: digest.as_str(),
-            runtime_epoch: target.runtime_epoch(),
-            target_epoch: target.target_epoch(),
-            protocol_profile_digest: &execution.profile_digest,
-            request_path: &profile.connector.request_path,
-            authentication,
-        })?;
+    let resolver = authorized
+        .request_snapshot()
+        .map_or(&ports.credentials, |snapshot| &snapshot.credentials);
+    let current = resolver.current_credential_refs(CredentialLeaseRequest {
+        execution_binding_id: &execution.stable_target_key,
+        stable_binding_id: execution.credential_binding_id(),
+        credential_ref: original.as_str(),
+        credential_destination_ref: destination,
+        excluded_key_ids: &[],
+        connector_runtime: execution.connector_runtime,
+        connector_id: &profile.connector.connector_id,
+        upstream_protocol: profile.capability.upstream_protocol,
+        upstream_model_id: &execution.upstream_model_id,
+        native_transport_model: &execution.native_transport_model,
+        logical_endpoint: target.uri(),
+        operational_target: target.uri(),
+        operational_target_digest: digest.as_str(),
+        runtime_epoch: target.runtime_epoch(),
+        target_epoch: target.target_epoch(),
+        protocol_profile_digest: &execution.profile_digest,
+        request_path: &profile.connector.request_path,
+        authentication,
+    })?;
     let Some(current) = current else {
         return Ok(true);
     };

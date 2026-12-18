@@ -605,6 +605,9 @@ pub struct AcceptedResponseCapture {
 }
 
 impl AcceptedResponseCapture {
+    pub(crate) fn request(&self) -> &RequestObservation {
+        &self.request
+    }
     pub fn new(request: RequestObservation) -> Self {
         Self {
             request,
@@ -678,6 +681,13 @@ impl RequestObservation {
     ) {
         if let Some((store, ticket)) = self.inner.agent_turn_output.get() {
             store.accept_output(ticket, &delivery.events);
+        }
+        if let Some((capture, _)) = self.inner.hold_response.get()
+            && let Ok(mut capture) = capture.lock()
+        {
+            for event in &delivery.events {
+                capture.accept(&event.event);
+            }
         }
         if let Some(usage) = delivery.usage.take() {
             self.usage_model(&usage);

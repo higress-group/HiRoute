@@ -1,35 +1,26 @@
+use super::ProjectedTurnMember;
 use super::schema;
 use hiroute_domain::{ExecutionFactEnvelopeV1, ExecutionFactV1};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) fn project(db: &Connection, e: &ExecutionFactEnvelopeV1) -> rusqlite::Result<()> {
     if !schema::available(db) {
         return Ok(());
     }
-    if let ExecutionFactV1::AgentTurnAdmitted(admission) = &e.fact {
-        // Identity is available while execution is in flight. Segment/endpoints
-        // remain absent until the actual frozen membership supplies them.
-        let digest = hiroute_domain::CanonicalDigest::of(admission)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
-            .to_string();
-        db.execute(
-            "INSERT INTO observation_analysis_turns_v1(workspace_id,request_id,agent_turn_id,ordinal,producer_epoch,partial,branch_id,admission_digest) VALUES(?1,?2,?3,?4,?5,0,?6,?7)
-             ON CONFLICT(workspace_id,request_id) DO UPDATE SET
-               partial=MAX(partial,agent_turn_id!=excluded.agent_turn_id OR ordinal!=excluded.ordinal OR producer_epoch!=excluded.producer_epoch OR (branch_id IS NOT NULL AND branch_id!=excluded.branch_id) OR (admission_digest IS NOT NULL AND admission_digest!=excluded.admission_digest)),
-               membership_conflict=MAX(membership_conflict,agent_turn_id!=excluded.agent_turn_id OR ordinal!=excluded.ordinal OR producer_epoch!=excluded.producer_epoch OR (branch_id IS NOT NULL AND branch_id!=excluded.branch_id) OR (admission_digest IS NOT NULL AND admission_digest!=excluded.admission_digest)),
-               branch_id=COALESCE(branch_id,excluded.branch_id),
-               admission_digest=COALESCE(admission_digest,excluded.admission_digest)",
-            params![e.correlation.workspace_id.as_str(), e.correlation.request_id.as_str(),
-                admission.agent_turn_id, admission.ordinal, e.producer.stream.producer_epoch.as_str(), admission.branch_id, digest],
+    if let Some(member) =
+        ProjectedTurnMember::admission(e).map_err(|_| rusqlite::Error::InvalidQuery)?
+    {
+        persist(
+            db,
+            e.correlation.workspace_id.as_str(),
+            e.correlation.request_id.as_str(),
+            member,
+            false,
         )?;
         return Ok(());
     }
     let ExecutionFactV1::AgentTurnFinished {
         history_membership,
-        agent_turn_id,
-        segment_id,
-        ordinal,
-        history_partial,
         first_request_id: Some(first),
         last_request_id: Some(last),
         ..
@@ -55,37 +46,33 @@ pub(crate) fn project(db: &Connection, e: &ExecutionFactEnvelopeV1) -> rusqlite:
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
-    let partial = *history_partial
-        || history_membership
-            .as_ref()
-            .is_some_and(|m| m.clipped || m.capture_partial || rows.len() != m.request_ids.len());
+    let incoming =
+        ProjectedTurnMember::finished(e, rows.len()).ok_or(rusqlite::Error::InvalidQuery)?;
     for request in rows {
-        db.execute(
-            "INSERT INTO observation_analysis_turns_v1(workspace_id,request_id,agent_turn_id,ordinal,producer_epoch,partial,segment_id,first_request_id,last_request_id,membership_revision,branch_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12)
-          ON CONFLICT(workspace_id,request_id) DO UPDATE SET
-            partial=MAX(partial,excluded.partial,agent_turn_id!=excluded.agent_turn_id OR ordinal!=excluded.ordinal OR producer_epoch!=excluded.producer_epoch OR (branch_id IS NOT NULL AND excluded.branch_id IS NOT NULL AND branch_id!=excluded.branch_id) OR (segment_id IS NOT NULL AND segment_id!=excluded.segment_id) OR ((?10=0 OR (membership_revision>0 AND membership_revision=excluded.membership_revision)) AND ((first_request_id IS NOT NULL AND first_request_id!=excluded.first_request_id) OR (last_request_id IS NOT NULL AND last_request_id!=excluded.last_request_id)))),
-            membership_conflict=MAX(membership_conflict,agent_turn_id!=excluded.agent_turn_id OR ordinal!=excluded.ordinal OR producer_epoch!=excluded.producer_epoch OR (branch_id IS NOT NULL AND excluded.branch_id IS NOT NULL AND branch_id!=excluded.branch_id) OR (segment_id IS NOT NULL AND segment_id!=excluded.segment_id) OR ((?10=0 OR (membership_revision>0 AND membership_revision=excluded.membership_revision)) AND ((first_request_id IS NOT NULL AND first_request_id!=excluded.first_request_id) OR (last_request_id IS NOT NULL AND last_request_id!=excluded.last_request_id)))),
-            segment_id=COALESCE(segment_id,excluded.segment_id),
-            first_request_id=CASE WHEN ?10=1 AND excluded.membership_revision>=membership_revision THEN excluded.first_request_id ELSE COALESCE(first_request_id,excluded.first_request_id) END,
-            last_request_id=CASE WHEN ?10=1 AND excluded.membership_revision>=membership_revision THEN excluded.last_request_id ELSE COALESCE(last_request_id,excluded.last_request_id) END,
-            membership_revision=MAX(membership_revision,excluded.membership_revision),
-            branch_id=COALESCE(branch_id,excluded.branch_id),
-               admission_digest=COALESCE(admission_digest,excluded.admission_digest)",
-            params![
-                w,
-                request,
-                agent_turn_id,
-                ordinal,
-                e.producer.stream.producer_epoch.as_str(),
-                partial,
-                segment_id,
-                first.as_str(),
-                last.as_str(),
-                history_membership.is_some(),
-                history_membership.as_ref().map_or(0, |m| m.revision),
-                history_membership.as_ref().map(|m| m.branch_id.as_str())
-            ],
+        persist(
+            db,
+            w,
+            &request,
+            incoming.clone(),
+            history_membership.is_some(),
         )?;
     }
+    Ok(())
+}
+fn persist(
+    db: &Connection,
+    workspace: &str,
+    request: &str,
+    incoming: ProjectedTurnMember,
+    explicit: bool,
+) -> rusqlite::Result<()> {
+    let current=db.query_row("SELECT agent_turn_id,ordinal,producer_epoch,partial,membership_conflict,branch_id,segment_id,first_request_id,last_request_id,membership_revision,admission_digest FROM observation_analysis_turns_v1 WHERE workspace_id=?1 AND request_id=?2",params![workspace,request],|r|Ok(ProjectedTurnMember{agent_turn_id:r.get(0)?,ordinal:r.get(1)?,producer_epoch:r.get(2)?,partial:r.get(3)?,membership_conflict:r.get(4)?,branch_id:r.get(5)?,segment_id:r.get(6)?,first_request_id:r.get(7)?,last_request_id:r.get(8)?,membership_revision:r.get(9)?,admission_digest:r.get(10)?})).optional()?;
+    let member = if let Some(mut current) = current {
+        current.merge(incoming, explicit);
+        current
+    } else {
+        incoming
+    };
+    db.execute("INSERT INTO observation_analysis_turns_v1(workspace_id,request_id,agent_turn_id,ordinal,producer_epoch,partial,membership_conflict,branch_id,segment_id,first_request_id,last_request_id,membership_revision,admission_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(workspace_id,request_id) DO UPDATE SET agent_turn_id=excluded.agent_turn_id,ordinal=excluded.ordinal,producer_epoch=excluded.producer_epoch,partial=excluded.partial,membership_conflict=excluded.membership_conflict,branch_id=excluded.branch_id,segment_id=excluded.segment_id,first_request_id=excluded.first_request_id,last_request_id=excluded.last_request_id,membership_revision=excluded.membership_revision,admission_digest=excluded.admission_digest",params![workspace,request,member.agent_turn_id,member.ordinal,member.producer_epoch,member.partial,member.membership_conflict,member.branch_id,member.segment_id,member.first_request_id,member.last_request_id,member.membership_revision,member.admission_digest])?;
     Ok(())
 }

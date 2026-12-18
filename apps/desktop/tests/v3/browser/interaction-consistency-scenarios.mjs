@@ -14,6 +14,116 @@ async function fresh(state, language = 'zh') {
 const writes = () => window.productShell.commands.filter(({command}) => /save_decision|test_decision|cli_entry_(install|remove)|apply_compute|preview_plan_editor/.test(command));
 
 export const interactionConsistencyScenarios = [
+  scenario('desktop.interactions.workspace-content-capture', ['interaction-consistency'], 'Management saves policy once and distinguishes persistence from Gateway application', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    const card = () => all('.workspace-content-capture')[0];
+    const action = () => card()?.querySelector('button');
+    const writes = () => c.commands.filter(({ command }) => command === 'workspace_content_capture_set');
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      let policy = { enabled: false, revision: '9007199254740993', managed_available: false };
+      let finish;
+      let conflict = true;
+      c.handlers.workspace_content_capture_read = () => ({ ...policy });
+      c.handlers.workspace_content_capture_set = async ({ expected_revision, enabled }) => {
+        assert(expected_revision === policy.revision, 'The UI did not send the revision losslessly');
+        if (!enabled && conflict) {
+          conflict = false;
+          throw { code: 'CONTENT_CAPTURE_CONFLICT' };
+        }
+        if (enabled) await new Promise(resolve => { finish = resolve; });
+        policy = { ...policy, enabled, revision: String(BigInt(policy.revision) + 1n) };
+        return { ...policy };
+      };
+      c.remount();
+      const gateway = () => all('.nav button').find(button => button.getAttribute('aria-label') === t('网关配置', 'Gateway configuration'));
+      await until(gateway, 'Gateway navigation entry');
+      gateway().click();
+      await until(() => card()?.textContent.includes(t('此部署不支持动态切换', 'Dynamic switching is unavailable')), 'Legacy status');
+      assert(action().disabled && writes().length === 0, 'Legacy deployment can submit capture policy');
+
+      policy = { ...policy, managed_available: true };
+      all('.sidebar-settings')[0].click();
+      await until(() => !card(), 'Capture hidden outside Gateway configuration');
+      gateway().click();
+      await until(() => action()?.textContent === t('开启采集', 'Turn capture on') && !action().disabled, 'Managed toggle available');
+      action().click();
+      await until(() => finish && action()?.disabled, 'Pending save');
+      assert(card().textContent.includes(t('正在保存策略', 'Saving policy')) && writes().length === 1, 'Pending save did not lock the action');
+      assert(!card().textContent.includes(t('已保存策略：开启', 'Saved policy: On')), 'Pending save reported On');
+      finish();
+      await until(() => action()?.textContent === t('关闭采集', 'Turn capture off') && !action().disabled, 'Saved On');
+      assert(card().textContent.includes(t('应用状态尚未确认', 'Application by individual Gateways is unverified')), 'Saved policy implies confirmed propagation');
+      action().click();
+      await until(() => action()?.textContent === t('刷新策略', 'Refresh policy'), 'Conflict refresh');
+      assert(writes().length === 2, 'Conflict triggered an automatic mutation');
+      policy = { ...policy, revision: '9007199254740995' };
+      action().click();
+      await until(() => action()?.textContent === t('关闭采集', 'Turn capture off') && !action().disabled, 'Current policy restored');
+      assert(writes().length === 2, 'Refreshing the policy issued a mutation');
+      action().click();
+      await until(() => action()?.textContent === t('开启采集', 'Turn capture on') && !action().disabled, 'Saved Off');
+      assert(writes().length === 3 && card().textContent.includes(t('已保存策略：关闭', 'Saved policy: Off')), 'One click did not save Off');
+    }
+  }),
+  scenario('desktop.interactions.upstream-capture-limits', ['interaction-consistency'], 'Upstream limits save independently with revision, validation and read-back', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      let policy = { enabled: false, revision: '9007199254740993', managed_available: true };
+      let finish;
+      const writes = [];
+      c.handlers.workspace_upstream_capture_read = () => ({ ...policy });
+      c.handlers.workspace_upstream_capture_set = async payload => {
+        writes.push(payload);
+        await new Promise(resolve => { finish = resolve; });
+        policy = { ...policy, revision: '9007199254740994', request_limit_kib: payload.request_limit_kib, response_limit_kib: payload.response_limit_kib };
+        return { ...policy };
+      };
+      c.remount();
+      const gateway = () => all('.nav button').find(node => node.getAttribute('aria-label') === t('网关配置', 'Gateway configuration'));
+      const card = () => all('.workspace-upstream-capture')[0];
+      const field = direction => card()?.querySelector(`input[name="upstream-${direction}-limit"]`);
+      const action = label => [...(card()?.querySelectorAll('button') ?? [])].find(node => node.textContent === label);
+      const save = () => action(t('保存正文上限', 'Save body limits'));
+      const edit = (direction, value) => {
+        const input = field(direction);
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      await until(gateway, 'Gateway navigation');
+      gateway().click();
+      await until(() => card()?.textContent.includes(t('当前管理服务每个方向固定保留', 'This management service uses a fixed limit')), 'Legacy fixed limit');
+      assert(!field('request'), 'Older management API offered unsupported limit editing');
+      policy = { ...policy, request_limit_kib: 256, response_limit_kib: 256 };
+      all('.sidebar-settings')[0].click();
+      await until(() => !card(), 'Leave Gateway configuration');
+      gateway().click();
+      await until(() => field('request')?.value === '256', 'Read both saved defaults');
+      edit('request', '1025');
+      await until(() => card().querySelector('[role="alert"]'), 'Out-of-range value');
+      assert(save().disabled && writes.length === 0, 'Invalid limits were writable');
+      action(t('取消修改', 'Cancel changes')).click();
+      await until(() => field('request').value === '256' && save().disabled, 'Cancel restores saved values');
+      edit('request', '512');
+      edit('response', '1024');
+      await until(() => !save().disabled, 'Independent limits can be saved');
+      save().click();
+      await until(() => finish && save().disabled && field('request').disabled, 'Limits locked during save');
+      assert(writes.length === 1 && writes[0].expected_revision === '9007199254740993'
+        && writes[0].request_limit_kib === 512 && writes[0].response_limit_kib === 1024 && writes[0].enabled === false,
+      'Save must preserve the enable state and the precise revision');
+      finish();
+      await until(() => field('request').value === '512' && field('response').value === '1024'
+        && !field('request').disabled && save().disabled, 'Saved values read back');
+    }
+  }),
   scenario('desktop.interactions.route-save-isolation', ['interaction-consistency'], 'A pending route save locks draft replacement but retains read-only performance navigation', async () => {
     const c=window.productShell;
     await seedInteractionAudit(c,{state:'routing',language:'en'});

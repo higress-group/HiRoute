@@ -12,6 +12,33 @@ pub struct NativeNetworkRegistryEntryV1 {
 }
 
 impl NativeNetworkRegistryEntryV1 {
+    /// Import a validated publication's source-to-binding projection.
+    pub fn from_projection(
+        record: NativeSourceNetworkRecordV1,
+        bindings: Vec<String>,
+    ) -> Result<Self, NativeNetworkErrorV1> {
+        record.validate()?;
+        super::super::common::validate_identifier(&record.source_id)
+            .and_then(|_| super::super::common::validate_evidence(record.lineage_digest.as_str()))
+            .map_err(|_| NativeNetworkErrorV1::InvalidState)?;
+        for binding in &bindings {
+            super::super::common::validate_identifier(binding)
+                .map_err(|_| NativeNetworkErrorV1::InvalidState)?;
+        }
+        if bindings.iter().collect::<BTreeSet<_>>().len() != bindings.len() {
+            return Err(NativeNetworkErrorV1::InvalidState);
+        }
+        Ok(Self { record, bindings })
+    }
+
+    pub fn record(&self) -> &NativeSourceNetworkRecordV1 {
+        &self.record
+    }
+
+    pub fn bindings(&self) -> &[String] {
+        &self.bindings
+    }
+
     pub fn for_source(
         source: &crate::ComputeManagementSourceV2,
         record: NativeSourceNetworkRecordV1,
@@ -38,6 +65,16 @@ pub struct NativeNetworkSnapshotV1 {
 }
 
 impl NativeNetworkSnapshotV1 {
+    /// Export only policies and binding identities. Captured proxy environment stays private.
+    pub fn entries(
+        &self,
+    ) -> Result<impl Iterator<Item = &NativeNetworkRegistryEntryV1>, NativeNetworkErrorV1> {
+        if !self.unavailable.is_empty() {
+            return Err(NativeNetworkErrorV1::InvalidState);
+        }
+        Ok(self.sources.values().map(AsRef::as_ref))
+    }
+
     /// Opaque startup identity; no environment values or hashes cross this boundary.
     pub fn environment_epoch(&self) -> Result<&str, NativeNetworkErrorV1> {
         self.environment

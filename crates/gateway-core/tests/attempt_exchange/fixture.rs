@@ -371,6 +371,8 @@ pub(crate) fn request_for_plan(
         .unwrap();
     }
     PreparedAttemptHttpRequest {
+        send_commit: None,
+        send_guard: None,
         network_route: None,
         head: PreparedRequestHead {
             method: Method::POST,

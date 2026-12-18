@@ -73,6 +73,15 @@ exact source/Key/current-generation identity. A hash suffix is not a Key suffix;
 short values never become fully visible. A user may show/hide a newly entered value,
 but saved Keys provide no plaintext view/copy and do not return plaintext to Desktop.
 
+An explicit stopped-source import MUST preserve the credential's complete secret
+reference while deriving destination workspace membership from verified current
+configuration, retained publication authority or the original pending plan. Secret
+owner scope MUST NOT be interpreted as workspace membership. Only explicitly
+referencing workspaces may receive protected material and fingerprint bindings;
+missing or conflicting scope evidence and extra material outside that closure
+MUST prevent cutover. Rewrapping does not publish a pending credential or broaden
+its generation, purpose, subject or allowed destinations.
+
 Independent decision connections and custom extensions use a narrow Header Secret lease containing only the Secret
 reference and the published legal header name. It MUST NOT acquire provider, model,
 protocol, endpoint, account-pool enumeration, or ordinary candidate retry authority.
@@ -97,6 +106,14 @@ binding-local and cannot silently cool unrelated inference models. See
 - **WHEN** a consumer attempts to install its narrow capability as a different
   header or ordinary provider credential
 - **THEN** the operation MUST be rejected without exposing the credential.
+
+#### Scenario: Provider secret ownership differs from its consuming workspace
+
+- **WHEN** a stopped source's verified connection uses a Key owned by its source
+  scope inside a distinct workspace
+- **THEN** import retains that exact reference and binds independently protected
+  material to the consuming workspace and epoch, without copying it into unrelated
+  workspaces or treating the source scope as a workspace.
 
 ### Requirement: Keys may share a persistent local spending budget
 

@@ -241,3 +241,21 @@ pub(super) fn compensate(c: &Connection, operation_id: &str) -> PortResult<bool>
 
 #[cfg(test)]
 mod tests;
+
+impl hiroute_domain::SourcePriceReadPort for ControlStore {
+    fn source_price_override(
+        &self,
+        target: &PriceTargetV1,
+    ) -> PortResult<Option<SourcePriceOverrideV1>> {
+        ControlStore::source_price_override(self, target)
+    }
+    fn source_price_overrides(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> PortResult<Vec<SourcePriceOverrideV1>> {
+        ControlStore::source_price_overrides(self, workspace)
+    }
+    fn price_source_bindings(&self) -> PortResult<Vec<(ComputeSourceV1, SourceBindingV1)>> {
+        ControlStore::price_source_bindings(self)
+    }
+}

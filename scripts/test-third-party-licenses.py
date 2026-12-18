@@ -10,6 +10,7 @@ import tempfile
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -21,6 +22,27 @@ SPEC.loader.exec_module(licenses)
 
 
 class ThirdPartyLicenseTests(unittest.TestCase):
+    def test_git_dependency_retains_cargo_source_and_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sdk = Path(directory)
+            license_bytes = b"upstream license\n"
+            (sdk / "LICENSE").write_bytes(license_bytes)
+            pin = "0046038bd402bc82912da862dadf9a479f31e9f1"
+            source = f"git+https://github.com/cloudflare/pingora.git?rev={pin}#{pin}"
+            metadata = {"packages": [
+                {"name": "hiroute-gateway-core", "version": "0.1.0", "source": None,
+                 "manifest_path": str(REPO / "crates/gateway-core/Cargo.toml"),
+                 "license": "Apache-2.0"},
+                {"name": "pingora-core", "version": "0.8.0", "source": source,
+                 "manifest_path": str(sdk / "Cargo.toml"), "license": "Apache-2.0"},
+            ]}
+            with mock.patch.object(licenses, "run", return_value=json.dumps(metadata)) as run:
+                packages, _ = licenses.collect_cargo(b"unused fallback", None)
+            run.assert_called_once_with("cargo", "metadata", "--locked", "--format-version", "1")
+            self.assertEqual([item["id"] for item in packages], ["cargo:pingora-core@0.8.0"])
+            self.assertEqual(packages[0]["source"], source)
+            self.assertEqual(packages[0]["_document_bytes"], [("LICENSE", license_bytes)])
+
     def test_unicode_notices_are_utf8_bytes_even_with_an_ascii_process_locale(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "notices"

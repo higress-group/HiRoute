@@ -374,97 +374,7 @@ impl ComputeFactsPort for LocalControlAdapter {
         let catalog = self
             .current_catalog()
             .ok_or(ControlReadError::Unavailable)?;
-        let provenance = catalog
-            .compute_catalog_provenance()
-            .map_err(|_| ControlReadError::Corrupt)?;
-        let options = catalog
-            .registered_connection_options()
-            .map_err(|_| ControlReadError::Corrupt)?
-            .into_iter()
-            .map(|option| {
-                let authentication = serde_json::to_value(option.authentication)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                    .ok_or(ControlReadError::Corrupt)?;
-                let resolved = catalog
-                    .resolve_connection_option(&option.connection_option_id)
-                    .map_err(|_| ControlReadError::Corrupt)?;
-                let known_models = catalog
-                    .model_data()
-                    .model_endpoint_capabilities
-                    .iter()
-                    .filter(|capability| {
-                        capability.endpoint_profile_id == option.endpoint_profile_id
-                    })
-                    .filter_map(|capability| {
-                        catalog
-                            .model_data()
-                            .model(&capability.model_configuration_id)
-                            .map(|model| {
-                                (
-                                    capability.upstream_model_id.clone(),
-                                    model.display_name.clone(),
-                                )
-                            })
-                    })
-                    .collect();
-                let mut request_model_ids =
-                    std::collections::BTreeMap::<String, Vec<String>>::new();
-                for capability in &catalog.model_data().model_endpoint_capabilities {
-                    if capability.connector_id == option.connector_id
-                        && capability.connector_revision == option.connector_revision
-                        && capability.endpoint_profile_id == option.endpoint_profile_id
-                        && capability.endpoint_profile_revision == option.endpoint_profile_revision
-                        && option
-                            .model_configuration_ids
-                            .contains(&capability.model_configuration_id)
-                        && resolved
-                            .endpoint_profile
-                            .protocol_endpoints
-                            .iter()
-                            .any(|endpoint| {
-                                endpoint.authentication_semantics.is_some()
-                                    && endpoint.protocol_endpoint_id
-                                        == capability.protocol_endpoint_id
-                                    && endpoint.protocol == capability.upstream_protocol
-                            })
-                    {
-                        request_model_ids
-                            .entry(capability.model_configuration_id.clone())
-                            .or_default()
-                            .push(capability.upstream_model_id.clone());
-                    }
-                }
-                for ids in request_model_ids.values_mut() {
-                    ids.sort();
-                    ids.dedup();
-                }
-                Ok(ComputeConnectionOptionV1 {
-                    endpoints: resolved.endpoint_profile.protocol_endpoints.clone(),
-                    known_models,
-                    request_model_ids: Some(request_model_ids),
-                    connection_option_id: option.connection_option_id,
-                    display_name: option.display_name,
-                    connector_id: option.connector_id,
-                    connector_revision: option.connector_revision,
-                    endpoint_profile_id: option.endpoint_profile_id,
-                    endpoint_profile_revision: option.endpoint_profile_revision,
-                    origin: option.origin,
-                    billing_class: option.billing_class,
-                    authentication,
-                    model_configuration_ids: option.model_configuration_ids,
-                    registered_check_available: option.registered_check_available,
-                })
-            })
-            .collect::<Result<Vec<_>, ControlReadError>>()?;
-        Ok(ComputeConnectionOptionsResultV1 {
-            schema: COMPUTE_CONNECTION_OPTIONS_SCHEMA_V1.into(),
-            catalog: public_provenance(&provenance),
-            options,
-            subscriptions: None,
-            metadata_catalog: Some(catalog.model_metadata().clone()),
-            candidate: None,
-        })
+        registered_connection_options(&catalog)
     }
 
     fn prepare_compute_projection(
@@ -701,6 +611,98 @@ fn scan_item(
         actions_required,
         permission_action,
         credential_import,
+    })
+}
+
+pub(in crate::control::runtime) fn registered_connection_options(
+    catalog: &hiroute_integrations::TrustedReleaseCatalog,
+) -> Result<ComputeConnectionOptionsResultV1, ControlReadError> {
+    let provenance = catalog
+        .compute_catalog_provenance()
+        .map_err(|_| ControlReadError::Corrupt)?;
+    let options = catalog
+        .registered_connection_options()
+        .map_err(|_| ControlReadError::Corrupt)?
+        .into_iter()
+        .map(|option| {
+            let authentication = serde_json::to_value(option.authentication)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or(ControlReadError::Corrupt)?;
+            let resolved = catalog
+                .resolve_connection_option(&option.connection_option_id)
+                .map_err(|_| ControlReadError::Corrupt)?;
+            let known_models = catalog
+                .model_data()
+                .model_endpoint_capabilities
+                .iter()
+                .filter(|capability| capability.endpoint_profile_id == option.endpoint_profile_id)
+                .filter_map(|capability| {
+                    catalog
+                        .model_data()
+                        .model(&capability.model_configuration_id)
+                        .map(|model| {
+                            (
+                                capability.upstream_model_id.clone(),
+                                model.display_name.clone(),
+                            )
+                        })
+                })
+                .collect();
+            let mut request_model_ids = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for capability in &catalog.model_data().model_endpoint_capabilities {
+                if capability.connector_id == option.connector_id
+                    && capability.connector_revision == option.connector_revision
+                    && capability.endpoint_profile_id == option.endpoint_profile_id
+                    && capability.endpoint_profile_revision == option.endpoint_profile_revision
+                    && option
+                        .model_configuration_ids
+                        .contains(&capability.model_configuration_id)
+                    && resolved
+                        .endpoint_profile
+                        .protocol_endpoints
+                        .iter()
+                        .any(|endpoint| {
+                            endpoint.authentication_semantics.is_some()
+                                && endpoint.protocol_endpoint_id == capability.protocol_endpoint_id
+                                && endpoint.protocol == capability.upstream_protocol
+                        })
+                {
+                    request_model_ids
+                        .entry(capability.model_configuration_id.clone())
+                        .or_default()
+                        .push(capability.upstream_model_id.clone());
+                }
+            }
+            for ids in request_model_ids.values_mut() {
+                ids.sort();
+                ids.dedup();
+            }
+            Ok(ComputeConnectionOptionV1 {
+                endpoints: resolved.endpoint_profile.protocol_endpoints.clone(),
+                known_models,
+                request_model_ids: Some(request_model_ids),
+                connection_option_id: option.connection_option_id,
+                display_name: option.display_name,
+                connector_id: option.connector_id,
+                connector_revision: option.connector_revision,
+                endpoint_profile_id: option.endpoint_profile_id,
+                endpoint_profile_revision: option.endpoint_profile_revision,
+                origin: option.origin,
+                billing_class: option.billing_class,
+                authentication,
+                model_configuration_ids: option.model_configuration_ids,
+                registered_check_available: option.registered_check_available,
+            })
+        })
+        .collect::<Result<Vec<_>, ControlReadError>>()?;
+    Ok(ComputeConnectionOptionsResultV1 {
+        schema: COMPUTE_CONNECTION_OPTIONS_SCHEMA_V1.into(),
+        catalog: public_provenance(&provenance),
+        options,
+        subscriptions: None,
+        metadata_catalog: Some(catalog.model_metadata().clone()),
+        candidate: None,
     })
 }
 

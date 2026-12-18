@@ -6,7 +6,7 @@ use crate::server::request_plan::IngressProtocol;
 
 pub(super) const MAX_HEADS: usize = 32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum HistoryRelation {
     Root,
     ExactPrefix,
@@ -26,12 +26,16 @@ impl From<HistoryRelation> for hiroute_domain::HistoryRelationV1 {
 }
 
 pub(super) struct BranchAdmission {
+    recovered_source: Option<RecoverySource>,
+    proven_predecessor_message_count: Option<usize>,
     capture_input_start: Option<usize>,
     capture_turn_anchor: Option<String>,
+    capture_inherited_input: Option<usize>,
     pub(super) key: AgentTurnHistoryKey,
     pub(super) scope: AgentTurnHistoryKey,
     pub(super) relation: HistoryRelation,
     projected: bool,
+    chat_callback: bool,
     retry: bool,
     pub(super) inputs: TurnDecisionInputs,
     seed: VecDeque<ClosedTurn>,
@@ -46,12 +50,15 @@ fn full_response_match(
     entry: &SessionEntry,
     analyzed: &super::super::projection::AnalyzedRequest,
 ) -> Option<bool> {
+    if entry.checkpoint.fingerprint_stamp != analyzed.fingerprint_mode.stamp() {
+        return None;
+    }
     let position = entry.checkpoint.message_count;
     let prefix = (position, entry.checkpoint.digest?);
     if !analyzed.anchors.as_ref()?.prefixes.contains(&prefix) {
         return None;
     }
-    let accepted = entry.response_boundary?;
+    let accepted = entry.association_boundary()?;
     let (_, incoming) = analyzed
         .boundaries
         .iter()
@@ -71,15 +78,14 @@ fn unique_tool_candidate<'a>(
     let mut matches = inner.scope_entries(scope).filter(|(_, entry)| {
         let position = entry.checkpoint.message_count;
         let batch = entry
-            .tool_batch
-            .as_deref()
+            .association_tools()
             .or_else(|| entry.pending_tool_handoff.as_ref()?.prepared_batch());
         let Some(batch) = batch else {
             return false;
         };
         // A comparable but conflicting full response is stronger evidence
         // than a tool-only match. Preserve the original rejection.
-        if entry.response_boundary.is_some()
+        if entry.association_boundary().is_some()
             && analyzed
                 .boundaries
                 .iter()
@@ -111,6 +117,23 @@ fn unique_tool_candidate<'a>(
 }
 
 impl AgentTurnHistoryStore {
+    pub(super) fn shared_continuity_proven(
+        &self,
+        scope: &AgentTurnHistoryKey,
+        analyzed: &super::super::projection::AnalyzedRequest,
+        inputs: &TurnDecisionInputs,
+    ) -> bool {
+        let inner = self.inner.lock();
+        let mut matched = inner.scope_entries(scope).filter(|(_, entry)| {
+            entry.confirmed_hop() && full_response_match(entry, analyzed) == Some(false)
+        });
+        if matched.next().is_some() && matched.next().is_none() {
+            return true;
+        }
+        unique_tool_candidate(&inner, scope, analyzed, inputs)
+            .is_some_and(|(_, entry)| entry.confirmed_hop())
+    }
+
     pub(crate) fn register_tool_handoff(
         &self,
         ticket: &AgentTurnTicket,
@@ -148,7 +171,8 @@ impl AgentTurnHistoryStore {
                 // Admission prefers full response evidence across all siblings.
                 full_response_match(entry, analyzed).is_some()
                     || analyzed.anchors.as_ref().is_some_and(|anchors| {
-                        entry.checkpoint.digest == Some(anchors.complete)
+                        entry.checkpoint.fingerprint_stamp == analyzed.fingerprint_mode.stamp()
+                            && entry.checkpoint.digest == Some(anchors.complete)
                             && entry.checkpoint.message_count == analyzed.message_count
                     })
             })
@@ -174,6 +198,7 @@ impl AgentTurnHistoryStore {
         self.prepare_scoped_request_with_setup(scope, request, replay, retry_setup)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_scoped_request_with_setup(
         &self,
         scope: &AgentTurnHistoryKey,
@@ -181,21 +206,51 @@ impl AgentTurnHistoryStore {
         replay: &ReplayStore,
         retry_setup: Option<[u8; 32]>,
     ) -> Result<super::super::projection::AnalyzedRequest, AgentTurnHistoryError> {
-        let heads = {
-            let inner = self.inner.lock();
-            inner
-                .scope_entries(scope)
-                .map(|(_, e)| e)
-                .take(MAX_HEADS)
-                .map(|e| {
-                    let has_batch = e.tool_batch.is_some()
-                        || e.pending_tool_handoff
-                            .as_ref()
-                            .is_some_and(|handoff| handoff.prepared_batch().is_some());
-                    (e.checkpoint.message_count, has_batch)
-                })
-                .collect::<Vec<_>>()
-        };
+        self.prepare_scoped_request_with_mode(
+            scope,
+            request,
+            replay,
+            retry_setup,
+            &crate::runtime_fingerprint::FingerprintMode::Local,
+        )
+    }
+
+    pub(crate) fn prepare_scoped_request_with_mode(
+        &self,
+        scope: &AgentTurnHistoryKey,
+        request: &ModelRequestIRV1,
+        replay: &ReplayStore,
+        retry_setup: Option<[u8; 32]>,
+        mode: &crate::runtime_fingerprint::FingerprintMode,
+    ) -> Result<super::super::projection::AnalyzedRequest, AgentTurnHistoryError> {
+        let heads = self.scoped_request_heads(scope);
+        self.prepare_scoped_request_with_heads(request, replay, retry_setup, mode, heads)
+    }
+
+    pub(super) fn scoped_request_heads(&self, scope: &AgentTurnHistoryKey) -> Vec<(usize, bool)> {
+        let inner = self.inner.lock();
+        inner
+            .scope_entries(scope)
+            .map(|(_, e)| e)
+            .take(MAX_HEADS)
+            .map(|e| {
+                let has_batch = e.association_tools().is_some()
+                    || e.pending_tool_handoff
+                        .as_ref()
+                        .is_some_and(|handoff| handoff.prepared_batch().is_some());
+                (e.checkpoint.message_count, has_batch)
+            })
+            .collect::<Vec<_>>()
+    }
+
+    pub(super) fn prepare_scoped_request_with_heads(
+        &self,
+        request: &ModelRequestIRV1,
+        replay: &ReplayStore,
+        retry_setup: Option<[u8; 32]>,
+        mode: &crate::runtime_fingerprint::FingerprintMode,
+        heads: Vec<(usize, bool)>,
+    ) -> Result<super::super::projection::AnalyzedRequest, AgentTurnHistoryError> {
         let mut positions = heads
             .iter()
             .map(|(position, _)| *position)
@@ -204,25 +259,35 @@ impl AgentTurnHistoryStore {
         positions.dedup();
         let mut analyzed = analyze_request(request, replay)?;
         analyzed.measured = true;
+        analyzed.fingerprint_mode = mode.clone();
         analyzed.retry_setup = retry_setup;
         let mut boundary_budget = crate::context_hold::fingerprint::FingerprintBudget::default();
         analyzed.boundaries = positions
             .iter()
             .filter_map(|position| {
-                super::super::boundary::incoming_evidence(
+                super::super::boundary::incoming_evidence_with_mode(
                     request,
                     *position,
                     replay,
                     &mut boundary_budget,
+                    mode,
                 )
                 .map(|digest| (*position, digest))
             })
             .collect();
-        analyzed.anchors = crate::context_hold::branch_anchors(
+        if request.ingress_protocol == IngressProtocol::ChatCompletions
+            && mode.stamp().is_some()
+            && !analyzed.boundaries.is_empty()
+        {
+            analyzed.chat_tool_response =
+                super::super::tool_continuation::chat_tool_response(request, &mut boundary_budget);
+        }
+        analyzed.anchors = crate::context_hold::branch_anchors_with_mode(
             request,
             &self.instance_nonce,
             Some(replay),
             &positions,
+            mode,
         );
         if request.ingress_protocol == IngressProtocol::Responses
             && heads.iter().any(|(_, has_batch)| *has_batch)
@@ -233,8 +298,15 @@ impl AgentTurnHistoryStore {
                 .into_iter()
                 .filter(|position| heads.contains(&(*position, true)))
                 .filter_map(|position| {
-                    ToolResultSuffix::measure(request, layout, position, replay, &mut tool_budget)
-                        .map(|suffix| (position, suffix))
+                    ToolResultSuffix::measure_with_mode(
+                        request,
+                        layout,
+                        position,
+                        replay,
+                        &mut tool_budget,
+                        mode,
+                    )
+                    .map(|suffix| (position, suffix))
                 })
                 .collect();
         }
@@ -278,7 +350,8 @@ impl AgentTurnHistoryStore {
         let retry_matches = |key: &AgentTurnHistoryKey| {
             let entry = &inner.entries[key];
             analyzed.anchors.as_ref().is_some_and(|anchors| {
-                entry.checkpoint.digest == Some(anchors.complete)
+                entry.checkpoint.fingerprint_stamp == analyzed.fingerprint_mode.stamp()
+                    && entry.checkpoint.digest == Some(anchors.complete)
                     && entry.checkpoint.message_count == analyzed.message_count
             })
         };
@@ -345,6 +418,12 @@ impl AgentTurnHistoryStore {
         });
         let projected = tool_continuation || selected.is_some_and(|c| c.7) && !ambiguous;
         let selected_entry = selected.and_then(|c| inner.entries.get(&c.0));
+        let recovered_source = selected_entry.and_then(|entry| {
+            entry
+                .recovered_predecessor
+                .as_ref()
+                .map(|proof| proof.source)
+        });
         // Old internal callers without measured anchors retain their explicit
         // continuity contract. Production always supplies measured evidence.
         let legacy_exact = !analyzed.measured
@@ -483,7 +562,7 @@ impl AgentTurnHistoryStore {
                     .find(|(position, _)| *position == entry.checkpoint.message_count)
                     .filter(|(_, incoming)| {
                         entry
-                            .response_boundary
+                            .association_boundary()
                             .and_then(|accepted| accepted.matches(*incoming))
                             == Some(false)
                     })
@@ -492,6 +571,25 @@ impl AgentTurnHistoryStore {
         } else {
             None
         };
+        let capture_inherited_input = analyzed
+            .current_input_start
+            .filter(|_| capture_turn_anchor.is_some() || reusable && retry);
+        // An older accepted response can also be an ancestor. A disconnected
+        // mirror needs the exact delivered edge immediately before this input.
+        let proven_predecessor_message_count = selected_entry.and_then(|entry| {
+            let count = entry.checkpoint.message_count;
+            (reusable
+                && exact
+                && !ambiguous
+                && !projected
+                && entry.confirmed_hop()
+                && analyzed.boundaries.iter().any(|(start, edge)| {
+                    *start == count
+                        && Some(edge.consumed_end) == analyzed.current_input_start
+                        && edge.consumed_end.checked_add(1) == Some(analyzed.message_count)
+                }))
+            .then_some(count)
+        });
         let key = if reusable {
             selected.expect("reusable candidate").0.clone()
         } else if candidates.is_empty() && !inner.entries.contains_key(scope) {
@@ -510,12 +608,18 @@ impl AgentTurnHistoryStore {
             inputs.history_continuity = HistoryContinuity::NoCheckpoint;
         }
         Ok(BranchAdmission {
+            recovered_source,
+            proven_predecessor_message_count,
             capture_input_start,
             capture_turn_anchor,
+            capture_inherited_input,
             key,
             scope: scope.clone(),
             relation,
             projected,
+            chat_callback: reusable
+                && exact
+                && selected.is_some_and(|c| analyzed.chat_tool_response == Some(c.2)),
             retry,
             inputs,
             seed,
@@ -585,11 +689,18 @@ impl AgentTurnHistoryStore {
         // A visible projection is enough for actual-stage capture, never for
         // provider affinity or provider-state cleanup authorization.
         ticket.capture_input_start = selection.capture_input_start;
+        ticket.capture_inherited_input = selection.capture_inherited_input;
         if let Some(anchor) = selection.capture_turn_anchor {
             entry.checkpoint.capture_turn_anchor = anchor.clone();
             ticket.capture_turn_anchor = anchor;
         }
-        ticket.allow_affinity = !selection.projected && !selection.retry;
+        ticket.proven_predecessor_message_count = selection
+            .proven_predecessor_message_count
+            .filter(|_| selection.recovered_source.is_none());
+        ticket.allow_affinity = !selection.projected
+            && !selection.chat_callback
+            && !selection.retry
+            && selection.recovered_source.is_none();
         if !selection.forked || selection.seed.is_empty() {
             let old = entry.accounted_bytes;
             entry.accounted_bytes = entry_bytes(&selection.key, entry);

@@ -203,6 +203,7 @@ fn request(text: &str) -> ModelRequestIRV1 {
     ModelRequestIRV1 {
         native_body: None,
         native_only: false,
+        native_only_for_chat_sampling: false,
         responses_client_tool_search: false,
         native_history: None,
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),
@@ -287,8 +288,8 @@ fn inferred_anchor_uses_complete_user_and_rejects_public_wrappers() {
     let key = [3; 32];
     let common = "x".repeat(4_096);
     assert_ne!(
-        first_user_digest(&request(&(common.clone() + "a")), &key),
-        first_user_digest(&request(&(common + "b")), &key)
+        first_user_digest(&request(&(common.clone() + "a")), &key, None),
+        first_user_digest(&request(&(common + "b")), &key, None)
     );
     for public in [
         "# AGENTS.md instructions for /tmp",
@@ -298,7 +299,7 @@ fn inferred_anchor_uses_complete_user_and_rejects_public_wrappers() {
         "<send_user_message_question_reply>prior answer</send_user_message_question_reply>",
         "   ",
     ] {
-        assert!(first_user_digest(&request(public), &key).is_none());
+        assert!(first_user_digest(&request(public), &key, None).is_none());
     }
 }
 

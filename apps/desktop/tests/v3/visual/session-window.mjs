@@ -33,6 +33,9 @@ const terminate = async child => {
     new Promise(resolve => child.once('exit', resolve)),
     new Promise(resolve => setTimeout(resolve, 1500)),
   ]);
+  // A browser helper can retain a pipe after the browser itself has exited.
+  child.stdout?.destroy();
+  child.stderr?.destroy();
 };
 const removeProfile = async directory => {
   for (let attempt = 0; attempt < 5; attempt += 1) {

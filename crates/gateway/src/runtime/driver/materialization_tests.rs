@@ -116,8 +116,7 @@ async fn connect_first_byte_and_idle_failures_cool_exact_binding() {
                 timeout,
                 runtime_state_authority: authority,
             },
-            Instant::now() + Duration::from_secs(1),
-            &cancellation,
+            &ExecutionScope::new(Instant::now() + Duration::from_secs(1), cancellation),
         )
         .await
         .unwrap()
@@ -196,8 +195,7 @@ async fn mechanical_failure_state_write_error_is_fail_closed() {
             timeout: None,
             runtime_state_authority: authority.clone(),
         },
-        Instant::now() + Duration::from_secs(1),
-        &cancellation,
+        &ExecutionScope::new(Instant::now() + Duration::from_secs(1), cancellation),
     )
     .await
     .unwrap_err();

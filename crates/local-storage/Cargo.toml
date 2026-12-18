@@ -23,6 +23,7 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+hiroute-observation = { path = "../observation" }
 jiff.workspace = true
 base64.workspace = true
 hiroute-application = { path = "../application" }

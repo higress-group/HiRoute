@@ -63,7 +63,7 @@ impl DigestAuthority {
         Self { key }
     }
 
-    pub(crate) fn content_accumulator(&self, media_type: &str) -> ContentDigestAccumulator {
+    pub fn content_accumulator(&self, media_type: &str) -> ContentDigestAccumulator {
         let mut blob = self.mac(b"conversation-content-blob");
         update_field(&mut blob, CANONICALIZATION_VERSION);
         update_field(&mut blob, media_type.as_bytes());
@@ -180,19 +180,19 @@ impl Drop for DigestAuthority {
     }
 }
 
-pub(crate) struct ContentDigestAccumulator {
+pub struct ContentDigestAccumulator {
     blob: HmacSha256,
     byte_count: u64,
 }
 
 impl ContentDigestAccumulator {
-    pub(crate) fn update(&mut self, bytes: &[u8]) {
+    pub fn update(&mut self, bytes: &[u8]) {
         // Gateway uses update_stream here: chunks are one logically continuous byte string.
         self.blob.update(bytes);
         self.byte_count = self.byte_count.saturating_add(bytes.len() as u64);
     }
 
-    pub(crate) fn finish(self) -> (ContentBlobDigest, u64) {
+    pub fn finish(self) -> (ContentBlobDigest, u64) {
         let digest = format!("blob-{}", hex(self.blob.finalize().into_bytes().as_slice()));
         (
             ContentBlobDigest::parse(digest)
@@ -200,6 +200,13 @@ impl ContentDigestAccumulator {
             self.byte_count,
         )
     }
+}
+
+/// Strict canonical decoder shared by local and management content receivers.
+pub fn decode_canonical_content_bytes(
+    value: &str,
+) -> Result<Vec<u8>, hiroute_domain::ObservationQueryError> {
+    storage::decode_base64(value).map_err(|_| hiroute_domain::ObservationQueryError::InvalidQuery)
 }
 
 fn update_field(mac: &mut HmacSha256, bytes: &[u8]) {

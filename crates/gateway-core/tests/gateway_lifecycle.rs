@@ -4,6 +4,8 @@
 mod body_and_framing;
 #[path = "gateway_lifecycle/configuration.rs"]
 mod configuration;
+#[path = "gateway_lifecycle/deadline_failure.rs"]
+mod deadline_failure;
 #[path = "gateway_lifecycle/deadlines_and_cancel.rs"]
 mod deadlines_and_cancel;
 #[path = "gateway_lifecycle/downstream_completion.rs"]
@@ -26,3 +28,6 @@ mod sse;
 mod terminal_cleanup;
 #[path = "gateway_lifecycle/transport.rs"]
 mod transport;
+
+#[path = "gateway_lifecycle/send_guard.rs"]
+mod send_guard;

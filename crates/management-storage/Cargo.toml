@@ -1,0 +1,49 @@
+[package]
+name = "hiroute-management-storage"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Management-only PostgreSQL connection and storage boundary"
+
+[[bin]]
+name = "hiroute-management-db"
+path = "src/main.rs"
+
+[features]
+offline-import = ["dep:hiroute-local-storage"]
+
+[[bin]]
+name = "hiroute-offline-import"
+path = "src/offline_import_main.rs"
+required-features = ["offline-import"]
+
+[dependencies]
+base64.workspace = true
+hiroute-local-storage = { path = "../local-storage", optional = true }
+aes-gcm.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+clap.workspace = true
+hiroute-integrations = { path = "../integrations" }
+hiroute-control-protocol = { path = "../control-protocol" }
+hiroute-observation = { path = "../observation" }
+prost = "=0.14.4"
+sha2.workspace = true
+hiroute-domain = { path = "../domain" }
+deadpool-postgres = { version = "=0.15.0", default-features = false, features = ["rt_tokio_1"] }
+hiroute-platform = { path = "../platform" }
+rustls = { version = "=0.23.43", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pemfile = "=2.2.0"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "process"] }
+tokio-postgres = "=0.7.19"
+tokio-postgres-rustls = "=0.14.0"
+zeroize.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+hiroute-application = { path = "../application" }
+tempfile.workspace = true

@@ -131,25 +131,74 @@ impl ProductionGatewayRuntime {
         let Some(capture) = capture else {
             return Ok(DecisionHistory::detached());
         };
-        let Ok(key) = self
-            .agent_turn_history
-            .scope_key("authorized-context", &capture.scope_id)
-        else {
-            return Ok(DecisionHistory::detached());
+        let fingerprint_key = observation.shared_fingerprint_key();
+        let fingerprint_mode = observation.fingerprint_mode();
+        let key = match (fingerprint_key.as_ref(), observation.shared_identity()) {
+            (Some(key), Some(identity)) => {
+                crate::agent_turn_history::AgentTurnHistoryStore::shared_scope_key(
+                    "authorized-context",
+                    &capture.scope_id,
+                    key,
+                    identity.current().version(),
+                )
+            }
+            _ => match self
+                .agent_turn_history
+                .scope_key("authorized-context", &capture.scope_id)
+            {
+                Ok(key) => key,
+                Err(_) => return Ok(DecisionHistory::detached()),
+            },
         };
         let gap_key = key.clone();
+        let mut shared_history = if !self.shared_mirrors_enabled {
+            None
+        } else if let Some(redis) = self.ports.shared_redis.as_ref() {
+            let Some(identity) = observation.shared_identity() else {
+                self.agent_turn_history.note_capture_gap(&key);
+                return Ok(DecisionHistory::detached());
+            };
+            let execution = crate::ports::ExecutionScope::new(
+                deadline,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            if crate::shared_state::SessionGovernance::new(redis.clone())
+                .link(identity, &execution)
+                .await
+                .is_err()
+            {
+                self.agent_turn_history.note_capture_gap(&key);
+                return Ok(DecisionHistory::detached());
+            }
+            let Some(lease) = self
+                .agent_turn_history
+                .checkout_shared(redis.clone(), identity.current(), &key, &execution)
+                .await
+            else {
+                self.agent_turn_history.note_capture_gap(&key);
+                return Ok(DecisionHistory::detached());
+            };
+            Some(lease)
+        } else {
+            None
+        };
 
         let history_continuity = capture.continuity;
         let native_turn = capture.native_turn;
         let user_origin_unverified = capture.origin_unverified;
         let uncaptured_native_prefix = capture.missing_prefix;
         let begin = async {
-            let mut analyzed = self.agent_turn_history.prepare_scoped_request_with_setup(
-                &key,
-                request,
-                replay,
-                retry_setup,
-            )?;
+            let mut analyzed = if let Some(lease) = shared_history.as_ref() {
+                lease.prepare_takeover_input(request, replay, retry_setup, &fingerprint_mode)?
+            } else {
+                self.agent_turn_history.prepare_scoped_request_with_mode(
+                    &key,
+                    request,
+                    replay,
+                    retry_setup,
+                    &fingerprint_mode,
+                )?
+            };
             analyzed.set_branch_cursor(capture.branch_cursor.0, capture.branch_cursor.1);
             if current_input_unavailable {
                 let Some(CurrentInputPosition::Event(index)) = current_input_position else {
@@ -167,11 +216,23 @@ impl ProductionGatewayRuntime {
             if uncaptured_native_prefix {
                 analyzed.mark_prior_history_missing();
             }
+            if shared_history.as_ref().is_some_and(|lease| lease.has_gap()) {
+                analyzed.mark_prior_history_missing();
+            }
             let inputs = TurnDecisionInputs {
                 history_continuity,
                 native_turn,
                 reselect_on_user_message: true,
             };
+            if let Some(lease) = shared_history.as_mut() {
+                lease.resolve_predecessor(&mut analyzed, &inputs)?;
+            }
+            if shared_history
+                .as_ref()
+                .is_some_and(|lease| !lease.permits(&analyzed, &inputs))
+            {
+                return Err(AgentTurnHistoryError::TurnContextUnavailable);
+            }
             if let Some(handoff) = self
                 .agent_turn_history
                 .pending_tool_predecessor(&key, &plan, &analyzed, &inputs)
@@ -254,25 +315,60 @@ impl ProductionGatewayRuntime {
             observation.agent_turn_admitted(&admission);
         }
         let branch_digest = *ticket.key.branch_digest();
-        let allow_affinity = ticket.allow_affinity;
-        let guard = AgentTurnRequestGuard::new(self.agent_turn_history.clone(), ticket);
+        let predecessor_input_count = ticket.proven_predecessor_message_count;
+        // Sampling-only requests can prove a delivered turn, not provider affinity.
+        let allow_affinity = ticket.allow_affinity && !request.native_only_for_chat_sampling;
+        let mut guard = AgentTurnRequestGuard::new(self.agent_turn_history.clone(), ticket);
+        guard.shared_history = shared_history;
         // Affinity is subordinate to execution capture. A stale or busy cache
         // can only lose its hint, never the admitted request or its snapshot.
-        let hold_ticket = prepared_hold
-            .filter(|_| {
-                allow_affinity
-                    && (!(capture.unavailable_input || current_input_unavailable)
-                        || correlated.is_some())
+        let prepared_hold = prepared_hold.filter(|_| {
+            allow_affinity
+                && (!(capture.unavailable_input || current_input_unavailable)
+                    || correlated.is_some())
+        });
+        let mut prepared_hold = prepared_hold;
+        if let Some(prepared) = prepared_hold.as_mut()
+            && let Some(shared) = prepared.shared.clone()
+            && let Some(key) = prepared.key().branch_key(&branch_digest)
+        {
+            prepared.shared = Some(shared.on_branch(&self.context_holds, &key).await);
+        }
+        let mut hold_ticket = prepared_hold
+            .filter(|prepared| {
+                !prepared
+                    .shared
+                    .as_ref()
+                    .is_some_and(|shared| shared.unusable)
             })
             .and_then(|prepared| {
-                self.context_holds.commit_on_branch(
-                    prepared,
-                    &branch_digest,
-                    request,
-                    replay,
-                    Instant::now(),
-                )
+                if prepared
+                    .shared
+                    .as_ref()
+                    .is_some_and(|shared| shared.degraded)
+                {
+                    self.context_holds.commit_on_branch_degraded(
+                        prepared,
+                        &branch_digest,
+                        request,
+                        replay,
+                        predecessor_input_count,
+                        Instant::now(),
+                    )
+                } else {
+                    self.context_holds.commit_on_branch(
+                        prepared,
+                        &branch_digest,
+                        request,
+                        replay,
+                        Instant::now(),
+                    )
+                }
             });
+        if let Some(ticket) = hold_ticket.as_mut() {
+            crate::context_hold::shared_runtime::publish_checkpoint(&self.context_holds, ticket)
+                .await;
+        }
         if let Some(completed) = completed {
             observation.agent_turn_finished(&completed);
         }

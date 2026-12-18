@@ -44,7 +44,13 @@ export function manualProxyError(draft: NativeNetworkDraft): 'proxy_url' | null 
   } catch { return 'proxy_url'; }
 }
 export const networkRepairable = (failure?: NativeNetworkFailure | null) => Boolean(failure && ['route_unavailable', 'proxy_connect', 'proxy_tls', 'proxy_auth', 'proxy_negotiation', 'transport_unknown'].includes(failure.phase));
-export function networkFailureText(failure: NativeNetworkFailure, zh: boolean) {
+export function networkFailureText(failure: NativeNetworkFailure, zh: boolean, directOnly = false) {
+  if (directOnly && failure.phase === 'route_unavailable') {
+    return zh ? '集群直连路径暂不可用，请检查服务地址和集群网络。' : 'The cluster’s direct route is unavailable. Check the endpoint and cluster network.';
+  }
+  if (directOnly && failure.phase === 'transport_unknown') {
+    return zh ? '集群连接未完成，暂无法确定失败环节。输入已保留，可重试。' : 'The cluster connection did not complete and the failing stage is unknown. Your input is retained. You can retry.';
+  }
   const copy = {
     route_unavailable: ['代理配置暂不可用，请检查网络设置。', 'The network policy is unavailable. Review network settings.'],
     proxy_connect: ['无法连接代理，请检查代理地址和服务状态。', 'Could not connect to the proxy. Check its address and availability.'],

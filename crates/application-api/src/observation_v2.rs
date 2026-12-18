@@ -9,7 +9,9 @@ pub use hiroute_domain::{
     ObservationSessionPageV2, ObservationSessionSearchPageV1, ObservationSessionSummaryV2,
     ObservationValueQueryV2, ObservationValueSummaryV2, PlanCompetenceFilter,
     PlanQualitySamplesPage, PlanQualitySamplesQuery, PlanTrustQueryV1, PlanTrustReplayQueryV1,
-    PriceValuationKindV1, RoutingTimelinePageV1, RoutingTimelineQueryV1, TrustGroupByV1,
+    PriceValuationKindV1, RoutingTimelinePageV1, RoutingTimelineQueryV1, Tier1LossPageV1,
+    Tier1LossQueryV1, Tier2Channel, Tier2CoverageQueryV1, Tier2CoverageReportV1,
+    Tier2CoverageViewV1, Tier2GapRangeV1, Tier2StreamCoverageV1, Tier2TailCause, TrustGroupByV1,
     TrustRevisionNameV1, TrustRevisionV1,
 };
 use serde::{Deserialize, Serialize};

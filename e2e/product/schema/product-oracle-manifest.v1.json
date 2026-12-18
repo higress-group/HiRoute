@@ -1,5 +1,5 @@
 {
-  "descriptor_digest": "sha256:e9ae6c811379476e209f692dc306c2dfad9a4cc4eee1d1b28fee0c3e096f896d",
+  "descriptor_digest": "sha256:065e2692acec9661705ac6ba2e5602020edec968289fd5ff8245fff0dfeee207",
   "expected_red_reasons": [],
   "planned_commands": [
     "console.open",

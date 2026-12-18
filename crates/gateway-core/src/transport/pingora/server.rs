@@ -3,7 +3,7 @@ use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use http::{HeaderValue, Method, StatusCode, Version};
 
 pub struct GatewayHttpApp<L> {
-    lifecycle: L,
+    lifecycle: Arc<L>,
     server_options: HttpServerOptions,
 }
 
@@ -12,14 +12,48 @@ impl<L> GatewayHttpApp<L> {
         let mut server_options = HttpServerOptions::default();
         server_options.h2c = true;
         Self {
-            lifecycle,
+            lifecycle: Arc::new(lifecycle),
             server_options,
         }
     }
 }
 
+struct GatewayConnectionApp<L> {
+    lifecycle: Arc<L>,
+    server_options: HttpServerOptions,
+    witness: Arc<super::completion_witness::WriteWitness>,
+}
+
 #[async_trait]
-impl<L> HttpServerApp for GatewayHttpApp<L>
+impl<L: GatewayLifecycle> ServerApp for GatewayHttpApp<L> {
+    async fn process_new(
+        self: &Arc<Self>,
+        stream: Stream,
+        shutdown: &ShutdownWatch,
+    ) -> Option<Stream> {
+        let witness = super::completion_witness::WriteWitness::new();
+        if matches!(stream.selected_alpn_proto(), Some(ALPN::H2)) {
+            witness.enable_h2();
+        }
+        let app = Arc::new(GatewayConnectionApp {
+            lifecycle: self.lifecycle.clone(),
+            server_options: self.server_options.clone(),
+            witness: witness.clone(),
+        });
+        let stream = Box::new(super::completion_io::WitnessIo::new(stream, witness));
+        tokio::select! {
+            biased;
+            // Drop the connection driver and its socket after a real writer
+            // failure. H2 request tasks remain free to finish their cleanup.
+            // A stream reset or optional-proof refusal does not signal this.
+            _ = app.witness.wait_for_io_failure() => None,
+            result = ServerApp::process_new(&app, stream, shutdown) => result,
+        }
+    }
+}
+
+#[async_trait]
+impl<L> HttpServerApp for GatewayConnectionApp<L>
 where
     L: GatewayLifecycle,
 {
@@ -40,10 +74,18 @@ where
             cancellation.cancel();
         }
         let result = {
+            let completion = session
+                .as_http2()
+                .map(|session| self.witness.register(session.stream_id()));
             let mut adapter = PingoraServerSession {
                 session: &mut session,
                 cancellation: cancellation.clone(),
                 request_body_eos: false,
+                completion,
+                response_ended: false,
+                response_bytes: Some(0),
+                response_length: None,
+                response_chunked: false,
             };
             let process = self.lifecycle.process(&mut adapter);
             tokio::pin!(process);
@@ -81,6 +123,11 @@ struct PingoraServerSession<'a> {
     session: &'a mut ServerSession,
     cancellation: CancellationToken,
     request_body_eos: bool,
+    completion: Option<super::completion_witness::CompletionWaiter>,
+    response_ended: bool,
+    response_bytes: Option<u64>,
+    response_length: Option<u64>,
+    response_chunked: bool,
 }
 
 #[async_trait]
@@ -156,6 +203,19 @@ impl GatewaySession for PingoraServerSession<'_> {
         }
         let mut response = ResponseHeader::build(head.status.as_u16(), Some(head.headers.len()))
             .map_err(|error| TransportError::InvalidMetadata(error.to_string().into()))?;
+        self.response_length = head
+            .headers
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse().ok());
+        self.response_chunked = head
+            .headers
+            .get(TRANSFER_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
+            });
         for (name, value) in &head.headers {
             response
                 .append_header(name.clone(), value.clone())
@@ -172,10 +232,44 @@ impl GatewaySession for PingoraServerSession<'_> {
         body: Bytes,
         end_stream: bool,
     ) -> Result<(), TransportError> {
+        let bytes = body.len() as u64;
         self.session
             .write_response_body(body, end_stream)
             .await
-            .map_err(|error| TransportError::Io(error.to_string().into()))
+            .map_err(|error| TransportError::Io(error.to_string().into()))?;
+        self.response_bytes = self
+            .response_bytes
+            .and_then(|total| total.checked_add(bytes));
+        self.response_ended = end_stream;
+        Ok(())
+    }
+
+    async fn response_write_completion(
+        &mut self,
+    ) -> Result<Option<ResponseWriteCompletion>, TransportError> {
+        if !self.response_ended {
+            return Ok(None);
+        }
+        if self.session.is_http2() {
+            return Ok(match self.completion.take() {
+                Some(waiter) => {
+                    if waiter.wait().await {
+                        Some(ResponseWriteCompletion::Http2EndStream)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            });
+        }
+        // Pingora H1 end_stream already awaited final framing and flush.
+        Ok(if self.response_chunked {
+            Some(ResponseWriteCompletion::Http1Chunked)
+        } else if self.response_length.is_some() && self.response_length == self.response_bytes {
+            Some(ResponseWriteCompletion::Http1ContentLength)
+        } else {
+            None
+        })
     }
 }
 
@@ -189,3 +283,7 @@ async fn wait_for_shutdown(shutdown: &mut ShutdownWatch) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "server_io_failure_tests.rs"]
+mod io_failure_tests;

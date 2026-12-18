@@ -1,0 +1,273 @@
+{
+  "endpoint": "https://management.example.test:9443",
+  "ca_file": "/host/evidence/management-ca.pem",
+  "pg_config": "/host/evidence/runtime.json",
+  "workspace": "workspace-a",
+  "contact_window_ms": 300000,
+  "steps": [
+    {
+      "name": "a_first_contact",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 1,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/a-first.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "b_first_contact",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 1,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 1,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/b-first.pb",
+      "bearer_token_file": "/host/secrets/b-old.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "a_v1_confirmed",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 1,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 1,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/a-v1-confirmed.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "v1_confirmed",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 1,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 1,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        }
+      ],
+      "request_file": "/host/evidence/b-v1-confirmed.pb",
+      "bearer_token_file": "/host/secrets/b-old.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "a_v2_offer",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 2,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        }
+      ],
+      "request_file": "/host/evidence/a-v1-confirmed.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "Ok",
+      "wait_for_target_revision": 2,
+      "publication_timeout_ms": 60000
+    },
+    {
+      "name": "v2_staggered",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 2,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        }
+      ],
+      "request_file": "/host/evidence/a-v2-confirmed.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "late_confirmation_rejected",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 2,
+          "confirmed_revision": 1,
+          "status": "contacted"
+        }
+      ],
+      "request_file": "/host/evidence/a-v1-confirmed.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "FailedPrecondition",
+      "same_rows_as": "v2_staggered"
+    },
+    {
+      "name": "b_unknown",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-old",
+          "target_revision": 2,
+          "confirmed_revision": 1,
+          "status": "unknown"
+        }
+      ],
+      "wait_ms": 300001,
+      "request_file": "/host/evidence/a-v2-confirmed.pb",
+      "bearer_token_file": "/host/secrets/a.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "b_replaced",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-new",
+          "target_revision": 2,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/b-new-first.pb",
+      "bearer_token_file": "/host/secrets/b-new.token",
+      "expected_code": "Ok"
+    },
+    {
+      "name": "old_uid_rejected",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-new",
+          "target_revision": 2,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/b-v1-confirmed.pb",
+      "bearer_token_file": "/host/secrets/b-old.token",
+      "expected_code": "FailedPrecondition",
+      "same_rows_as": "b_replaced"
+    },
+    {
+      "name": "invalid_auth_rejected",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-new",
+          "target_revision": 2,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/b-new-first.pb",
+      "bearer_token_file": "/host/secrets/invalid.token",
+      "expected_code": "Unauthenticated",
+      "same_rows_as": "old_uid_rejected"
+    },
+    {
+      "name": "cross_workspace_rejected",
+      "expected_rows": [
+        {
+          "pod_name": "gateway-a",
+          "pod_uid": "uid-a",
+          "target_revision": 2,
+          "confirmed_revision": 2,
+          "status": "contacted"
+        },
+        {
+          "pod_name": "gateway-b",
+          "pod_uid": "uid-b-new",
+          "target_revision": 2,
+          "confirmed_revision": null,
+          "status": "unconfirmed"
+        }
+      ],
+      "request_file": "/host/evidence/b-other-workspace.pb",
+      "bearer_token_file": "/host/secrets/b-new.token",
+      "expected_code": "PermissionDenied",
+      "same_rows_as": "invalid_auth_rejected"
+    }
+  ]
+}

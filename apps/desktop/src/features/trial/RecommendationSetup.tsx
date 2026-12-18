@@ -3,13 +3,41 @@ import { Dialog } from '../../ui';
 import { requestEditorReplacement } from '../../ui/discard-guard';
 import type { AvailableModel } from '../model-feed/types';
 import type { OperationReference } from '../model-connections/types';
+import type { DesktopSnapshot } from '../../product/home-projections';
 import { TrialConnectModel, type TrialConnectionState } from './TrialConnectModel';
 import { TrialReuseConnection } from './TrialReuseConnection';
-import { ReplacementRoute, type RecommendationReplacement } from './ReplacementRoute';
+import { ReplacementInspection, ReplacementRoute, type RecommendationReplacement } from './ReplacementRoute';
 import {
   readRecommendationConnections, readRecommendationRequestModelIds, referenceModelKey, sameConnection,
   type RecommendationConnections, type RecommendedConnection,
 } from './recommendation-connection';
+
+export function RecommendationInspection({ model, catalog, language, onTry, onClose }: {
+  model: AvailableModel; catalog?: DesktopSnapshot['catalog']; language: 'zh' | 'en';
+  onTry(intent: { modelId: string }): Promise<boolean>; onClose(): void;
+}) {
+  const t = (zh: string, en: string) => language === 'zh' ? zh : en;
+  const [replacing, setReplacing] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const first = body.current?.querySelector<HTMLElement>('summary, button');
+    first?.focus();
+  }, [replacing]);
+  return <Dialog open title={replacing ? t('替换已有路由里的模型', 'Replace a model in an existing route') : t(`配置 ${model.display_name}`, `Configure ${model.display_name}`)}
+    closeLabel={t('关闭', 'Close')} onClose={onClose} className="trial-dialog recommendation-dialog"
+    footer={replacing ? <button type="button" className="btn" onClick={() => setReplacing(false)}>{t('返回配置选项', 'Back to configuration options')}</button> : undefined}>
+    <div ref={body}>{replacing ? <ReplacementInspection catalog={catalog} model={model} language={language} /> : <div className="trial-choice-list">
+      <button type="button" className="trial-choice" onClick={() => void onTry({ modelId: model.model_configuration_id }).then(opened => { if (opened) onClose(); })}>
+        <strong>{t('查看新建试用路由', 'Inspect trial setup')}</strong>
+        <span>{t('选择模型，核对试用路由与 Agent 映射。', 'Choose models and review the trial route and Agent mapping.')}</span>
+      </button>
+      <button type="button" className="trial-choice" onClick={() => setReplacing(true)}>
+        <strong>{t('替换已有路由里的模型', 'Replace a model in an existing route')}</strong>
+        <span>{t('查看接入、模型位置和替换预览。', 'Inspect connection options, model positions and the replacement preview.')}</span>
+      </button>
+    </div>}</div>
+  </Dialog>;
+}
 
 export function RecommendationSetup({ model, language, mutable, hasRoutes, onTry, onSave, onClose, onOperation, onConnectionsChanged }: {
   model: AvailableModel;

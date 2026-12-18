@@ -822,7 +822,9 @@ fn decode_chat_sse(
         if let Some(content) = optional_str(delta, "content")? {
             core.text_delta(choice_index, content.into(), output)?;
         }
-        if let Some(refusal) = optional_str(delta, "refusal")? {
+        // Some Chat providers emit an empty placeholder on every chunk.
+        // Starting a refusal block would override even a tool_calls finish.
+        if let Some(refusal) = optional_str(delta, "refusal")?.filter(|text| !text.is_empty()) {
             core.refusal_delta(choice_index, refusal.into(), output)?;
         }
         if let Some(calls) = delta.get("tool_calls") {
@@ -1084,7 +1086,7 @@ fn decode_chat_nonstream(
         if let Some(content) = optional_str(message, "content")? {
             core.text_delta(native_index, content.into(), output)?;
         }
-        if let Some(refusal) = optional_str(message, "refusal")? {
+        if let Some(refusal) = optional_str(message, "refusal")?.filter(|text| !text.is_empty()) {
             core.refusal_delta(native_index, refusal.into(), output)?;
         }
         if let Some(calls) = message.get("tool_calls") {

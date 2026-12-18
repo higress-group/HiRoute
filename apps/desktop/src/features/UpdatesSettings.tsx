@@ -2,6 +2,7 @@ import { useEffect, type Ref } from 'react';
 import { hostCapabilities } from '../host/index.ts';
 import type { Language } from '../ui/preferences';
 import { useDesktopUpdates } from './use-desktop-updates';
+import { Disclosure } from '../ui/Disclosure';
 
 export function UpdatesSettings({ active, language, headingRef, onServiceChanged, onUpdateAvailabilityChange }: {
   active: boolean;
@@ -16,11 +17,11 @@ export function UpdatesSettings({ active, language, headingRef, onServiceChanged
     && (view.phase === 'available' || view.phase === 'ready');
   useEffect(() => onUpdateAvailabilityChange?.(updateAvailable), [onUpdateAvailabilityChange, updateAvailable]);
 
-  const { host, platform } = hostCapabilities();
+  const { host, platform, updates: supported } = hostCapabilities();
   const recovery = view?.recovery;
   const checkFailed = view?.phase === 'check_failed' || (view?.phase === 'failed' && !view.available);
   const windowsCatalogUnavailable = platform === 'windows' && view?.error === 'UPGRADE_CATALOG_UNAVAILABLE';
-  const status = !view
+  const status = !supported ? text('当前 Console 不提供桌面应用更新。请在支持更新的 HiRoute App 中检查和安装。', 'This Console does not provide Desktop updates. Check and install updates in a HiRoute App that supports updates.') : !view
     ? statusError ? text('版本信息暂不可用', 'Version information is temporarily unavailable') : text('正在读取版本信息…', 'Reading version information…')
     : view.phase === 'checking' ? text('正在检查官网发布版本…', 'Checking official releases…')
     : checkFailed ? windowsCatalogUnavailable ? text('Windows 更新目录暂不可用，可稍后重试检查。', 'The Windows update catalog is unavailable. Try checking again later.') : text('检查更新失败，可稍后重试。', 'Could not check for updates. Try again later.')
@@ -37,11 +38,14 @@ export function UpdatesSettings({ active, language, headingRef, onServiceChanged
   const canDiscard = host === 'shell-console' && view?.available && ['ready', 'failed'].includes(view.phase);
   const canCancel = view && ['downloading', 'verifying', 'waiting'].includes(view.phase);
   const restartRequired = recovery === 'stop_pending' || recovery === 'restart_required';
+  const storageGuidance = text('如果本次升级需要切换存储格式，将保留配置、凭据与路由，并封存旧 HiRoute 历史。当前历史和统计从切换后开始；原生 Agent 的历史不变。旧历史需用完整旧数据组和配套旧程序恢复查看。', 'When this update changes the storage format, it retains configuration, credentials and routing and seals old HiRoute history. Current history and statistics begin at cutover. Native Agents retain their own history. Access sealed history with the complete old group and its matching program.');
+  const shellInstallation = text('安装前会等待现有调用和任务结束，可以取消等待。安装期间 Agent 路由会暂时不可用；失败时会尝试恢复旧版本，启动页会显示需要处理的恢复问题。', 'Installation waits for current calls and tasks. You can cancel the wait. Agent routing pauses during installation. A failed update attempts to restore the previous version. The startup page shows any recovery that needs attention.');
+  const macInstallation = text('安装前会等待现有调用和任务结束。安装与首次启动期间，Agent 路由会暂时不可用；需要时可按备份目录中的说明恢复旧 App 和旧数据。', 'Installation waits for current calls and tasks. Agent routing is temporarily unavailable during installation and first startup. If needed, follow the backup instructions to restore the previous App and data.');
   return <section className="settings-group settings-updates">
     <h2 ref={headingRef} tabIndex={-1}>{text('版本升级', 'Updates')}</h2><div className="settings-list">
     <div className="settings-row"><div className="settings-copy"><strong>HiRoute {view?.current_version ?? ''}</strong><span role="status">{status}</span></div>
       <div className="worker-settings-control">
-        {!busy && <button className="btn" type="button" disabled={actionPending || cancelPending} onClick={() => void act('update_check')}>{text('检查更新', 'Check for updates')}</button>}
+        {!busy && <button className="btn" type="button" disabled={!supported || actionPending || cancelPending} onClick={() => void act('update_check')}>{text('检查更新', 'Check for updates')}</button>}
         {view && !busy && view.available && !view.package_ready && <button className="btn" type="button" disabled={actionPending || cancelPending || !view.can_install} onClick={() => void act('update_download')}>{text('下载更新', 'Download update')}</button>}
         {view?.package_ready && !busy && <button className="btn" type="button" disabled={actionPending || cancelPending || restartRequired} onClick={() => void act('update_install')}>{text('安装并重启', 'Install and restart')}</button>}
         {canDiscard && <button className="btn" type="button" disabled={actionPending || cancelPending} onClick={() => void act('update_cancel')}>{text('丢弃安装包', 'Discard package')}</button>}
@@ -49,8 +53,16 @@ export function UpdatesSettings({ active, language, headingRef, onServiceChanged
       </div>
     </div>
     {view?.available && !busy && <div className="gateway-risk">{view.available.notes[language]}</div>}
-    {view?.phase === 'ready' && <div className="gateway-risk">{text('如果本次升级需要切换存储格式，将保留配置、凭据与路由，并封存旧 HiRoute 历史。当前历史和统计从切换后开始；原生 Agent 的历史不变。旧历史需用完整旧数据组和配套旧程序恢复查看。', 'When this update changes the storage format, it retains configuration, credentials and routing and seals old HiRoute history. Current history and statistics begin at cutover; native Agent history is unchanged. Access old history by recovering the complete old group with its matching program.')}</div>}
-    {view?.phase === 'ready' && <div className="gateway-risk">{host === 'shell-console' ? text('安装前会等待现有调用和任务结束，可以取消等待。安装期间 Agent 路由会暂时不可用；失败时会尝试恢复旧版本，启动页会显示需要处理的恢复问题。', 'Installation waits for current calls and tasks; you can cancel the wait. Agent routing pauses during installation. A failed update attempts to restore the previous version; the startup page shows any recovery that needs attention.') : text('安装前会等待现有调用和任务结束。安装与首次启动期间，Agent 路由会暂时不可用；需要时可按备份目录中的说明恢复旧 App 和旧数据。', 'Installation waits for current calls and tasks. Agent routing is temporarily unavailable during installation and first startup. If needed, follow the backup instructions to restore the previous App and data.')}</div>}
+    {view?.phase === 'ready' && <>
+      <div className="gateway-risk">{storageGuidance}</div>
+      <div className="gateway-risk">{host === 'shell-console' ? shellInstallation : macInstallation}</div>
+    </>}
+    {!supported && <Disclosure className="native-details" label={text('安装与恢复详情', 'Installation and recovery details')} language={language}>
+      <p>{storageGuidance}</p>
+      <p><strong>macOS</strong> · {macInstallation}</p>
+      <p><strong>Windows</strong> · {shellInstallation}</p>
+      <div className="editor-actions"><button className="btn" type="button" disabled>{text('下载更新', 'Download update')}</button><button className="btn btn-primary" type="button" disabled>{text('安装并重启', 'Install and restart')}</button></div>
+    </Disclosure>}
     {recovery === 'service_available' && <div className="gateway-risk">{text('升级未完成，本机服务可用。请保留数据和升级材料，按对应恢复指引继续处理。', 'The upgrade did not complete. The local service is available. Keep data and upgrade material and follow the applicable recovery instructions.')}</div>}
     {recovery === 'stop_pending' && <div className="settings-inline-error" role="status">{text('服务仍在停止，尚未替换应用。请等待服务退出后，完全退出并重新打开 HiRoute。', 'The service is still stopping and the App has not been replaced. Wait for the service to exit, then fully quit and reopen HiRoute.')}</div>}
     {recovery === 'restart_required' && <div className="settings-inline-error" role="status">{text('服务未能恢复。请保留数据、旧包与升级记录，重新打开 HiRoute 并按启动页的具体指引处理。', 'The service could not be restored. Keep data, old packages and upgrade journals. Reopen HiRoute and follow the specific startup recovery instructions.')}</div>}

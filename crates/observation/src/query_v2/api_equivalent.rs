@@ -243,7 +243,7 @@ impl crate::LocalObservationStore {
     }
 }
 
-pub(super) fn comparison_report(
+pub fn comparison_report(
     q: &ObservationValueQueryV2,
     reference: &ApiEquivalentPriceV1,
     prices: &[ApiEquivalentPriceV1],

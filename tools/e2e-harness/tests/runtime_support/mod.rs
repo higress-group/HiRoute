@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+#[cfg(unix)]
+mod drain;
 mod listeners;
 mod publication;
 mod publication_update;
@@ -31,7 +33,10 @@ use publication::{PublicationRouteMode, snapshot};
 #[cfg(all(unix, debug_assertions))]
 pub use wire::read_chunked_eos;
 #[allow(unused_imports)]
-pub use wire::{WireResponse, open_request, request, request_with_timeout, wire_header};
+pub use wire::{
+    WireResponse, open_request, request, request_with_timeout, try_request_with_timeout,
+    wire_header,
+};
 
 pub const MODEL: &str = "runtime-model";
 pub const TOKEN: &str = "runtime-token";
@@ -84,6 +89,11 @@ pub enum ProviderReply {
         status: u16,
         chunks: Vec<Vec<u8>>,
         interval: Duration,
+    },
+    StreamBarrier {
+        initial: Vec<u8>,
+        terminal: Vec<u8>,
+        barrier: ProviderBodyBarrier,
     },
     CloseBeforeSemantic,
     PartialThenClose {
@@ -466,6 +476,22 @@ fn write_provider_reply(stream: &mut TestTlsStream, reply: ProviderReply) -> std
                 stream.flush()?;
                 std::thread::sleep(interval);
             }
+        }
+        ProviderReply::StreamBarrier {
+            initial,
+            terminal,
+            barrier,
+        } => {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                initial.len() + terminal.len(),
+            )?;
+            stream.write_all(&initial)?;
+            stream.flush()?;
+            barrier.arrive_and_wait();
+            stream.write_all(&terminal)?;
+            stream.flush()?;
         }
         ProviderReply::CloseBeforeSemantic => {
             write!(

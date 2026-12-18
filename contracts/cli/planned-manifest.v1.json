@@ -5,7 +5,7 @@
   },
   "product_contract_revision": "487a807c8dc25cfb24e8b097882cd3bb9716a009",
   "proposal_map_revision": "ab4da93cc49c6ec56a01e046230411ff1ca82300",
-  "descriptor_digest": "sha256:e9ae6c811379476e209f692dc306c2dfad9a4cc4eee1d1b28fee0c3e096f896d",
+  "descriptor_digest": "sha256:065e2692acec9661705ac6ba2e5602020edec968289fd5ff8245fff0dfeee207",
   "visibility": "planned",
   "commands": [
     {
@@ -5521,24 +5521,32 @@
       "scope": "p0",
       "lifecycle": "released",
       "kind": "query",
-      "request_schema": "hiroute.empty-request/v1",
-      "response_schema": "hiroute.session-store-status/v1",
+      "request_schema": "hiroute.session-store-status-query/union",
+      "response_schema": "hiroute.session-store-status/union",
       "effect": "none",
       "network": "local_control_only",
       "model_call": "never",
-      "stdin_channels": [],
+      "stdin_channels": [
+        "request_stdin",
+        "request_file",
+        "capability_fd"
+      ],
       "idempotency": "not_applicable",
       "help": {
-        "purpose": "Read fact and content completeness independently.",
-        "usage": "hiroute sessions status [OPTIONS] --non-interactive --output json",
-        "arguments_and_options": "Only the typed options declared by the generated request schema are accepted; arbitrary patches, URLs, shell, or plaintext Secret argv are forbidden.",
+        "purpose": "Read fact and content completeness, or opt into durable Tier 1 loss alerts.",
+        "usage": "hiroute sessions status [--tier1-loss | --tier2-coverage | (--request-stdin | --request-file <PATH>)] [--capability-fd <FD>] --non-interactive --output json",
+        "arguments_and_options": "JSON input: choose exactly one of --request-stdin or --request-file <PATH>. Both read one bounded UTF-8 JSON request with the same strict typed parser; unknown fields, duplicate members, trailing JSON, repeated/mixed sources and human-option mixtures are rejected before Local Control. A file must be regular; relative paths resolve from the current directory (prefix option-shaped filenames with ./). Existing command byte limits and separate protected-input/capability channels remain unchanged. Without options, read fact and content completeness. --tier1-loss reads the current management epoch's durable Tier 1 loss alerts. For continuation, pass {view: tier1_loss_alerts, after: <data.next>} through a JSON request source until data.next is absent. Exact counts measure missing stream sequences. possible_tail carries no count or sequence upper bound. Keep producer identity, PVC, raw declarations and durable watermarks for reconciliation. --tier2-coverage reads Tier 2 accounted-prefix coverage metadata for the current management workspace and accounting epoch, without bodies. Its default stream limit is 100; JSON {view: tier2_coverage, limit: 200} accepts limits 1..200 and no workspace, epoch, time or cursor override. Unknown gaps or an uncertain tail keep the coverage ratio unknown. truncated or gaps_truncated denotes a bounded report, not complete workspace coverage. Status views and JSON request sources cannot be mixed. Sequence and coverage counts cannot establish supplier usage or fees.",
         "effects": "Read-only; no product side effect.",
         "network_and_model_use": "No model use; any external dependency is declared by the typed Application operation.",
         "automation": "Use stable command_id, status, typed data, warnings[].code, and next_actions[].command_id; never parse display text.",
         "output": "One hiroute.machine-envelope/v2 JSON object on stdout; diagnostics belong on stderr.",
         "exit_status": "0 success/accepted; 2 usage; 3 conflict/blocker; 4 capability denied; 5 not found; 6 unavailable; 7 action required; 8 needs attention.",
         "examples": [
-          "hiroute sessions status --non-interactive --output json"
+          "hiroute sessions status --non-interactive --output json",
+          "hiroute sessions status --tier1-loss --non-interactive --output json",
+          "hiroute sessions status --tier2-coverage --non-interactive --output json",
+          "hiroute sessions status --request-file tier1-loss-page.json --output json",
+          "hiroute sessions status --request-file tier2-coverage.json --output json"
         ],
         "see_also": [
           "hiroute schema show --command-id sessions.status"

@@ -661,12 +661,65 @@ pub struct ObservationTextChunkV2 {
 #[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationFactsQueryV2 {
-    #[serde(default, skip_serializing_if = "routing_observations_disabled")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub include_routing_observations: bool,
+    /// Omitted/false preserves the released strict safe-facts response shape.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub include_failure_evidence: bool,
     pub request_id: LogicalRequestId,
     pub limit: u16,
     pub cursor: Option<String>,
 }
+
+/// Bounded codes from RequestFinished. No diagnostic message or upstream identity.
+#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationRequestFailureReasonV1 {
+    DnsFailed,
+    ProxyDnsFailed,
+    AttemptDeadline,
+    CredentialUnavailable,
+    RuntimeStateAuthorityFailed,
+    ProviderAuthority,
+    ProviderProtocol,
+    MemoryBudgetExceeded,
+    BodyLimitExceeded,
+    InvalidBodyState,
+    InvalidMetadata,
+    Unsupported,
+    Deadline,
+    CleanupTimeout,
+    OperationPanic,
+    AttemptRequestFilter,
+    MaterializationFailed,
+    RequestSendGuardRejected,
+    RequestSendCommitRejected,
+    Other,
+    /// Preserve readability when a newer safe projection introduces a code.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ObservationRequestFailureReasonV1 {
+    pub fn from_code(code: &str) -> Option<Self> {
+        use serde::de::value::{Error, StrDeserializer};
+        Self::deserialize(StrDeserializer::<Error>::new(code))
+            .ok()
+            .filter(|reason| *reason != Self::Unknown)
+    }
+}
+
+#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationAttemptFailureV1 {
+    /// A recorded upstream response in the HTTP error range.
+    pub upstream_http_status: Option<u16>,
+    /// An interruption with affirmative evidence that the upstream write completed.
+    pub interrupted_after_send: bool,
+    /// A recorded timeout for the interruption above.
+    pub timeout: Option<super::AttemptTimeoutKindV1>,
+}
+
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationSafeFactV2 {
@@ -694,10 +747,31 @@ pub struct ObservationSafeFactV2 {
     pub cache_write_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     pub outcome: Option<String>,
+    /// Terminal failure evidence recorded with zero started attempts. Omission is unrecorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<ObservationRequestFailureReasonV1>,
+    /// Per-attempt evidence, independent of the terminal request outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_failure: Option<ObservationAttemptFailureV1>,
     pub sensitive_fields_deleted: bool,
 }
 
-fn routing_observations_disabled(value: &bool) -> bool {
+impl ObservationSafeFactV2 {
+    pub fn omit_failure_evidence(&mut self) {
+        self.failure_reason = None;
+        self.attempt_failure = None;
+        if self.event_kind == "attempt_finished" {
+            // The released projection left the ordinal empty for this event kind.
+            self.attempt_ordinal = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "query_v2_failure_tests.rs"]
+mod failure_tests;
+
+fn is_false(value: &bool) -> bool {
     !value
 }
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

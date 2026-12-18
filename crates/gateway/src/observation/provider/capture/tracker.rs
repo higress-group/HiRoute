@@ -21,6 +21,10 @@ use super::CapturedNativeEvent;
 const NATIVE_CAPTURE_PENDING_LIMIT: usize = 1024 * 1024;
 
 #[cfg(test)]
+#[path = "chat_refusal_tests.rs"]
+mod chat_refusal_tests;
+
+#[cfg(test)]
 #[path = "memory_tests.rs"]
 mod memory_tests;
 
@@ -64,6 +68,42 @@ struct CanonicalWireUnit {
 }
 
 impl CanonicalResponseTracker {
+    /// Preview intended canonical content without moving accepted offsets or usage.
+    pub(super) fn preview_output(&self, next: &[u8]) -> Option<super::PreparedCanonicalOutput> {
+        let mut compared = 0;
+        for unit in &self.pending {
+            let remaining = &unit.bytes[unit.offset..];
+            let count = remaining.len().min(next.len().saturating_sub(compared));
+            if remaining[..count] != next[compared..compared + count] {
+                return None;
+            }
+            compared += count;
+            if compared == next.len() {
+                break;
+            }
+        }
+        if compared != next.len() {
+            return None;
+        }
+        let events = self
+            .pending
+            .iter()
+            .flat_map(|unit| unit.delivery.events.iter())
+            .chain(self.pending_delivery.events.iter());
+        let mut size = SerializedSize(0);
+        for event in events.clone() {
+            serde_json::to_writer(&mut size, event).ok()?;
+        }
+        let reservation = self
+            .budget
+            .reserve(MemoryRole::OutputQueue, super::capture_charge(size.0, 4)?)
+            .ok()?;
+        Some(super::PreparedCanonicalOutput {
+            events: events.cloned().collect(),
+            _reservation: reservation,
+        })
+    }
+
     pub(super) fn with_function_encoding(
         mut self,
         projection: crate::server::core_runtime::adapters::FunctionEncodingProjection,

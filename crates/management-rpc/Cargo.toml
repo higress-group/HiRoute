@@ -1,0 +1,48 @@
+[package]
+name = "hiroute-management-rpc"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "TLS listener and Kubernetes workload authentication for management RPCs"
+
+[dependencies]
+futures.workspace = true
+hiroute-control-protocol = { path = "../control-protocol" }
+hiroute-domain = { path = "../domain" }
+hiroute-management-storage = { path = "../management-storage" }
+http.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "=0.23.43", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "=2.2.0"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tonic = { version = "=0.14.9", features = ["tls-ring"] }
+tower = { version = "=0.5.3", features = ["util"] }
+x509-parser = "=0.16.0"
+zeroize.workspace = true
+
+[[test]]
+name = "identity_adapter"
+path = "../../tools/instance-registry-rpc/adapter_tests.rs"
+
+[[test]]
+name = "authenticated_registry"
+path = "../../tools/instance-registry-rpc/live_tests.rs"
+
+[[example]]
+name = "instance-registry-replay"
+path = "../../tools/instance-registry-rpc/replay.rs"
+
+[dev-dependencies]
+deadpool-postgres = { version = "=0.15.0", default-features = false, features = ["rt_tokio_1"] }
+hiroute-integrations = { path = "../integrations" }
+hiroute-observation = { path = "../observation" }
+prost = "=0.14.4"
+rcgen = "=0.13.2"
+sha2.workspace = true
+tempfile.workspace = true
+time = "=0.3.55"

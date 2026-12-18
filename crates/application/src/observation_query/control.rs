@@ -57,6 +57,11 @@ impl ObservationControl {
         }
     }
 
+    pub(crate) fn with_workspace(mut self, workspace: WorkspaceId) -> Self {
+        self.workspace_id = workspace;
+        self
+    }
+
     pub(crate) fn with_prices(
         mut self,
         prices: Option<Arc<dyn crate::prices::SourcePriceControlPort>>,
@@ -238,8 +243,31 @@ impl ObservationControl {
 
     pub(crate) fn status(
         &self,
+        ambient: PrincipalKind,
         grant: Option<&ProtectedClientGrantV2>,
+        payload: Value,
     ) -> Result<Value, ObservationQueryError> {
+        if payload != json!({}) {
+            if ambient == PrincipalKind::SealedCollaboration {
+                return Err(ObservationQueryError::Unauthorized);
+            }
+            if payload.get("view").and_then(Value::as_str) == Some("tier2_coverage") {
+                let query: hiroute_domain::Tier2CoverageQueryV1 =
+                    serde_json::from_value(payload)
+                        .map_err(|_| ObservationQueryError::InvalidQuery)?;
+                let principal =
+                    self.local_or_protected_principal(grant, "GetObservationStatus", &query, true)?;
+                let now = self.clock.now_ms().map_err(map_control)?;
+                return serde_json::to_value(self.service.tier2_coverage(&principal, &query, now)?)
+                    .map_err(|_| ObservationQueryError::Corrupt);
+            }
+            let query: hiroute_domain::Tier1LossQueryV1 =
+                serde_json::from_value(payload).map_err(|_| ObservationQueryError::InvalidQuery)?;
+            let principal =
+                self.local_or_protected_principal(grant, "GetObservationStatus", &query, true)?;
+            return serde_json::to_value(self.service.tier1_loss_alerts(&principal, &query)?)
+                .map_err(|_| ObservationQueryError::Corrupt);
+        }
         let principal =
             self.local_or_protected_principal(grant, "GetObservationStatus", &json!({}), true)?;
         serde_json::to_value(self.service.get_status(&principal)?)
@@ -461,6 +489,7 @@ mod tests {
 
     struct FixedPorts {
         now_ms: AtomicI64,
+        workspaces: Mutex<Vec<WorkspaceId>>,
         capacity_limit: Mutex<Option<u64>>,
         queries: Mutex<Vec<SessionListQueryV1>>,
         content_modes: Mutex<Vec<ContentMode>>,
@@ -471,6 +500,7 @@ mod tests {
         fn new(now_ms: i64, plans: &[&str]) -> Self {
             Self {
                 now_ms: AtomicI64::new(now_ms),
+                workspaces: Mutex::new(Vec::new()),
                 capacity_limit: Mutex::new(None),
                 queries: Mutex::new(Vec::new()),
                 content_modes: Mutex::new(Vec::new()),
@@ -492,9 +522,10 @@ mod tests {
 
         fn try_observation_revision(
             &self,
-            _: &WorkspaceId,
+            workspace: &WorkspaceId,
             _: std::time::Instant,
         ) -> Result<crate::control::ControlReadAttempt<u64>, ControlReadError> {
+            self.workspaces.lock().unwrap().push(workspace.clone());
             Ok(crate::control::ControlReadAttempt::Ready(9))
         }
 
@@ -596,7 +627,29 @@ mod tests {
         }
     }
 
+    impl crate::control::AgentDiscoveryPort for FixedPorts {
+        fn discover(&self) -> Result<Vec<crate::control::DiscoveredAgentV1>, ControlReadError> {
+            Ok(Vec::new())
+        }
+    }
+
     impl ObservationQueryPort for FixedPorts {
+        fn observed_sessions(
+            &self,
+            reader: &hiroute_domain::ObservationReaderContext,
+            _: &hiroute_domain::ObservationRequestQuery,
+            _: i64,
+        ) -> Result<hiroute_domain::ObservationSessionPageV2, ObservationQueryError> {
+            self.workspaces
+                .lock()
+                .unwrap()
+                .push(reader.workspace().clone());
+            Ok(hiroute_domain::ObservationSessionPageV2 {
+                sessions: Vec::new(),
+                next_cursor: None,
+            })
+        }
+
         fn observation_capacity(
             &self,
         ) -> Result<hiroute_domain::ObservationCapacityStatusV1, ObservationQueryError> {
@@ -654,6 +707,36 @@ mod tests {
             Ok(empty_value(query))
         }
 
+        fn tier1_loss_alerts(
+            &self,
+            workspace: &WorkspaceId,
+            _: &hiroute_domain::Tier1LossQueryV1,
+        ) -> Result<hiroute_domain::Tier1LossPageV1, ObservationQueryError> {
+            Ok(hiroute_domain::Tier1LossPageV1 {
+                workspace: workspace.clone(),
+                control_epoch: "active-epoch".into(),
+                streams: Vec::new(),
+                next: None,
+            })
+        }
+
+        fn tier2_coverage(
+            &self,
+            reader: &hiroute_domain::ObservationReaderContext,
+            _: &hiroute_domain::Tier2CoverageQueryV1,
+            now_ms: i64,
+        ) -> Result<hiroute_domain::Tier2CoverageReportV1, ObservationQueryError> {
+            reader.check(now_ms, false, false)?;
+            Ok(hiroute_domain::Tier2CoverageReportV1 {
+                schema: "hiroute.observation.tier2-coverage/v1".into(),
+                coverage_scope: "accounted_prefix".into(),
+                workspace_id: reader.workspace().clone(),
+                control_epoch: "active-epoch".into(),
+                streams: Vec::new(),
+                truncated: false,
+            })
+        }
+
         fn get_status(
             &self,
             _workspace_id: &WorkspaceId,
@@ -702,7 +785,11 @@ mod tests {
             control.receipt(None, json!({"id":"receipt"})),
             Err(ObservationQueryError::NotFound)
         );
-        assert!(control.status(None).is_ok());
+        assert!(
+            control
+                .status(PrincipalKind::Skill, None, json!({}))
+                .is_ok()
+        );
         assert!(control.value(None, json!({})).is_ok());
         assert_eq!(ports.queries.lock().unwrap().len(), 6);
         assert_eq!(
@@ -716,6 +803,79 @@ mod tests {
                 ContentMode::Messages
             ]
         );
+    }
+
+    #[test]
+    fn management_loss_status_requires_an_explicit_view_and_the_workspace_reader() {
+        let control = control(Arc::new(FixedPorts::new(1000, &[])))
+            .with_workspace(WorkspaceId::parse("ws-loss").unwrap());
+        let query = json!({ "view": "tier1_loss_alerts" });
+        assert_eq!(
+            control
+                .status(PrincipalKind::Skill, None, query.clone())
+                .unwrap(),
+            json!({"workspace": "ws-loss", "control_epoch":"active-epoch", "streams":[]})
+        );
+        assert_eq!(
+            control.status(PrincipalKind::SealedCollaboration, None, query.clone()),
+            Err(ObservationQueryError::Unauthorized)
+        );
+        let mut bad_grant = grant();
+        bad_grant.capability = "foreign".into();
+        assert_eq!(
+            control.status(PrincipalKind::Desktop, Some(&bad_grant), query),
+            Err(ObservationQueryError::Unauthorized)
+        );
+        assert_eq!(
+            control.status(
+                PrincipalKind::Skill,
+                None,
+                json!({"view":"tier1_loss_alerts","workspace":"another"})
+            ),
+            Err(ObservationQueryError::InvalidQuery)
+        );
+        let ordinary = control
+            .status(PrincipalKind::Skill, None, json!({}))
+            .unwrap();
+        assert!(serde_json::from_value::<ObservationStatusV1>(ordinary).is_ok());
+    }
+
+    #[test]
+    fn tier2_status_uses_existing_authority_and_preserves_ordinary_status() {
+        let controller = control(Arc::new(FixedPorts::new(1000, &[])))
+            .with_workspace(WorkspaceId::parse("ws-tier2").unwrap());
+        let query = json!({"view":"tier2_coverage","limit":100});
+        let report = controller
+            .status(PrincipalKind::Skill, None, query.clone())
+            .unwrap();
+        assert_eq!(report["schema"], "hiroute.observation.tier2-coverage/v1");
+        assert_eq!(report["workspace_id"], "ws-tier2");
+        assert_eq!(report["coverage_scope"], "accounted_prefix");
+        assert_eq!(
+            controller.status(PrincipalKind::SealedCollaboration, None, query.clone()),
+            Err(ObservationQueryError::Unauthorized)
+        );
+        let mut foreign = grant();
+        foreign.capability = "foreign".into();
+        assert_eq!(
+            controller.status(PrincipalKind::Desktop, Some(&foreign), query),
+            Err(ObservationQueryError::Unauthorized)
+        );
+        for invalid in [
+            json!({"view":"tier2_coverage","limit":0}),
+            json!({"view":"tier2_coverage","limit":201}),
+            json!({"view":"tier2_coverage","workspace":"another"}),
+            json!({"view":"tier2_coverage","control_epoch":"old"}),
+        ] {
+            assert_eq!(
+                controller.status(PrincipalKind::Skill, None, invalid),
+                Err(ObservationQueryError::InvalidQuery)
+            );
+        }
+        let ordinary = controller
+            .status(PrincipalKind::Skill, None, json!({}))
+            .unwrap();
+        assert!(serde_json::from_value::<ObservationStatusV1>(ordinary).is_ok());
     }
 
     fn control(ports: Arc<FixedPorts>) -> ObservationControl {
@@ -958,5 +1118,44 @@ mod tests {
             facts_completeness: FactsCompleteness::Unknown,
             detail_available: true,
         }
+    }
+
+    #[test]
+    fn observation_dispatch_binds_admission_and_injected_reader_to_process_workspace() {
+        use hiroute_application_api::{
+            LOCAL_CONTROL_SCHEMA_V2, LocalControlRequestV2, PrincipalV1,
+        };
+        let ports = Arc::new(FixedPorts::new(10_000, &[]));
+        let workspace = WorkspaceId::parse("enterprise-workspace").unwrap();
+        let service = crate::ApplicationService::new(
+            crate::control::ApplicationPorts::new(
+                ports.clone(),
+                ports.clone(),
+                ports.clone(),
+                ports.clone(),
+                ports.clone(),
+            )
+            .with_workspace(workspace.clone()),
+        );
+        let response = service.dispatch(LocalControlRequestV2 {
+            schema_version: LOCAL_CONTROL_SCHEMA_V2,
+            request_id: "enterprise-sessions".into(),
+            principal: PrincipalV1::interactive_user(),
+            operation_id: "ListSessions".into(),
+            payload: json!({
+                "schema": "hiroute.observation.query/v2",
+                "intent": {
+                    "view": "sessions", "query": {
+                        "from_ms": 0, "to_ms": 10_000, "limit": 50
+                    }
+                }
+            }),
+            protected_grant: None,
+        });
+        assert!(response.error.is_none(), "{:?}", response.error);
+        assert_eq!(
+            *ports.workspaces.lock().unwrap(),
+            vec![workspace.clone(), workspace]
+        );
     }
 }

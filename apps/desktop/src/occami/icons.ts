@@ -11,6 +11,7 @@ export const prototypeIcons = {
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  signOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5m5 5H9"/>',
   arrowLeft: '<path d="M19 12H5m6 6-6-6 6-6"/>',
   arrowUp: '<path d="m18 15-6-6-6 6"/>',
   arrowDown: '<path d="m6 9 6 6 6-6"/>',

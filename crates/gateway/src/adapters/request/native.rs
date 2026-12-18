@@ -83,12 +83,29 @@ pub(super) fn project(
         return Err(ModelIrError::ProviderStateNotPortable.into());
     }
     if request.ingress_protocol != profile.capability.upstream_protocol {
-        if request.native_only {
-            return Err(ProtocolAdapterError::ClientUnrepresentable(
-                "native request extensions have no cross-protocol mapping".into(),
-            ));
-        }
         let mut canonical = canonical;
+        if request.native_only {
+            // Ingress checks both numeric ranges and rejects any other
+            // unmodeled semantics before setting this request-local flag.
+            let unsupported = || {
+                ProtocolAdapterError::ClientUnrepresentable(
+                    "native request extensions have no cross-protocol mapping".into(),
+                )
+            };
+            if !request.native_only_for_chat_sampling
+                || request.ingress_protocol != IngressProtocol::ChatCompletions
+                || profile.capability.upstream_protocol != IngressProtocol::Responses
+                || omit_prefix.is_some()
+            {
+                return Err(unsupported());
+            }
+            let original = request.native_body.as_ref().ok_or_else(unsupported)?;
+            for key in ["temperature", "top_p"] {
+                if let Some(value) = original.get(key) {
+                    canonical[key] = value.clone();
+                }
+            }
+        }
         let negotiated = if request.ingress_protocol == IngressProtocol::Responses {
             super::super::responses_dialect::project_portable_tools(
                 &mut canonical,

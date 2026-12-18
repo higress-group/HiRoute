@@ -10,6 +10,7 @@ pub(super) fn digest(
     value: &serde_json::Value,
     replay: &ReplayStore,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<([u8; 32], bool)> {
     if let Some(reference) = value.content_ref() {
         let bytes = usize::try_from(reference.byte_len()).ok()?;
@@ -25,7 +26,7 @@ pub(super) fn digest(
             .ok()?;
         let mut reader = replay.reader(&reference).ok()?;
         let mut decoder = serde_json::Deserializer::from_reader(&mut reader);
-        let digest = Seed(budget).deserialize(&mut decoder).ok()?;
+        let digest = Seed(budget, mode).deserialize(&mut decoder).ok()?;
         decoder.end().ok()?;
         drop(decoder);
         reader.verify_terminal().ok()?;
@@ -36,11 +37,11 @@ pub(super) fn digest(
             && !text
                 .content_ref()
                 .is_some_and(|reference| reference.byte_len() == 0);
-        Some((text_digest(text, Some(replay), budget)?, nonempty))
+        Some((text_digest(text, Some(replay), budget, mode)?, nonempty))
     }
 }
 
-struct Seed<'a>(&'a mut FingerprintBudget);
+struct Seed<'a>(&'a mut FingerprintBudget, &'a FingerprintMode);
 impl<'de> DeserializeSeed<'de> for Seed<'_> {
     type Value = ([u8; 32], bool);
     fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
@@ -53,11 +54,16 @@ impl<'de> Visitor<'de> for Seed<'_> {
         formatter.write_str("canonical string evidence")
     }
     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
-        plain_digest(text, self.0).ok_or_else(|| E::custom("optional comparison budget exceeded"))
+        plain_digest(text, self.0, self.1)
+            .ok_or_else(|| E::custom("optional comparison budget exceeded"))
     }
 }
 
-fn plain_digest(text: &str, budget: &mut FingerprintBudget) -> Option<([u8; 32], bool)> {
+fn plain_digest(
+    text: &str,
+    budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
+) -> Option<([u8; 32], bool)> {
     budget.bytes(text.len())?;
-    Some((RuntimeHash::digest(text.as_bytes()), !text.is_empty()))
+    Some((mode.digest(text.as_bytes()), !text.is_empty()))
 }

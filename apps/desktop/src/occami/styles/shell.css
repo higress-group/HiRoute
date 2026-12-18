@@ -261,7 +261,7 @@
 .sidebar-update-pill .icon { width: 10px; height: 10px; }
 .sidebar-update-entry:hover .sidebar-update-pill { border-color: var(--accent); }
 .sidebar-update-entry:focus-visible,
-.sidebar-settings:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sidebar-foot .nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sidebar-settings { position: relative; }
 
 .sidebar-update-dot {

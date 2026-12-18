@@ -1,4 +1,7 @@
-use super::super::contracts::{EXECUTION_FACT_PORT_DIGEST, LIFECYCLE_FACT_PORT_DIGEST};
+use super::super::contracts::{
+    EXECUTION_FACT_PORT_DIGEST, LIFECYCLE_FACT_PORT_DIGEST,
+    PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST, PRE_FAILURE_REASON_EXECUTION_FACT_PORT_DIGEST,
+};
 use super::super::crypto::stable_id;
 use super::super::schema::{
     CorrelationV1, EXECUTION_FACT_SCHEMA, ExecutionFactEnvelopeV1, ExecutionFactV1,
@@ -6,6 +9,10 @@ use super::super::schema::{
 };
 use super::super::unix_nanos;
 use super::RequestObservation;
+
+#[cfg(test)]
+#[path = "lifecycle_pressure_tests.rs"]
+mod lifecycle_pressure_tests;
 
 impl RequestObservation {
     pub(in super::super) fn emit_execution(&self, fact: ExecutionFactV1, attempt_id: Option<&str>) {
@@ -20,6 +27,17 @@ impl RequestObservation {
         let correlation = self.correlation();
         let key = self.inner.key;
         let fact_kind = execution_kind(&fact);
+        let schema_digest = match &fact {
+            ExecutionFactV1::RequestFinished {
+                failure_reason: Some(_),
+                ..
+            } => EXECUTION_FACT_PORT_DIGEST,
+            ExecutionFactV1::RequestFinished {
+                content_capture_enabled: Some(_),
+                ..
+            } => PRE_FAILURE_REASON_EXECUTION_FACT_PORT_DIGEST,
+            _ => PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST,
+        };
         let attempt_id = attempt_id.map(ToOwned::to_owned);
         let pricing = if let ExecutionFactV1::AttemptStarted {
             stable_binding_id,
@@ -48,7 +66,7 @@ impl RequestObservation {
                 let sequence_bytes = sequence.to_be_bytes();
                 ExecutionFactEnvelopeV1 {
                     schema_version: EXECUTION_FACT_SCHEMA.into(),
-                    schema_digest: EXECUTION_FACT_PORT_DIGEST.into(),
+                    schema_digest: schema_digest.into(),
                     pricing,
                     channel: "execution_fact".into(),
                     producer,
@@ -87,17 +105,32 @@ impl RequestObservation {
     }
 
     pub(in super::super) fn emit_lifecycle(&self, fact: LifecycleFactV1) {
+        self.publish_lifecycle(lifecycle_kind(&fact), false, || fact);
+    }
+
+    pub(super) fn emit_response_frame(&self, frame_id: &str, byte_count: usize, first_frame: bool) {
+        self.publish_lifecycle(
+            "response_frame_accepted",
+            !first_frame && byte_count != 0,
+            || LifecycleFactV1::ResponseFrameAccepted {
+                frame_id: frame_id.into(),
+                byte_count: byte_count as u64,
+                downstream_delivery: "full_frame_transport_accepted".into(),
+            },
+        );
+    }
+
+    fn publish_lifecycle(
+        &self,
+        fact_kind: &'static str,
+        bulk_frame: bool,
+        fact: impl FnOnce() -> LifecycleFactV1,
+    ) {
         if !self.inner.enabled {
             return;
         }
-        let metadata = self.inner.metadata.clone();
-        let correlation = self.correlation();
-        let key = self.inner.key;
-        let fact_kind = lifecycle_kind(&fact);
-        self.inner.channels.lifecycle.publish_timed(
-            self.inner.latency.clone(),
-            move |producer, sequence, loss| {
-                let sequence_bytes = sequence.to_be_bytes();
+        let build =
+            |producer, sequence: u64, loss: Option<super::super::schema::LossWatermarkV1>| {
                 LifecycleFactEnvelopeV1 {
                     schema_version: LIFECYCLE_FACT_SCHEMA.into(),
                     schema_digest: LIFECYCLE_FACT_PORT_DIGEST.into(),
@@ -106,22 +139,27 @@ impl RequestObservation {
                     sequence,
                     event_id: stable_id(
                         "lifecycle-event",
-                        &key,
+                        &self.inner.key,
                         b"lifecycle-event",
                         &[
-                            metadata.request_id.as_bytes(),
-                            &sequence_bytes,
+                            self.inner.metadata.request_id.as_bytes(),
+                            &sequence.to_be_bytes(),
                             fact_kind.as_bytes(),
                         ],
                     ),
-                    correlation,
+                    correlation: self.correlation(),
                     occurred_at_unix_nanos: unix_nanos(),
-                    fact,
+                    fact: fact(),
                     completeness_delta: loss.as_ref().map(|_| "partial".into()),
                     loss_watermark: loss,
                 }
-            },
-        );
+            };
+        let lifecycle = &self.inner.channels.lifecycle;
+        if bulk_frame {
+            lifecycle.publish_bulk_frame(self.inner.latency.clone(), build);
+        } else {
+            lifecycle.publish_timed(self.inner.latency.clone(), build);
+        }
     }
 
     pub(in super::super) fn correlation(&self) -> CorrelationV1 {

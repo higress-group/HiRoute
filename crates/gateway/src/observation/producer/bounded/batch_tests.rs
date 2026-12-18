@@ -139,7 +139,7 @@ fn exercise_spilled(short: bool, reject: bool) {
     let root = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
         .join(format!(
-            "hiroute-spilled-prefix-{}-{}",
+            "hiroute-spilled-prefix-{}-{short}-{reject}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

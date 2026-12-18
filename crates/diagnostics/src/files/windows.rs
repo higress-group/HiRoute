@@ -53,6 +53,11 @@ impl PrivateDir {
         self.identity
     }
 
+    /// Native identity of this held directory for cross-component checks.
+    pub fn storage_identity(&self) -> Result<[u64; 2], FileSafetyError> {
+        Ok([u64::from(self.identity.0.0), self.identity.0.1])
+    }
+
     pub fn recheck_identity(&self) -> Result<(), FileSafetyError> {
         let actual = native::stat(&self.file, true)
             .map_err(map_directory_error)?

@@ -155,6 +155,7 @@ fn routing_stats_use_all_decisions_and_preserve_safe_evidence_after_content_dele
     );
     let mut fq = ObservationFactsQueryV2 {
         include_routing_observations: true,
+        include_failure_evidence: false,
         request_id: fixture.request.clone(),
         limit: 1,
         cursor: None,
@@ -472,6 +473,7 @@ fn supported_c_observations_remain_readable_in_distinct_cohorts() {
             &reader(),
             &ObservationFactsQueryV2 {
                 include_routing_observations: true,
+                include_failure_evidence: false,
                 request_id: LogicalRequestId::parse("versioned-c-0").unwrap(),
                 limit: 10,
                 cursor: None,

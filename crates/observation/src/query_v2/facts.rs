@@ -25,10 +25,14 @@ impl crate::LocalObservationStore {
         if query.limit == 0 || query.limit > 200 {
             return Err(ObservationV2Error::Invalid);
         }
-        let binding = if query.include_routing_observations {
-            CanonicalDigest::of(&(reader.binding()?, &query.request_id, query.limit, true))
+        let reader_binding = reader.binding()?;
+        let identity = (&reader_binding, &query.request_id, query.limit);
+        let binding = if query.include_failure_evidence {
+            CanonicalDigest::of(&(identity, query.include_routing_observations, true))
+        } else if query.include_routing_observations {
+            CanonicalDigest::of(&(&reader_binding, &query.request_id, query.limit, true))
         } else {
-            CanonicalDigest::of(&(reader.binding()?, &query.request_id, query.limit))
+            CanonicalDigest::of(&identity)
         }
         .map_err(|_| ObservationV2Error::Invalid)?
         .to_string();
@@ -106,6 +110,9 @@ impl crate::LocalObservationStore {
             if !query.include_routing_observations {
                 fact.routing_observation = None;
                 fact.decision_protocol = None;
+            }
+            if !query.include_failure_evidence {
+                fact.omit_failure_evidence();
             }
             fact.sensitive_fields_deleted = deleted;
             facts.push(fact);

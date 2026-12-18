@@ -19,6 +19,42 @@ impl DrainProgress {
     }
 }
 
+/// Test teardown observes actual worker completion, including release of its sink.
+/// Keeping this witness alive never keeps a producer sender or WAL alive.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct WorkerCompletion {
+    finished: Mutex<bool>,
+    changed: Condvar,
+}
+
+#[cfg(test)]
+impl WorkerCompletion {
+    pub(super) fn finish(&self) {
+        *lock(&self.finished) = true;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait(&self, timeout: Duration) -> Result<(), ObservationError> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(ObservationError::Unavailable)?;
+        let mut finished = lock(&self.finished);
+        while !*finished {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(ObservationError::Unavailable);
+            }
+            finished = self
+                .changed
+                .wait_timeout(finished, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        Ok(())
+    }
+}
+
 impl ByteBoundedObservationProducer {
     /// Wait for the admitted sequence prefix to receive terminal sink feedback.
     /// The caller first quiesces producers. This uses no event-queue slot and

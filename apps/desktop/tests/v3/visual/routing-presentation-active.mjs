@@ -95,9 +95,32 @@ try {
     await open('en','light',1200,813,'no-target');
     await evaluate(client, `document.querySelector('.routing-quote').scrollIntoView({block:'center'});true`);
     await waitFor(client, `document.querySelector('.routing-quote [data-content-state]')?.dataset.contentState==='pending'`);
-    assert.ok(await evaluate(client, `document.querySelector('.routing-quote').textContent.includes('Message record is incomplete')`));
-    results.push({id:'content-terminal-incomplete',status:'passed'});
-  } catch (error) { await shot('failure-content-incomplete'); results.push({id:'content-terminal-incomplete',status:'failed',error:String(error.stack ?? error)}); }
+    assert.ok(await evaluate(client, `document.querySelector('.routing-quote').textContent.includes('Capture status unknown')`));
+    results.push({id:'content-terminal-capture-unknown',status:'passed'});
+  } catch (error) { await shot('failure-content-capture-unknown'); results.push({id:'content-terminal-capture-unknown',status:'failed',error:String(error.stack ?? error)}); }
+  for (const [lang, theme, width, height] of [['en','light',1200,813], ['zh','dark',755,600]]) {
+    const id = `request-only-${lang}`;
+    try {
+      await open(lang, theme, width, height, 'request-only');
+      const head = await evaluate(client, `document.querySelector('.routing-detail-head').textContent`);
+      assert.ok(head.includes(lang === 'zh' ? '本次请求模型：' : 'Request model: '));
+      assert.ok(head.includes('Astra'));
+      assert.ok(head.includes(lang === 'zh' ? 'Agent 轮次边界未确认' : 'Agent turn boundary unconfirmed'));
+      assert.ok(!head.includes(lang === 'zh' ? '新消息' : 'New message'));
+      assert.ok(!head.includes(lang === 'zh' ? '模型未确认' : 'Model unconfirmed'));
+      const detail = await evaluate(client, `document.querySelector('.routing-turn-detail').textContent`);
+      assert.ok(detail.includes(lang === 'zh' ? 'Agent 轮次结束状态未记录' : 'Agent turn completion was not recorded'));
+      assert.ok(detail.includes(lang === 'zh' ? '已记录的请求均已完成' : 'All recorded requests completed successfully'));
+      assert.ok(detail.includes(lang === 'zh' ? '工具续轮关系未确认' : 'Tool continuation relationship unconfirmed'));
+      assert.ok(detail.includes(lang === 'zh' ? '尚无法确认它在 Agent 轮次中的位置' : 'its position within an Agent turn is unconfirmed'));
+      assert.ok(detail.includes(lang === 'zh' ? '查看边界依据' : 'View boundary evidence'));
+      assert.ok(!detail.includes(lang === 'zh' ? '0 次工具续轮' : '0 tool continuations'));
+      await evaluate(client, `document.querySelector('.routing-detail-head').scrollIntoView({block:'start'});true`);
+      assert.ok(await evaluate(client, `document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('.routing-turn-detail').scrollWidth<=document.querySelector('.routing-turn-detail').clientWidth+1`));
+      await shot(id);
+      results.push({id,status:'passed'});
+    } catch (error) { await shot(`failure-${id}`); results.push({id,status:'failed',error:String(error.stack ?? error)}); }
+  }
   try {
     await open('en','light',1200,813,'mixed');
     await waitFor(client, `document.querySelector('.routing-detail-head')?.textContent.includes('Multiple execution models')`);

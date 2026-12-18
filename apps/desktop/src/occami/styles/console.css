@@ -23,9 +23,12 @@
 .console-entry-error { color: var(--text-muted); }
 .console-transport-bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 12px; padding: 12px 18px; background: var(--panel-high); border-bottom: 1px solid var(--border); }
 .console-transport-bar > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
-.console-transport-bar .btn { flex-shrink: 0; }
 .console-transport-bar span { color: var(--text-muted); font-size: calc(12px * var(--hr-text-scale)); line-height: 1.5; }
 .console-transport-bar.plaintext { border-bottom-width: 2px; }
+.app-window.host-console {
+  --titlebar-height: 0px;
+  grid-template-rows: minmax(0, 1fr);
+}
 .host-console .main, .host-shell-console .main { display: flex; flex-direction: column; }
 .host-console .main > div:not([hidden]), .host-shell-console .main > div:not([hidden]) { height: auto; flex: 1; min-height: 0; }
 .host-console .main > div.console-transport-bar, .host-shell-console .main > div.console-transport-bar,
@@ -35,3 +38,13 @@
 .clipboard-probe { position: fixed; opacity: 0; }
 .clipboard-manual { width: min(90vw, 640px); max-height: 85dvh; overflow: auto; padding: 24px; border: 1px solid; border-radius: 12px; }
 .clipboard-manual textarea { display: block; width: 100%; min-height: 140px; margin: 16px 0; resize: vertical; }
+
+.upstream-capture-attempt { min-width: 0; margin-block: 16px; }
+.upstream-capture-attempt h5 { overflow-wrap: anywhere; }
+.upstream-capture-body { margin-block: 8px; }
+.upstream-capture-text { max-height: 360px; max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--hr-text-scale)); line-height: 1.5; }
+
+.upstream-capture-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.upstream-capture-events { max-height: 360px; overflow: auto; padding-inline-start: 2rem; overflow-wrap: anywhere; }
+.upstream-capture-events > li + li { margin-block-start: 12px; }
+.upstream-capture-events .upstream-capture-text { max-height: none; }

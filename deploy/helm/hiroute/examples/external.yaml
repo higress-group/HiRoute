@@ -1,0 +1,9 @@
+# Replace the example DNS name with the PostgreSQL TLS hostname.
+postgresql:
+  mode: external
+  external:
+    host: postgres.example.internal
+    port: 5432
+  migrationSecret: hiroute-pg-migration
+  runtimeSecret: hiroute-pg-runtime
+  caConfigMap: hiroute-pg-ca

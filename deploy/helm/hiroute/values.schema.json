@@ -1,0 +1,210 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["phase", "workspace", "imagePullSecrets", "postgresql", "bootstrap", "management", "gateway", "redis"],
+  "properties": {
+    "phase": {"enum": ["database", "management", "gateway", "serving"]},
+    "workspace": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$"},
+    "imagePullSecrets": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/name"}},
+    "securityContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runAsNonRoot": {"type": "boolean"}
+      }
+    },
+    "postgresql": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "external", "bundled", "database", "schema", "migrationRole", "runtimeRole", "migrationSecret", "runtimeSecret", "caConfigMap", "poolMaxSize", "acquireTimeoutMs", "connectTimeoutMs", "statementTimeoutMs"],
+      "properties": {
+        "mode": {"enum": ["bundled", "external"]},
+        "external": {
+          "oneOf": [
+            {"$ref": "#/definitions/empty"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["host", "port"],
+              "properties": {
+                "host": {"type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+              }
+            }
+          ]
+        },
+        "bundled": {
+          "oneOf": [
+            {"$ref": "#/definitions/empty"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["image", "distribution", "imagePullPolicy", "tlsSecret", "storage", "resources"],
+              "properties": {
+                "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$"},
+                "distribution": {"enum": ["alpine", "debian"]},
+                "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+                "tlsSecret": {"$ref": "#/definitions/name"},
+                "storage": {"$ref": "#/definitions/storage"},
+                "resources": {"$ref": "#/definitions/resources"}
+              }
+            }
+          ]
+        },
+        "database": {
+          "allOf": [
+            {"$ref": "#/definitions/pgIdentifier"},
+            {"not": {"enum": ["postgres", "template0", "template1"]}}
+          ]
+        },
+        "schema": {
+          "allOf": [
+            {"$ref": "#/definitions/pgIdentifier"},
+            {"not": {"enum": ["public", "information_schema"]}}
+          ]
+        },
+        "migrationRole": {"$ref": "#/definitions/pgRole"},
+        "runtimeRole": {"$ref": "#/definitions/pgRole"},
+        "migrationSecret": {"$ref": "#/definitions/optionalName"},
+        "runtimeSecret": {"$ref": "#/definitions/optionalName"},
+        "caConfigMap": {"$ref": "#/definitions/optionalName"},
+        "poolMaxSize": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "acquireTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "connectTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "statementTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+      }
+    },
+    "bootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "activeDeadlineSeconds"],
+      "properties": {
+        "runId": {"type": "string", "maxLength": 40, "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$"},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+      }
+    },
+    "management": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "imagePullPolicy", "paused", "tlsSecret", "caConfigMap", "rootsSecret", "storage", "resources", "walAuthority"],
+      "properties": {
+        "image": {"$ref": "#/definitions/appImage"},
+        "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+        "paused": {"type": "boolean"},
+        "tlsSecret": {"$ref": "#/definitions/optionalName"},
+        "caConfigMap": {"$ref": "#/definitions/optionalName"},
+        "rootsSecret": {"$ref": "#/definitions/optionalName"},
+        "storage": {"$ref": "#/definitions/storage"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "walAuthority": {"enum": ["sync-only", "static", "reload"]}
+      }
+    },
+    "walRegistrar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "apply", "image", "imagePullPolicy", "managementPod", "authorityUID", "gatewayStatefulSetUID", "managementDeploymentUID", "intervalSeconds", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "apply": {"type": "boolean"},
+        "image": {"type": "string", "pattern": "^([a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})?$"},
+        "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+        "managementPod": {"type": "string", "maxLength": 63, "pattern": "^(hiroute-management-[a-z0-9]{1,10}-[a-z0-9]{5})?$"},
+        "authorityUID": {"$ref": "#/definitions/optionalUID"},
+        "gatewayStatefulSetUID": {"$ref": "#/definitions/optionalUID"},
+        "managementDeploymentUID": {"$ref": "#/definitions/optionalUID"},
+        "intervalSeconds": {"type": "integer", "minimum": 10, "maximum": 600},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "imagePullPolicy", "wal", "replaySizeLimit", "contentSizeLimit", "resources"],
+      "properties": {
+        "image": {"$ref": "#/definitions/appImage"},
+        "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+        "wal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["storageClassName", "size"],
+          "properties": {
+            "metricsPort": {"type": "integer", "anyOf": [{"const": 0}, {"minimum": 1024, "maximum": 65535, "not": {"const": 8317}}]},
+            "storageClassName": {"$ref": "#/definitions/optionalName"},
+            "size": {"$ref": "#/definitions/capacity"}
+          }
+        },
+        "replaySizeLimit": {"$ref": "#/definitions/capacity"},
+        "contentSizeLimit": {"$ref": "#/definitions/capacity"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "redis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "username", "prefix", "existingSecret"],
+      "properties": {
+        "url": {"type": "string", "pattern": "^(rediss://[A-Za-z0-9.-]+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[0-9]*)?)?$"},
+        "username": {"type": "string", "pattern": "^([A-Za-z0-9_.][A-Za-z0-9_.-]*)?$"},
+        "prefix": {"type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9_:/.-]*:)?$"},
+        "existingSecret": {"$ref": "#/definitions/optionalName"},
+        "contentKeySecret": {"$ref": "#/definitions/optionalName"},
+        "contentEncryption": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "existingSecret": {"$ref": "#/definitions/optionalName"}
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "empty": {"type": "object", "maxProperties": 0},
+    "name": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"},
+    "optionalUID": {"type": "string", "pattern": "^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"},
+    "optionalName": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/name"}]},
+    "pgIdentifier": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "not": {"pattern": "^pg_"}
+    },
+    "pgRole": {"allOf": [{"$ref": "#/definitions/pgIdentifier"}, {"not": {"const": "postgres"}}]},
+    "appImage": {
+      "type": "string",
+      "pattern": "^([a-z0-9][a-z0-9./:_-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*|@sha256:[a-f0-9]{64}))?$"
+    },
+    "pullPolicy": {"enum": ["IfNotPresent", "Always", "Never"]},
+    "capacity": {"type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"},
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingClaim", "storageClassName", "size"],
+      "properties": {
+        "existingClaim": {"$ref": "#/definitions/optionalName"},
+        "storageClassName": {"$ref": "#/definitions/optionalName"},
+        "size": {"$ref": "#/definitions/capacity"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"$ref": "#/definitions/compute"},
+        "limits": {"$ref": "#/definitions/compute"}
+      }
+    },
+    "compute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {"type": "string", "pattern": "^([1-9][0-9]*(m|\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)$"},
+        "memory": {"$ref": "#/definitions/capacity"}
+      }
+    }
+  }
+}

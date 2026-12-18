@@ -16,7 +16,7 @@ export async function runConsoleScenarios(client, baseUrl, output) {
     await waitFor(client, 'Boolean(window.consoleComponent)');
     await waitFor(client, state === 'ready' || state === 'launch' ? 'Boolean(document.querySelector(".sidebar"))' : 'Boolean(document.querySelector(".console-entry h1")) && !document.querySelector(".console-entry [role=status]")');
     if (state === 'ready' || state === 'launch') {
-      await waitFor(client, 'document.querySelector(".console-transport-bar")?.getBoundingClientRect().height > 0');
+      await waitFor(client, 'document.querySelector(".sidebar-foot > .sidebar-settings + .sidebar-sign-out")?.getBoundingClientRect().height > 0');
       assert(await evaluate(client, '!window.consoleComponent.errors.length'), 'Incomplete console component fixture: ' + await evaluate(client, 'JSON.stringify(window.consoleComponent.errors)'));
     }
     if (state === 'login' || state === 'expired') {
@@ -74,7 +74,7 @@ export async function runConsoleScenarios(client, baseUrl, output) {
   });
   await check('console.host-capabilities', async () => {
     await open('ready');
-    await evaluate(client, '[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "设置").click()');
+    await evaluate(client, 'document.querySelector(".sidebar-foot > .sidebar-settings").click()');
     await waitFor(client, 'Boolean(document.querySelector(".settings-group"))');
     assert(await evaluate(client, '!document.body.innerText.includes("安装命令行") && !document.body.innerText.includes("检查更新")'), 'Browser exposes host-only CLI or update actions');
     assert(await evaluate(client, 'Boolean(document.querySelector(".console-transport-bar.plaintext"))'), 'Persistent plaintext banner is missing');
@@ -83,11 +83,12 @@ export async function runConsoleScenarios(client, baseUrl, output) {
     for (const state of ['login', 'expired', 'unavailable', 'assets', 'ready', 'rate-limited', 'session-limit']) {
       await open(state, language, theme, width, height);
       const geometry = await evaluate(client, `(() => {
-        const element = document.querySelector('.console-entry-card') ?? document.querySelector('.console-transport-bar');
+        const banner = document.querySelector('.console-transport-bar.plaintext');
+        const element = document.querySelector('.console-entry-card') ?? banner;
         const box = element.getBoundingClientRect();
         const page = document.querySelector('.main .page');
         return { overflow: element.scrollWidth > element.clientWidth + 1, left: box.left, right: box.right, viewport: innerWidth, theme: document.querySelector('.hr-ui').dataset.theme,
-          bannerHeight: document.querySelector('.console-transport-bar')?.getBoundingClientRect().height,
+          bannerHeight: banner?.getBoundingClientRect().height,
           pageTop: page?.getBoundingClientRect().top, pageBottom: page?.getBoundingClientRect().bottom };
       })()`);
       assert(!geometry.overflow && geometry.left >= 0 && geometry.right <= geometry.viewport + 1 && geometry.theme === theme, `Console layout failed: ${state}/${language}/${theme}/${width}: ${JSON.stringify(geometry)}`);

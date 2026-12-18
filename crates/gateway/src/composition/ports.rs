@@ -619,6 +619,8 @@ pub trait ExecutionFactSink: Send + Sync {}
 pub trait ConversationContentSink: Send + Sync {}
 
 pub struct ProductionPorts {
+    /// Explicit enterprise shared-state transport. None keeps the local adapters.
+    pub shared_redis: Option<Arc<crate::shared_redis::SharedRedis>>,
     /// Present for the Control-owned managed Gateway; standalone immutable fixtures have no
     /// editable source registry. A present registry never falls back on a missing source.
     pub native_network: Option<Arc<hiroute_domain::NativeNetworkRegistryV1>>,
@@ -631,9 +633,28 @@ pub struct ProductionPorts {
 }
 
 impl ProductionPorts {
+    /// Select the enterprise runtime authority before adding observation or fault wrappers.
+    pub fn with_shared_redis(
+        mut self,
+        redis: Option<Arc<crate::shared_redis::SharedRedis>>,
+    ) -> Self {
+        if let Some(redis) = &redis {
+            self.runtime_state = Arc::new(crate::runtime_state::RedisRuntimeStateStore::new(
+                Arc::clone(redis),
+            ));
+        }
+        self.shared_redis = redis;
+        self
+    }
+
     pub fn fail_closed(publications: Arc<GatewayPublicationInstaller>) -> Self {
+        Self::with_publication_feed(publications)
+    }
+
+    pub fn with_publication_feed(publications: Arc<dyn RuntimePublicationFeed>) -> Self {
         let unavailable = Arc::new(UnavailableAdapter);
         Self {
+            shared_redis: None,
             native_network: None,
             publications,
             credentials: unavailable.clone(),
@@ -660,7 +681,7 @@ impl ExecutionFactSink for UnavailableAdapter {}
 impl ConversationContentSink for UnavailableAdapter {}
 
 #[async_trait]
-impl RuntimeStateStore for crate::ports::InMemoryRuntimeStateStore {
+impl<S: crate::ports::RuntimeStateStore> RuntimeStateStore for S {
     async fn read_exact(
         &self,
         key: &RuntimeStateKey,
@@ -668,7 +689,7 @@ impl RuntimeStateStore for crate::ports::InMemoryRuntimeStateStore {
     ) -> Result<RuntimeStateEntry, PortError> {
         crate::ports::RuntimeStateStore::read(self, key, scope)
             .await
-            .map_err(|_| PortError::Rejected)
+            .map_err(runtime_state_port_error)
     }
 
     async fn compare_and_swap_exact(
@@ -686,7 +707,7 @@ impl RuntimeStateStore for crate::ports::InMemoryRuntimeStateStore {
             scope,
         )
         .await
-        .map_err(|_| PortError::Rejected)
+        .map_err(runtime_state_port_error)
     }
 
     async fn acquire_probe_lease_exact(
@@ -706,7 +727,14 @@ impl RuntimeStateStore for crate::ports::InMemoryRuntimeStateStore {
             scope,
         )
         .await
-        .map_err(|_| PortError::Rejected)
+        .map_err(runtime_state_port_error)
+    }
+}
+
+fn runtime_state_port_error(error: crate::ports::RuntimeStateError) -> PortError {
+    match error {
+        crate::ports::RuntimeStateError::Unavailable => PortError::Unavailable("RuntimeStateStore"),
+        crate::ports::RuntimeStateError::Rejected => PortError::Rejected,
     }
 }
 

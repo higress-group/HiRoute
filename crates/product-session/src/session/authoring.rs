@@ -180,7 +180,7 @@ impl Session {
                     PlanDraftActionV1::Save {
                         draft: Box::new(PlanDraftV1 {
                             schema: PLAN_DRAFT_SCHEMA_V1.into(),
-                            workspace_id: hiroute_domain::WorkspaceId::default(),
+                            workspace_id: self.authority.workspace_id(),
                             draft_id: input.draft_id.clone(),
                             revision: draft
                                 .map(|d| d.revision)
@@ -195,7 +195,7 @@ impl Session {
                 };
                 serde_json::to_value(PlanDraftChangeV1 {
                     schema: PLAN_DRAFT_CHANGE_SCHEMA_V1.into(),
-                    workspace_id: hiroute_domain::WorkspaceId::default(),
+                    workspace_id: self.authority.workspace_id(),
                     draft_id: input.draft_id.clone(),
                     expected_revision: draft.map(|d| d.revision),
                     action,

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::super::super::schema::{
     CONVERSATION_CONTENT_CHANNEL, CONVERSATION_CONTENT_SCHEMA, ContentRefV1,
     ConversationContentEnvelopeV1, CorrelationV1, ObservationBlobAcknowledgementV1,
-    ObservationContentAcknowledgementV1, ObservationContentDirectionV1,
+    ObservationContentAcknowledgementV1, ObservationContentDirectionV1, ProducerDescriptorV1,
 };
 use super::super::feedback::{
     accounted_acknowledgement, acknowledgement_covers_record, nack_matches_record,
@@ -15,6 +15,12 @@ use super::*;
 
 #[path = "batch_tests.rs"]
 mod batch;
+
+#[path = "loss_tests.rs"]
+mod loss;
+
+#[path = "lifecycle_tests.rs"]
+mod lifecycle;
 
 #[derive(Default)]
 struct CapturingSink {
@@ -519,6 +525,7 @@ fn content_record(sequence: u64, chunk_ordinal: u32) -> ObservationRecord {
         stamp: ObservationSequenceStamp {
             identity: producer_identity,
             sequence,
+            bundle_version: None,
             loss_watermark: None,
         },
         accounted_bytes: payload.len() + RECORD_ACCOUNTING_BYTES,

@@ -938,6 +938,8 @@ fn failed_live_check_with_known_usage_is_excluded_by_real_receipt_identity() {
             attempts_finished: 0,
             accepted_attempt_ordinal: None,
             facts_completeness: FactsCompleteness::Partial,
+            failure_reason: None,
+            content_capture_enabled: None,
         },
     );
     failed.correlation.conversation_id = session.clone();
@@ -1083,6 +1085,8 @@ fn ingest_value(store: &Arc<LocalObservationStore>, suffix: &str, plan: &str, oc
                 attempts_finished: 0,
                 accepted_attempt_ordinal: None,
                 facts_completeness: FactsCompleteness::Unknown,
+                failure_reason: None,
+                content_capture_enabled: None,
             },
         ),
     ] {

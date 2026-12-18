@@ -293,6 +293,8 @@ fn finished_request_without_stage_closure_cannot_remain_running_or_claim_task_co
                 attempts_finished: 0,
                 accepted_attempt_ordinal: None,
                 facts_completeness: FactsCompleteness::Complete,
+                failure_reason: None,
+                content_capture_enabled: None,
             },
         ]
         .into_iter()
@@ -533,6 +535,8 @@ fn presentation_is_opt_in_and_transitions_follow_recorded_facts() {
         attempts_finished: 1,
         accepted_attempt_ordinal: Some(2),
         facts_completeness: hiroute_domain::FactsCompleteness::Complete,
+        failure_reason: None,
+        content_capture_enabled: None,
     };
     assert!(matches!(
         offer_fact(&writer, &channel, f.fact(9, finished, 1050)),

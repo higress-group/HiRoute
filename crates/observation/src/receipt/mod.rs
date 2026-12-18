@@ -306,6 +306,24 @@ fn build_receipt(
     facts: &[ExecutionFactEnvelopeV1],
     frozen_completeness: Option<FactsCompleteness>,
 ) -> Result<RoutingReceiptV1, FactProjectionError> {
+    let completeness =
+        frozen_completeness.map_or_else(|| receipt_completeness(connection, facts), Ok)?;
+    build_projected_receipt(facts, completeness).map_err(|_| FactProjectionError::Invalid)
+}
+
+/// Shared pure receipt calculation for committed SQLite and PostgreSQL facts.
+/// Storage adapters establish the authenticated order, visibility and gap scope.
+pub fn build_projected_receipt(
+    facts: &[ExecutionFactEnvelopeV1],
+    facts_completeness: FactsCompleteness,
+) -> Result<RoutingReceiptV1, hiroute_domain::ObservationQueryError> {
+    projected_receipt(facts, facts_completeness)
+        .map_err(|_| hiroute_domain::ObservationQueryError::Corrupt)
+}
+fn projected_receipt(
+    facts: &[ExecutionFactEnvelopeV1],
+    facts_completeness: FactsCompleteness,
+) -> Result<RoutingReceiptV1, FactProjectionError> {
     let finish_index = facts
         .iter()
         .position(|envelope| matches!(envelope.fact, ExecutionFactV1::RequestFinished { .. }))
@@ -335,8 +353,6 @@ fn build_receipt(
                 _ => None,
             })
     });
-    let facts_completeness =
-        frozen_completeness.map_or_else(|| receipt_completeness(connection, receipt_facts), Ok)?;
     validation::ordered_facts(
         receipt_facts,
         facts_completeness == FactsCompleteness::Complete,
@@ -423,7 +439,7 @@ pub(crate) fn session_facts_completeness(
     Ok(completeness_from_facts(&facts))
 }
 
-fn completeness_from_facts(facts: &[ExecutionFactEnvelopeV1]) -> FactsCompleteness {
+pub fn completeness_from_facts(facts: &[ExecutionFactEnvelopeV1]) -> FactsCompleteness {
     let mut result = FactsCompleteness::Complete;
     for envelope in facts {
         result = least_complete(result, envelope.facts_completeness());
@@ -678,4 +694,25 @@ fn map_store_error(error: ObservationStoreError) -> FactProjectionError {
             FactProjectionError::Storage
         }
     }
+}
+
+/// Validate an authenticated ordered projection without requiring a complete
+/// terminal receipt. Storage adapters retain the same immutable-fact checks.
+pub fn validate_projected_facts(
+    facts: &[ExecutionFactEnvelopeV1],
+) -> Result<(), hiroute_domain::ObservationQueryError> {
+    validation::ordered_facts(facts, false)
+        .map_err(|_| hiroute_domain::ObservationQueryError::Corrupt)
+}
+
+/// Shared traffic admission for retained value views. Missing usage/relation
+/// evidence remains unknown, and conflicted relations never become normal.
+pub fn projected_traffic_kind(
+    explicit: Option<TrafficKind>,
+    linked: bool,
+    usage: bool,
+    conflicted: bool,
+) -> Result<&'static str, hiroute_domain::ObservationQueryError> {
+    classified_traffic("unknown", explicit, linked, usage, conflicted)
+        .map_err(|_| hiroute_domain::ObservationQueryError::Corrupt)
 }

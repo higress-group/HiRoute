@@ -4,6 +4,13 @@
 immediately after model identity, before defaults, pricing and source configuration.
 Trials remain in their own product flow.
 
+In the management Console, connection check details distinguish the latest check
+in the current page from the saved configuration and Gateway health. Connection
+forms, network impact, key entry and lifecycle confirmations can be opened for
+review. A missing check or reference preview is shown as unknown. Supported
+Direct recheck and edit, saved-Key allowance policies and model pricing still
+use their normal operations.
+
 `CreateModelRoute` offers same-ID models from other ready saved connections and
 matching existing routes. Labels are descriptive; matching uses exact upstream IDs
 and stable Binding IDs. Merely opening the dialog or editor never saves a route.

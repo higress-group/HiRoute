@@ -1,12 +1,14 @@
 mod claude;
 mod diagnostic;
+mod first_user;
+
+use first_user::first_user_digest;
 
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
 use serde_json::Value;
 use sha2::Sha256;
 
-use crate::content_ref::ContentValueExt;
 use crate::server::core_runtime::model_ir::{ContentPart, MessageRole, ModelRequestIRV1};
 use crate::server::request_plan::{AuthorizedRequestPlan, IngressProtocol};
 
@@ -29,10 +31,52 @@ enum Identity {
         hold_digest: String,
         observation_digest: String,
     },
+    // An absent native identity is eligible for observation-only grouping.
+    EnterpriseObservation(Option<String>),
     RequestScoped,
 }
 
 impl ContextIdentityFacts {
+    pub(crate) fn reliable_observation_identity(&self) -> Option<(&'static str, &[String])> {
+        match &self.identity {
+            Identity::Reliable { kind, parts, .. } => Some((*kind, parts)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prepare_enterprise_observation(
+        &mut self,
+        request: &ModelRequestIRV1,
+        headers: &HeaderMap,
+        key: &[u8; 32],
+        replay: &crate::replay::ReplayStore,
+    ) {
+        if self.reliable_observation_identity().is_some() {
+            return;
+        }
+        // Preserve enterprise execution isolation even when observation groups requests.
+        self.routing.root = None;
+        if let Identity::EnterpriseObservation(digest) = &mut self.identity
+            && self.routing == super::routing::RoutingFacts::default()
+            && !headers.contains_key("x-hiroute-routing-context")
+            && !headers.contains_key("x-hiroute-request-purpose")
+            && !headers.contains_key("x-hermes-observed-input")
+            && !headers.contains_key("x-hermes-compression-lineage")
+            && has_modeled_first_user(request)
+        {
+            *digest = observation_first_user_digest(request, key, Some(replay));
+        }
+    }
+
+    pub(crate) fn enterprise_observation_identity(&self) -> Option<(&'static str, &[String])> {
+        match &self.identity {
+            Identity::EnterpriseObservation(Some(digest)) => {
+                Some(("inferred_first_user", std::slice::from_ref(digest)))
+            }
+            _ => self.reliable_observation_identity(),
+        }
+    }
+
     pub(crate) fn native_auxiliary(&self) -> bool {
         !self.routing.track
     }
@@ -102,7 +146,7 @@ impl ContextIdentityFacts {
             Identity::Inferred { hold_digest, .. } => {
                 Some(("inferred_first_user", std::slice::from_ref(hold_digest)))
             }
-            Identity::RequestScoped => None,
+            Identity::RequestScoped | Identity::EnterpriseObservation(_) => None,
         }
     }
 
@@ -115,14 +159,16 @@ impl ContextIdentityFacts {
                 "inferred_first_user",
                 std::slice::from_ref(observation_digest),
             )),
-            Identity::RequestScoped => None,
+            Identity::RequestScoped | Identity::EnterpriseObservation(_) => None,
         }
     }
 
     pub(crate) fn session_scope(&self) -> &'static str {
         match self.identity {
-            Identity::RequestScoped => "request_scoped",
-            Identity::Reliable { .. } | Identity::Inferred { .. } => "conversation",
+            Identity::RequestScoped | Identity::EnterpriseObservation(None) => "request_scoped",
+            Identity::Reliable { .. }
+            | Identity::Inferred { .. }
+            | Identity::EnterpriseObservation(Some(_)) => "conversation",
         }
     }
 
@@ -136,8 +182,10 @@ impl ContextIdentityFacts {
                 verified_worker: false,
                 ..
             } => "agent_supplied",
-            Identity::Inferred { .. } => "gateway_generated",
-            Identity::RequestScoped => "unproven",
+            Identity::Inferred { .. } | Identity::EnterpriseObservation(Some(_)) => {
+                "gateway_generated"
+            }
+            Identity::RequestScoped | Identity::EnterpriseObservation(None) => "unproven",
         }
     }
 
@@ -228,10 +276,17 @@ fn base_identity_facts(
     if authorized.is_hermes_consumer() {
         return ContextIdentityFacts::request_scoped();
     }
-    let Some(first_user) = first_user_digest(request, hold_key) else {
+    if authorized.request_snapshot().is_some() {
+        return ContextIdentityFacts {
+            identity: Identity::EnterpriseObservation(None),
+            routing: Default::default(),
+        };
+    }
+    let Some(first_user) = first_user_digest(request, hold_key, None) else {
         return ContextIdentityFacts::request_scoped();
     };
-    let Some(observation_digest) = first_user_digest(request, observation_key) else {
+    let Some(observation_digest) = observation_first_user_digest(request, observation_key, None)
+    else {
         return ContextIdentityFacts::request_scoped();
     };
     ContextIdentityFacts {
@@ -242,11 +297,7 @@ fn base_identity_facts(
                 b"context-hold-inferred-first-user/v1",
                 &first_user,
             )),
-            observation_digest: hex(&domain_digest(
-                observation_key,
-                b"observation-inferred-first-user/v1",
-                &observation_digest,
-            )),
+            observation_digest,
         },
     }
 }
@@ -469,48 +520,43 @@ fn valid_identity(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
-fn first_user_digest(request: &ModelRequestIRV1, key: &[u8; 32]) -> Option<[u8; 32]> {
-    let message = request
-        .messages
-        .iter()
-        .find(|message| message.role == MessageRole::User)?;
-    if message.content.is_empty() {
-        return None;
-    }
-    let mut mac = HmacSha256::new_from_slice(key).ok()?;
-    mac.update(b"complete-first-user/v1");
-    let mut non_whitespace = false;
-    let mut first_text = true;
-    for part in &message.content {
-        let ContentPart::Text { text } = part else {
-            return None;
-        };
-        if text.content_ref().is_some() {
-            return None;
-        }
-        if first_text && is_public_wrapper(text) {
-            return None;
-        }
-        first_text = false;
-        non_whitespace |= text.chars().any(|character| !character.is_whitespace());
-        mac.update(&(text.len() as u64).to_be_bytes());
-        mac.update(text.as_bytes());
-    }
-    non_whitespace.then(|| mac.finalize().into_bytes().into())
+fn observation_first_user_digest(
+    request: &ModelRequestIRV1,
+    key: &[u8; 32],
+    replay: Option<&crate::replay::ReplayStore>,
+) -> Option<String> {
+    let digest = first_user_digest(request, key, replay)?;
+    Some(hex(&domain_digest(
+        key,
+        b"observation-inferred-first-user/v1",
+        &digest,
+    )))
 }
 
-fn is_public_wrapper(value: &str) -> bool {
-    let markers = [
-        "# AGENTS.md instructions",
-        "<environment_context>",
-        "<system-reminder>",
-        "<recommended_plugins>",
-        "<send_user_message_question_reply>",
-    ];
-    value.lines().any(|line| {
-        let line = line.trim_start();
-        markers.iter().any(|marker| line.starts_with(marker))
-    })
+fn has_modeled_first_user(request: &ModelRequestIRV1) -> bool {
+    if !request.native_only {
+        return true;
+    }
+    // Opaque events before the first or after the latest visible User can
+    // conceal which event supplied the input. Use ingress coverage for both.
+    let Some(layout) = request.native_history_layout() else {
+        return false;
+    };
+    let items = request.messages.iter().zip(layout);
+    let first = items
+        .clone()
+        .find(|(message, item)| !item.modeled || message.role == MessageRole::User);
+    first.is_some_and(|(_, item)| item.modeled)
+        && items
+            .rev()
+            .find(|(message, item)| {
+                !item.modeled
+                    || (message.role == MessageRole::User
+                        && message.content.iter().any(|part| {
+                            matches!(part, ContentPart::Text { .. } | ContentPart::Image { .. })
+                        }))
+            })
+            .is_some_and(|(_, item)| item.modeled)
 }
 
 fn domain_digest(key: &[u8; 32], domain: &[u8], digest: &[u8; 32]) -> [u8; 32] {

@@ -219,7 +219,7 @@ impl GatewayAccessGrantV1 {
             return Err(AgentConnectionError::InvalidGatewayGrant);
         }
         self.model_grant
-            .validate()
+            .validate_for_access(&self.grant_id)
             .map_err(|_| AgentConnectionError::InvalidGatewayGrant)
     }
 }

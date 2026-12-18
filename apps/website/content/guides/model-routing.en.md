@@ -30,7 +30,11 @@ Command pointers (choose only what the goal needs; prefix each with hiroute):
 - Publish and connect an Agent: routing apply · agents connect preview → agents connect apply
 - Disable a model connection on request: agents restore preview --facet model → agents restore apply
 - Inspect model selection, quality and cost: sessions timeline · observation plan-quality samples · observation plan-trust · value show
+- For a tool continuation’s input excerpt, open the request in the management Console’s routing timeline. The excerpt requires a verified link to retained original input that you can still access.
+- Inspect a failed request: take its request ID from sessions timeline, then use sessions receipt with the facts query and include_failure_evidence set to true. Report recorded details and leave missing causes unknown.
 - If Home or Sessions is updating in HiRoute 0.6.1 or later, keep the page open for automatic read recovery.
+
+For missing enterprise capture bodies, inspect Gateway configuration → Capture storage and retention in the management Console. Check remaining capacity and rejections. A shorter retention period removes existing expired content after confirmation. Return to the Run record to recheck which upstream bodies remain available. Use the owner-authenticated Console flow for these controls.
 
 The UI and CLI connect to the same HiRoute service and share configuration and execution records. Inspect and reuse existing state. Get exact parameters from the installed command’s --help and hiroute schema show --command-id COMMAND_ID --include-schema. Follow the built-in Skill for the required preview, apply and verification, then report the result.
 ```
@@ -156,6 +160,18 @@ After you change these settings and publish, save the agent model settings again
 ## 5. Inspect the outcome
 
 Open a session in **Sessions**. The **Routing timeline** shows, turn by turn, the group and model actually used, simple probability and stage scores, and where low-score protection applied and was released. Select a turn to see the selection basis at the start of that stage, plus each request's usage, cache hits and API-equivalent estimate. **View conversation** switches to the conversation, and **View model performance** opens the route's model performance.
+
+When Agent turn identity is unavailable, the timeline identifies the unconfirmed turn boundary and tool-continuation relationship while showing recorded request models and request completion. Turn closure requires its own recorded evidence. “Captured content complete” describes the retained content scope; earlier uncaptured history may be unavailable.
+
+In the enterprise management Console, select a tool continuation in the routing timeline to see its input excerpt. The excerpt shows the original user input when HiRoute can verify the link and you can still read the retained source. The excerpt is unavailable when that evidence is missing or the source is no longer readable.
+
+For a failed request, open **Run record**. The result can include a recorded reason with zero recorded attempts. If the attempt evidence is available, the panel shows upstream HTTP errors and interruptions after sending by attempt. Earlier records can lack these details. Use **Next records** to read further pages when available.
+
+In the enterprise owner Console, select a request in the routing timeline or conversation and open **Run record → Upstream raw bodies** to inspect retained upstream attempts. Expand a body to see formatting, raw text or a hex preview, and to download its exact retained bytes. Under **Gateway configuration → Upstream raw body capture**, save separate request and response limits from 256 to 1024 KiB. Both default to 256 KiB.
+
+In the enterprise Console, **Gateway configuration → Capture storage and retention** shows capture capacity, used and remaining space, and recent capacity rejections. Capacity defaults to 512 MiB and supports 1 MiB to 1 TiB. Content retention defaults to 7 days and supports 1 to 7 days from the original request start. Background maintenance removes expired content in batches. **Clean up expired content** runs one batch immediately. Shortening retention requires confirmation and affects existing content. The capacity counter covers staged conversation content and upstream raw bodies. Published conversation content has separate accounting. If capacity prevents saving a capture, the model request can still complete and the raw record can be missing.
+
+After saving a shorter retention period, open upstream body viewers in the same Console reload from the first page. Returning to a viewer also rechecks what you can read. Once the check succeeds, expand a retained body to preview or download it. Files already downloaded stay on your device.
 
 In HiRoute 0.6.1 and later, Home and Sessions automatically finish reads after a brief interruption. Keep the page open while it updates. If the displayed history needs to be loaded again, the page restores your selection when it is still available.
 

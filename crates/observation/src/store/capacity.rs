@@ -214,6 +214,11 @@ fn checkpoint_pages(db: &Connection, deadline: Instant) -> Result<bool, Error> {
 }
 
 impl LocalObservationStore {
+    /// The stopped-source importer may transfer only phases owned by this exact
+    /// producer. Phases 0/1 retire chunks/instances, then CLEANUP and its tail.
+    pub fn capacity_retirement_stage_is_known(step: i64) -> bool {
+        usize::try_from(step).is_ok_and(|step| step <= CLEANUP.len() + 2)
+    }
     pub(crate) fn note_object_path(&self, path: &std::path::Path) {
         let mut state = self.capacity.lock();
         if let Some(inventory) = &mut state.inventory {

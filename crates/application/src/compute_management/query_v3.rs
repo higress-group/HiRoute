@@ -5,8 +5,8 @@ use hiroute_application_api::{
     ComputeSubscriptionModeV1, ComputeSubscriptionModeViewV1,
 };
 use hiroute_domain::{
-    ComputeManagementProvenanceV2, ComputeManagementRepositoryPort, ComputeRuntimeStateStoreV1,
-    WorkspaceId,
+    ComputeManagementProvenanceV2, ComputeManagementRepositoryPort,
+    ComputeManagementStoredSnapshotV2, ComputeRuntimeStateStoreV1, WorkspaceId,
 };
 
 pub fn query_compute_management_v3<
@@ -20,6 +20,29 @@ pub fn query_compute_management_v3<
     presentation: Option<&ComputeManagementPresentationFactsV1>,
 ) -> Result<ComputeManagementSnapshotV3, ComputeManagementQueryErrorV2> {
     let snapshot = repository.compute_management_snapshot(workspace)?;
+    project_compute_management_v3(
+        repository,
+        runtime,
+        workspace,
+        snapshot,
+        query,
+        presentation,
+    )
+}
+
+/// Projects a source snapshot already captured by the adapter, including when
+/// the adapter reads companion source facts in the same transaction.
+pub fn project_compute_management_v3<
+    R: ComputeManagementRepositoryPort,
+    T: ComputeRuntimeStateStoreV1,
+>(
+    repository: &R,
+    runtime: &T,
+    workspace: &WorkspaceId,
+    snapshot: ComputeManagementStoredSnapshotV2,
+    query: &ComputeManagementQueryV2,
+    presentation: Option<&ComputeManagementPresentationFactsV1>,
+) -> Result<ComputeManagementSnapshotV3, ComputeManagementQueryErrorV2> {
     let mut modes = snapshot
         .sources
         .iter()
@@ -67,6 +90,7 @@ pub fn query_compute_management_v3<
         revisions: view.revisions,
         runtime_state: view.runtime_state,
         sources: view.sources,
+        source_network_modes: Default::default(),
         subscription_modes: modes,
         subscription_api_links: if query.include_subscription_api_links {
             Some(repository.compute_subscription_api_links(workspace, query.source_id.as_deref())?)

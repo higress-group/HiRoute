@@ -1,4 +1,5 @@
-//! Evidence for a single completed native Responses client-tool batch.
+//! Bounded client-tool batches and Chat callbacks.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -8,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context_hold::fingerprint::FingerprintBudget;
 use crate::replay::ReplayStore;
-use crate::runtime_fingerprint::RuntimeHash;
+use crate::runtime_fingerprint::{FingerprintMode, FingerprintStamp, RuntimeHash};
 use crate::server::core_runtime::model_ir::{
     ContentPart, MessageRole, ModelRequestIRV1, NativeHandoffItem, NativeHistoryItem, ToolKindV1,
 };
@@ -19,19 +20,40 @@ const MAX_CALLS: usize = 64;
 const MAX_SUFFIX_MESSAGES: usize = 256;
 const MAX_WIRE_ARGUMENT_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CallIdentity {
     id: [u8; 32],
     discovery: bool,
 }
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Invocation {
     identity: CallIdentity,
     digest: [u8; 32],
 }
 
-pub(crate) struct DeliveredToolBatch(Box<[Invocation]>);
+#[derive(serde::Deserialize)]
+pub(crate) struct DeliveredToolBatch(
+    Box<[Invocation]>,
+    #[serde(deserialize_with = "crate::runtime_fingerprint::deserialize_shared_stamp")]
+    Option<FingerprintStamp>,
+);
+
+// Refuse Local before writing even the tuple's first byte to a streaming sink.
+impl serde::Serialize for DeliveredToolBatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.1
+            .filter(|stamp| stamp.input_version == 1)
+            .ok_or_else(|| {
+                serde::ser::Error::custom(
+                    "Local or unsupported fingerprint is not durable evidence",
+                )
+            })?;
+        serde::Serialize::serialize(&(&self.0, self.1), serializer)
+    }
+}
 
 pub(crate) type ChargedToolBatch = (Arc<DeliveredToolBatch>, Reservation);
 
@@ -71,11 +93,24 @@ impl ToolDeliveryHandoff {
 }
 
 impl DeliveredToolBatch {
+    pub(crate) fn fingerprint_stamp(&self) -> Option<FingerprintStamp> {
+        self.1
+    }
+
     /// The native projector has already reconciled the terminal snapshot with
     /// each streamed done item, or validated the complete JSON response.
+    #[cfg(test)]
     pub(crate) fn from_completed_output(
         output: &[Value],
         has_done: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        Self::from_completed_output_with_mode(output, has_done, &FingerprintMode::Local)
+    }
+
+    pub(crate) fn from_completed_output_with_mode(
+        output: &[Value],
+        has_done: impl Fn(usize) -> bool,
+        mode: &FingerprintMode,
     ) -> Option<Self> {
         if output.len() > MAX_SUFFIX_MESSAGES {
             return None;
@@ -104,7 +139,7 @@ impl DeliveredToolBatch {
                     {
                         return None;
                     }
-                    calls.push(discovery_call(item, None, &mut budget)?);
+                    calls.push(discovery_call(item, None, &mut budget, mode)?);
                     continue;
                 }
                 "function_call" if has_done(index) && calls.len() < MAX_CALLS => {}
@@ -134,6 +169,7 @@ impl DeliveredToolBatch {
                 &arguments,
                 None,
                 &mut budget,
+                mode,
             )?);
         }
         calls.sort_unstable();
@@ -144,7 +180,7 @@ impl DeliveredToolBatch {
         {
             return None;
         }
-        Some(Self(calls.into_boxed_slice()))
+        Some(Self(calls.into_boxed_slice(), mode.stamp()))
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -152,10 +188,12 @@ impl DeliveredToolBatch {
     }
 
     pub(super) fn matches(&self, suffix: &ToolResultSuffix) -> bool {
-        self.0
-            .iter()
-            .map(|call| call.identity)
-            .eq(suffix.results.iter().copied())
+        self.1 == suffix.stamp
+            && self
+                .0
+                .iter()
+                .map(|call| call.identity)
+                .eq(suffix.results.iter().copied())
             && suffix
                 .calls
                 .iter()
@@ -163,18 +201,102 @@ impl DeliveredToolBatch {
     }
 }
 
+/// Match only the trailing result set. The caller must independently verify the
+/// entire accepted assistant message, including argument and reasoning digests.
+/// Result content is new input and says nothing about successful execution.
+pub(super) fn chat_tool_response(
+    request: &ModelRequestIRV1,
+    budget: &mut FingerprintBudget,
+) -> Option<usize> {
+    let (start, assistant) = request
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .take(MAX_CALLS + 1)
+        .find(|(_, message)| message.role == MessageRole::Assistant)?;
+    let results = &request.messages[start + 1..];
+    if results.is_empty() {
+        return None;
+    }
+    budget.items(assistant.content.len() + results.len())?;
+    let mut outstanding = BTreeMap::new();
+    for part in &assistant.content {
+        match part {
+            ContentPart::ToolCall {
+                logical_id,
+                name,
+                tool_kind: ToolKindV1::Function,
+                raw_arguments: None,
+                ..
+            } => {
+                budget.bytes(logical_id.len())?;
+                if outstanding.len() == MAX_CALLS
+                    || logical_id.trim().is_empty()
+                    || outstanding.insert(logical_id, name).is_some()
+                {
+                    return None;
+                }
+            }
+            ContentPart::Text { .. } | ContentPart::ProviderState { .. } => {}
+            _ => return None,
+        }
+    }
+    if outstanding.len() != results.len() {
+        return None;
+    }
+    for message in results {
+        let [
+            ContentPart::ToolResult {
+                logical_id,
+                tool_kind: ToolKindV1::Function,
+                ..
+            },
+        ] = message.content.as_slice()
+        else {
+            return None;
+        };
+        budget.bytes(logical_id.len())?;
+        let name = outstanding.remove(logical_id)?;
+        if message.role != MessageRole::User || message.name.as_ref().is_some_and(|n| n != name) {
+            return None;
+        }
+    }
+    Some(start)
+}
+
 pub(super) struct ToolResultSuffix {
+    stamp: Option<FingerprintStamp>,
     calls: Vec<Invocation>,
     results: Vec<CallIdentity>,
 }
 
 impl ToolResultSuffix {
+    #[cfg(test)]
     pub(super) fn measure(
         request: &ModelRequestIRV1,
         layout: &[NativeHistoryItem],
         start: usize,
         replay: &ReplayStore,
         budget: &mut FingerprintBudget,
+    ) -> Option<Self> {
+        Self::measure_with_mode(
+            request,
+            layout,
+            start,
+            replay,
+            budget,
+            &FingerprintMode::Local,
+        )
+    }
+
+    pub(super) fn measure_with_mode(
+        request: &ModelRequestIRV1,
+        layout: &[NativeHistoryItem],
+        start: usize,
+        replay: &ReplayStore,
+        budget: &mut FingerprintBudget,
+        mode: &FingerprintMode,
     ) -> Option<Self> {
         let messages = request.messages.get(start..)?;
         if messages.len() > MAX_SUFFIX_MESSAGES {
@@ -198,6 +320,7 @@ impl ToolResultSuffix {
                         request.native_history_item(native)?,
                         Some(replay),
                         budget,
+                        mode,
                     )?);
                     continue;
                 }
@@ -207,7 +330,7 @@ impl ToolResultSuffix {
                         .get("call_id")?
                         .as_str()?;
                     results.push(CallIdentity {
-                        id: text_digest(id, Some(replay), budget)?,
+                        id: text_digest(id, Some(replay), budget, mode)?,
                         discovery: true,
                     });
                     continue;
@@ -236,7 +359,7 @@ impl ToolResultSuffix {
                         .is_none_or(|s| s != "in_progress") =>
                 {
                     results.push(CallIdentity {
-                        id: call_id(logical_id, budget)?,
+                        id: call_id(logical_id, budget, mode)?,
                         discovery: false,
                     });
                 }
@@ -264,6 +387,7 @@ impl ToolResultSuffix {
                         arguments,
                         Some(replay),
                         budget,
+                        mode,
                     )?);
                 }
                 (MessageRole::Assistant, _)
@@ -289,13 +413,17 @@ impl ToolResultSuffix {
         {
             return None;
         }
-        Some(Self { calls, results })
+        Some(Self {
+            calls,
+            results,
+            stamp: mode.stamp(),
+        })
     }
 }
 
-fn call_id(id: &str, budget: &mut FingerprintBudget) -> Option<[u8; 32]> {
+fn call_id(id: &str, budget: &mut FingerprintBudget, mode: &FingerprintMode) -> Option<[u8; 32]> {
     budget.bytes(id.len())?;
-    (!id.trim().is_empty()).then(|| RuntimeHash::digest(id.as_bytes()))
+    (!id.trim().is_empty()).then(|| mode.digest(id.as_bytes()))
 }
 
 fn invocation(
@@ -305,13 +433,14 @@ fn invocation(
     arguments: &Value,
     replay: Option<&ReplayStore>,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<Invocation> {
     if name.is_empty() {
         return None;
     }
     Some(Invocation {
         identity: CallIdentity {
-            id: call_id(id, budget)?,
+            id: call_id(id, budget, mode)?,
             discovery: false,
         },
         digest: tool_digest(
@@ -322,6 +451,7 @@ fn invocation(
             arguments,
             replay,
             budget,
+            mode,
         )?,
     })
 }
@@ -330,6 +460,7 @@ fn discovery_call(
     item: &Value,
     replay: Option<&ReplayStore>,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<Invocation> {
     let arguments = item.get("arguments")?;
     if !arguments.is_object() {
@@ -341,14 +472,18 @@ fn discovery_call(
     }
     Some(Invocation {
         identity: CallIdentity {
-            id: text_digest(id, replay, budget)?,
+            id: text_digest(id, replay, budget, mode)?,
             discovery: true,
         },
         digest: argument_digest(
-            RuntimeHash::new_with_prefix(b"client-tool-search/v1"),
+            RuntimeHash::with_mode_and_prefix(mode, b"client-tool-search/v1"),
             arguments,
             replay,
             budget,
         )?,
     })
 }
+
+#[cfg(test)]
+#[path = "tool_strong_tests.rs"]
+mod strong_tests;

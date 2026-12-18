@@ -10,7 +10,17 @@ import type {
   ModelConnectionCheckView,
   RevisionSet,
 } from './types';
-import type { ManagedSource } from '../models/types';
+import type { ManagedKey, ManagedSource } from '../models/types';
+
+export function credentialContext(draft: ModelConnectionDraft): string {
+  // The client advances profile revisions on every protocol edit, including a revert.
+  return JSON.stringify([draft, ...draft.additional_endpoints].map(endpoint => [
+    endpoint.base_url, endpoint.base_kind, endpoint.request_path_override,
+    endpoint.inventory_path_override, endpoint.protocol, endpoint.protocol_profile_id,
+    endpoint.authentication.kind,
+    endpoint.authentication.kind === 'api_key_header' ? endpoint.authentication.header.toLowerCase() : null,
+  ]));
+}
 
 export function savedSourceConnectionFields(source: ManagedSource) {
   const baseUrl = (target: ManagedSource['target']) => {
@@ -115,6 +125,17 @@ export function defaultSelectedModelRefs(result: ModelConnectionCheckView): stri
     .map(model => model.model_ref);
 }
 
+export function savedModelRefsForCheck(source: ManagedSource, checked: ModelConnectionCheckView): string[] | null {
+  const selectable = new Map(checked.candidate.models
+    .filter(model => modelCanBeSelected(checked, model, source.state !== 'disabled'))
+    .map(model => [model.upstream_model_id, model.model_ref]));
+  const refs = source.models.flatMap(model => {
+    const ref = selectable.get(model.upstream_model_id);
+    return ref ? [ref] : [];
+  });
+  return refs.length > 0 && refs.length === source.models.length ? refs : null;
+}
+
 /** Subscription selections may auto-save only exact IDs observed by the API check. */
 export function explicitApiModelSelection(checked: ModelConnectionCheckView, modelIds: readonly string[]): Set<string> {
   const requested = new Set(modelIds);
@@ -159,17 +180,19 @@ export function buildSaveChange(input: {
   selectedModelRefs: string[];
   enable: boolean;
   protectedInput: ComputeCandidateRef | null;
+  replaceKey?: Pick<ManagedKey, 'key_id' | 'generation'>;
 }): ComputeManagementChange {
+  const candidate = input.result.candidate.candidate;
+  const credential = input.protectedInput?.candidate_ref === candidate.candidate_ref ? candidate : input.protectedInput;
   return {
     schema: 'hiroute.compute-management-change/v2',
-    subject: { kind: 'candidate', candidate: input.result.candidate.candidate },
+    subject: { kind: 'candidate', candidate },
     expected_revisions: input.expectedRevisions,
     selected_model_refs: input.selectedModelRefs,
     intent: input.enable ? 'save_ready' : 'save_disabled',
-    key_edits: input.protectedInput
-      ? [{ action: 'add', input_candidate: input.protectedInput.candidate_ref === input.result.candidate.candidate.candidate_ref
-          ? input.result.candidate.candidate : input.protectedInput }]
-      : [],
+    key_edits: !credential ? [] : input.replaceKey
+      ? [{ action: 'replace', key_id: input.replaceKey.key_id, expected_generation: input.replaceKey.generation, input_candidate: credential }]
+      : [{ action: 'add', input_candidate: credential }],
     ...(input.result.candidate.validation ? { validation: input.result.candidate.validation } : {}),
   };
 }

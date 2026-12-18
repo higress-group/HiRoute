@@ -203,7 +203,9 @@ impl DecisionSessionPort for ProductionDecisionSession {
         selected: &SelectedGatewayAttempt,
         failure: &hiroute_gateway_core::runtime::driver::AttemptFailureFacts,
     ) -> Result<Disposition, Arc<str>> {
-        self.upstream_attempted |= selected.attempt_id.0 != 0;
+        let unsent_guard_rejection = failure.is_unsent_guard_rejection();
+        let unsent_admission_rejection = failure.is_unsent_admission_rejection();
+        self.upstream_attempted |= selected.attempt_id.0 != 0 && !unsent_admission_rejection;
         // A later transport, authorization or preparation failure supersedes
         // an earlier response cause.
         self.last_client_recovery = None;
@@ -212,11 +214,16 @@ impl DecisionSessionPort for ProductionDecisionSession {
             .as_ref()
             .and_then(|provider| provider.error_class.as_ref())
             .map(ObservationLabel::as_str);
+        let error_class = if unsent_guard_rejection {
+            Some("credential_exhausted")
+        } else {
+            error_class
+        };
         let temporary = matches!(
             error_class,
             Some("runtime_state_cooling_down" | "runtime_state_probe_busy")
         );
-        if selected.attempt_id.0 == 0 {
+        if selected.attempt_id.0 == 0 || unsent_admission_rejection {
             let cause = PreparationFailure::from_error_class(error_class);
             self.preparation_failure = Some(
                 self.preparation_failure
@@ -242,10 +249,11 @@ impl DecisionSessionPort for ProductionDecisionSession {
         } else {
             self.non_temporary_block_seen = true;
         }
-        if failure
-            .provider
-            .as_ref()
-            .is_none_or(|provider| provider.retryability != RetryabilityFact::Retryable)
+        if !unsent_guard_rejection
+            && failure
+                .provider
+                .as_ref()
+                .is_none_or(|provider| provider.retryability != RetryabilityFact::Retryable)
         {
             if failure.request_committed && self.can_switch_fallback(selected) {
                 self.ensure_selected_matches_cursor(selected)?;
@@ -290,12 +298,15 @@ impl DecisionSessionPort for ProductionDecisionSession {
             && let Some((store, completion)) = &self.hold
             && let Some(preference) = completion.preference_for(observation.binding)
         {
-            let _ = store.complete_with_cleanup(
+            let outcome = store.complete_with_cleanup(
                 &completion.ticket,
                 preference.clone(),
                 self.reasoning_cleanup.prefix_for(observation.binding),
                 observation.ended_at,
             );
+            if outcome == crate::context_hold::HoldCompleteOutcome::Applied {
+                crate::context_hold::shared_runtime::publish_completion(store, &completion.ticket);
+            }
         }
         Ok(())
     }

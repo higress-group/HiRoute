@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use crate::runtime_fingerprint::RuntimeHash;
+use crate::runtime_fingerprint::{FingerprintMode, FingerprintStamp, RuntimeHash};
 
 use crate::content_ref::{ContentValueExt, unsigned_messages_thinking_text};
 use crate::context_hold::fingerprint::FingerprintBudget;
@@ -17,14 +17,16 @@ mod json_text;
 
 const MAX_BLOCKS: usize = 128;
 
-#[derive(Default)]
-pub(super) struct BoundaryCapture {
+#[derive(Clone, Default)]
+pub(crate) struct BoundaryCapture {
     blocks: BTreeMap<u32, Block>,
     encrypted: BTreeMap<u32, [u8; 32]>,
     unavailable: bool,
     budget: FingerprintBudget,
+    mode: FingerprintMode,
 }
 
+#[derive(Clone)]
 enum Block {
     Text {
         hash: RuntimeHash,
@@ -40,6 +42,13 @@ enum Block {
 }
 
 impl BoundaryCapture {
+    pub(crate) fn with_mode(mode: &FingerprintMode) -> Self {
+        Self {
+            mode: mode.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn bytes(&self) -> usize {
         self.blocks
             .values()
@@ -59,7 +68,7 @@ impl BoundaryCapture {
         self.unavailable = true;
     }
 
-    pub(super) fn accept(&mut self, event: &ModelEvent) {
+    pub(crate) fn accept(&mut self, event: &ModelEvent) {
         if self.unavailable {
             return;
         }
@@ -89,7 +98,7 @@ impl BoundaryCapture {
                 let digest = state
                     .value
                     .as_str()
-                    .and_then(|text| text_digest(text, None, &mut self.budget));
+                    .and_then(|text| text_digest(text, None, &mut self.budget, &self.mode));
                 match (state.block_index, digest) {
                     (Some(index), Some(digest))
                         if matches!(
@@ -155,12 +164,14 @@ impl BoundaryCapture {
                         arguments,
                         None,
                         &mut self.budget,
+                        &self.mode,
                     );
                     *digest = base.and_then(|value| {
                         function_encoding_digest(
                             value,
                             encrypted_function_args.as_deref(),
                             &mut self.budget,
+                            &self.mode,
                         )
                     });
                     // Reuse the already bounded canonical argument digest. This
@@ -198,7 +209,7 @@ impl BoundaryCapture {
             return;
         }
         let block = self.blocks.entry(index).or_insert_with(|| Block::Text {
-            hash: RuntimeHash::new(),
+            hash: RuntimeHash::with_mode(&self.mode),
             nonempty: false,
             reasoning,
         });
@@ -211,7 +222,7 @@ impl BoundaryCapture {
                 if finished {
                     // A terminal cannot erase accepted nonempty deltas.
                     self.unavailable |= *nonempty && text.is_empty();
-                    *hash = RuntimeHash::new_with_prefix(text.as_bytes());
+                    *hash = RuntimeHash::with_mode_and_prefix(&self.mode, text.as_bytes());
                     *nonempty = !text.is_empty();
                 } else {
                     hash.update(text.as_bytes());
@@ -227,11 +238,11 @@ impl BoundaryCapture {
         self.evidence().map(|e| e.full)
     }
 
-    pub(super) fn evidence(&self) -> Option<BoundaryEvidence> {
+    pub(crate) fn evidence(&self) -> Option<BoundaryEvidence> {
         if self.unavailable || self.blocks.is_empty() {
             return None;
         }
-        let mut hash = BoundaryHasher::default();
+        let mut hash = BoundaryHasher::with_mode(&self.mode);
         for (index, block) in &self.blocks {
             match block {
                 Block::Text {
@@ -280,17 +291,28 @@ pub(super) fn incoming_boundary(
     incoming_evidence(request, start, replay, budget).map(|e| e.full)
 }
 
+#[cfg(test)]
 pub(super) fn incoming_evidence(
     request: &ModelRequestIRV1,
     start: usize,
     replay: &ReplayStore,
     budget: &mut FingerprintBudget,
 ) -> Option<BoundaryEvidence> {
+    incoming_evidence_with_mode(request, start, replay, budget, &FingerprintMode::Local)
+}
+
+pub(crate) fn incoming_evidence_with_mode(
+    request: &ModelRequestIRV1,
+    start: usize,
+    replay: &ReplayStore,
+    budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
+) -> Option<BoundaryEvidence> {
     let native = request.native_history_layout();
     if request.native_only && native.is_none() {
         return None;
     }
-    let mut hash = BoundaryHasher::default();
+    let mut hash = BoundaryHasher::with_mode(mode);
     let mut count = 0;
     let mut consumed_end = start;
     for (index, message) in request.messages.iter().enumerate().skip(start) {
@@ -329,13 +351,13 @@ pub(super) fn incoming_evidence(
                     if state.kind != "encrypted_content" {
                         return None;
                     }
-                    Some(json_text::digest(&state.value, replay, budget)?.0)
+                    Some(json_text::digest(&state.value, replay, budget, mode)?.0)
                 } else {
                     None
                 };
             hash.reasoning = true;
             if let Some(text) = reasoning_text(&history.native_fields, budget)? {
-                let digest = text_digest(text, Some(replay), budget)?;
+                let digest = text_digest(text, Some(replay), budget, mode)?;
                 if !text.is_empty() && !text.content_ref().is_some_and(|r| r.byte_len() == 0) {
                     hash.part(b"reasoning", digest);
                 } else {
@@ -364,7 +386,7 @@ pub(super) fn incoming_evidence(
             }
             match part {
                 ContentPart::Text { text } => {
-                    let digest = text_digest(text, Some(replay), budget)?;
+                    let digest = text_digest(text, Some(replay), budget, mode)?;
                     // Native clients can replay null tool-response content as
                     // an empty Text placeholder. Compare its semantic absence
                     // without changing the forwarded or captured message.
@@ -393,9 +415,14 @@ pub(super) fn incoming_evidence(
                         arguments,
                         Some(replay),
                         budget,
+                        mode,
                     )?;
-                    let exact =
-                        function_encoding_digest(base, encrypted_function_args.as_deref(), budget)?;
+                    let exact = function_encoding_digest(
+                        base,
+                        encrypted_function_args.as_deref(),
+                        budget,
+                        mode,
+                    )?;
                     hash.part_with_plaintext(
                         b"tool",
                         exact,
@@ -411,7 +438,8 @@ pub(super) fn incoming_evidence(
                     if state.kind == "reasoning_content" {
                         // Chat aliases have already been normalized by ingress.
                         // A JSON string reference is storage, not opaque state.
-                        let (digest, nonempty) = json_text::digest(&state.value, replay, budget)?;
+                        let (digest, nonempty) =
+                            json_text::digest(&state.value, replay, budget, mode)?;
                         if nonempty {
                             hash.part(b"reasoning", digest);
                         } else {
@@ -419,7 +447,7 @@ pub(super) fn incoming_evidence(
                         }
                     } else {
                         let text = unsigned_messages_thinking_text(state)?;
-                        let digest = text_digest(text, Some(replay), budget)?;
+                        let digest = text_digest(text, Some(replay), budget, mode)?;
                         if !text.is_empty()
                             && !text.content_ref().is_some_and(|r| r.byte_len() == 0)
                         {
@@ -434,7 +462,7 @@ pub(super) fn incoming_evidence(
         }
     }
     hash.finish().map(|mut evidence| {
-        evidence.contextual = request.native_only;
+        evidence.contextual = request.native_only && !request.native_only_for_chat_sampling;
         evidence.consumed_end = consumed_end;
         evidence.chat_fields = request.ingress_protocol
             == crate::server::request_plan::IngressProtocol::ChatCompletions
@@ -473,9 +501,15 @@ fn reasoning_text<'a>(
 
 /// Bounded proofs of the same ordered output. Only the original full digest is
 /// exact; plaintext encoding and visible-only associations remain uncertain.
-#[derive(Clone, Copy)]
-pub(super) struct BoundaryEvidence {
-    pub(super) consumed_end: usize,
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BoundaryEvidence {
+    #[serde(
+        serialize_with = "crate::runtime_fingerprint::serialize_shared_stamp",
+        deserialize_with = "crate::runtime_fingerprint::deserialize_shared_stamp"
+    )]
+    pub(super) stamp: Option<FingerprintStamp>,
+    pub(crate) consumed_end: usize,
     full: [u8; 32],
     plaintext_full: [u8; 32],
     visible: Option<[u8; 32]>,
@@ -487,9 +521,29 @@ pub(super) struct BoundaryEvidence {
 }
 
 impl BoundaryEvidence {
+    /// A Chat message preserves both fields but not their relative stream order.
+    /// Use only as contextual evidence, never as provider-state authority.
+    fn matches_chat_fields(self, incoming: Self) -> bool {
+        self.stamp == incoming.stamp
+            && !self.encrypted
+            && !incoming.encrypted
+            && incoming.chat_fields
+            && self.single_reasoning.is_some()
+            && self.single_reasoning == incoming.single_reasoning
+            && self.visible.is_some()
+            && self.visible == incoming.visible
+    }
+
+    pub(super) fn modeled_chat_replay(self, incoming: Self) -> bool {
+        !incoming.contextual && self.matches_chat_fields(incoming)
+    }
+
     /// Some(false) is exact agreement; Some(true) is contextual association.
     /// Encoding compatibility keeps reasoning intact; omission remains directional.
-    pub(super) fn matches(self, incoming: Self) -> Option<bool> {
+    pub(crate) fn matches(self, incoming: Self) -> Option<bool> {
+        if self.stamp != incoming.stamp {
+            return None;
+        }
         if self.full == incoming.full {
             Some(self.encrypted || incoming.encrypted || incoming.contextual)
         } else if !self.encrypted
@@ -503,11 +557,7 @@ impl BoundaryEvidence {
                 // fields, without their relative stream arrival order. Keep
                 // visible/tool order and one complete reasoning block exact;
                 // this projection never proves provider-state affinity.
-                || incoming.chat_fields
-                    && self.single_reasoning.is_some()
-                    && self.single_reasoning == incoming.single_reasoning
-                    && self.visible.is_some()
-                    && self.visible == incoming.visible)
+                || self.matches_chat_fields(incoming))
         {
             Some(true)
         } else {
@@ -517,6 +567,7 @@ impl BoundaryEvidence {
 }
 
 struct BoundaryHasher {
+    mode: FingerprintMode,
     full: RuntimeHash,
     plaintext_full: RuntimeHash,
     visible: RuntimeHash,
@@ -528,15 +579,20 @@ struct BoundaryHasher {
     encrypted: bool,
 }
 
-impl Default for BoundaryHasher {
-    fn default() -> Self {
+impl BoundaryHasher {
+    fn with_mode(mode: &FingerprintMode) -> Self {
         Self {
-            full: RuntimeHash::new_with_prefix(b"accepted-response-boundary/v2"),
-            plaintext_full: RuntimeHash::new_with_prefix(
+            mode: mode.clone(),
+            full: RuntimeHash::with_mode_and_prefix(mode, b"accepted-response-boundary/v2"),
+            plaintext_full: RuntimeHash::with_mode_and_prefix(
+                mode,
                 b"accepted-plaintext-encoding-boundary/v1",
             ),
-            visible: RuntimeHash::new_with_prefix(b"accepted-response-boundary/v2"),
-            single_reasoning: RuntimeHash::new_with_prefix(b"accepted-single-reasoning/v1"),
+            visible: RuntimeHash::with_mode_and_prefix(mode, b"accepted-response-boundary/v2"),
+            single_reasoning: RuntimeHash::with_mode_and_prefix(
+                mode,
+                b"accepted-single-reasoning/v1",
+            ),
             reasoning_parts: 0,
             content: false,
             visible_content: false,
@@ -551,7 +607,7 @@ impl BoundaryHasher {
         // Only the new proof retains empty reasoning positions. Original full
         // and visible hashes deliberately keep their existing zero-content fold.
         self.plaintext_full.update(b"reasoning");
-        self.plaintext_full.update(RuntimeHash::digest(b""));
+        self.plaintext_full.update(self.mode.digest(b""));
     }
 
     fn part(&mut self, kind: &[u8], digest: [u8; 32]) {
@@ -580,6 +636,7 @@ impl BoundaryHasher {
 
     fn finish(self) -> Option<BoundaryEvidence> {
         self.content.then(|| BoundaryEvidence {
+            stamp: self.mode.stamp(),
             consumed_end: 0,
             full: self.full.finalize(),
             plaintext_full: self.plaintext_full.finalize(),
@@ -597,39 +654,37 @@ pub(super) fn text_digest(
     text: &str,
     replay: Option<&ReplayStore>,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<[u8; 32]> {
-    let mut hash = RuntimeHash::new();
     if let Some(reference) = text.content_ref() {
         budget.bytes(usize::try_from(reference.byte_len()).ok()?)?;
-        return replay?.runtime_fingerprint(&reference).ok();
+        mode.reference(replay?, &reference)
     } else {
         budget.bytes(text.len())?;
-        if let Some(replay) = replay {
-            return Some(replay.runtime_bytes_fingerprint(text.as_bytes()));
-        }
-        hash.update(text.as_bytes());
+        Some(mode.bytes(replay, text.as_bytes()))
     }
-    Some(hash.finalize())
 }
 
 fn function_encoding_digest(
     base: [u8; 32],
     encoding: Option<&[String]>,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<[u8; 32]> {
     let Some(paths) = encoding else {
         return Some(base);
     };
     budget.items(paths.len())?;
-    let mut hash = RuntimeHash::new_with_prefix(b"tool-function-encoding/v1");
+    let mut hash = RuntimeHash::with_mode_and_prefix(mode, b"tool-function-encoding/v1");
     hash.update(base);
     hash.update((paths.len() as u64).to_be_bytes());
     for path in paths {
-        hash.update(text_digest(path, None, budget)?);
+        hash.update(text_digest(path, None, budget, mode)?);
     }
     Some(hash.finalize())
 }
 
+#[allow(clippy::too_many_arguments)] // Canonical tool fields plus explicit request-pinned mode.
 pub(super) fn tool_digest(
     id: &str,
     kind: ToolKindV1,
@@ -638,18 +693,19 @@ pub(super) fn tool_digest(
     args: &serde_json::Value,
     replay: Option<&ReplayStore>,
     budget: &mut FingerprintBudget,
+    mode: &FingerprintMode,
 ) -> Option<[u8; 32]> {
-    let mut hash = RuntimeHash::new_with_prefix(b"tool-boundary/v2");
-    hash.update(text_digest(id, None, budget)?);
+    let mut hash = RuntimeHash::with_mode_and_prefix(mode, b"tool-boundary/v2");
+    hash.update(text_digest(id, None, budget, mode)?);
     hash.update(match kind {
         ToolKindV1::Function => b"function".as_slice(),
         ToolKindV1::Custom => b"custom".as_slice(),
     });
     hash.update([u8::from(namespace.is_some())]);
     if let Some(namespace) = namespace {
-        hash.update(text_digest(namespace, replay, budget)?);
+        hash.update(text_digest(namespace, replay, budget, mode)?);
     }
-    hash.update(text_digest(name, replay, budget)?);
+    hash.update(text_digest(name, replay, budget, mode)?);
     argument_digest(hash, args, replay, budget)
 }
 
@@ -727,8 +783,8 @@ mod tests {
     fn comparisons_share_one_budget_and_large_output_cannot_establish_an_edge() {
         let mut budget = FingerprintBudget::default();
         budget.bytes(MAX_BYTES - 3).unwrap();
-        assert!(text_digest("abc", None, &mut budget).is_some());
-        assert!(text_digest("abc", None, &mut budget).is_none());
+        assert!(text_digest("abc", None, &mut budget, &FingerprintMode::Local).is_some());
+        assert!(text_digest("abc", None, &mut budget, &FingerprintMode::Local).is_none());
         let mut captured = BoundaryCapture::default();
         captured.accept(&ModelEvent::TextDelta {
             index: 0,
@@ -755,7 +811,8 @@ mod tests {
                 "tool",
                 &args,
                 None,
-                &mut FingerprintBudget::default()
+                &mut FingerprintBudget::default(),
+                &FingerprintMode::Local,
             )
             .is_none()
         );
@@ -767,9 +824,14 @@ mod tests {
                 "tool",
                 &json!({"text":"small"}),
                 None,
-                &mut FingerprintBudget::default()
+                &mut FingerprintBudget::default(),
+                &FingerprintMode::Local,
             )
             .is_some()
         );
     }
 }
+
+#[cfg(test)]
+#[path = "boundary/strong_tests.rs"]
+mod strong_tests;

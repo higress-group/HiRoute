@@ -1,0 +1,88 @@
+# Edit the two PG configurations and all three image references before applying.
+# Namespace, database/schema/roles, CA ConfigMap and password Secrets must exist.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hiroute-pg-config
+  namespace: hiroute-system
+data:
+  migration.json: |
+    {
+      "host": "postgres.example.internal",
+      "port": 5432,
+      "database": "hiroute_enterprise",
+      "username": "hiroute_migration",
+      "schema": "hiroute",
+      "password_file": "/run/pg-migration/password",
+      "ca_file": "/run/pg-ca/ca.pem",
+      "pool_max_size": 8,
+      "acquire_timeout_ms": 1000,
+      "connect_timeout_ms": 2000,
+      "statement_timeout_ms": 10000
+    }
+  runtime.json: |
+    {
+      "host": "postgres.example.internal",
+      "port": 5432,
+      "database": "hiroute_enterprise",
+      "username": "hiroute_runtime",
+      "schema": "hiroute",
+      "password_file": "/run/pg-runtime/password",
+      "ca_file": "/run/pg-ca/ca.pem",
+      "pool_max_size": 8,
+      "acquire_timeout_ms": 1000,
+      "connect_timeout_ms": 2000,
+      "statement_timeout_ms": 10000
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hiroute-management-bootstrap
+  namespace: hiroute-system
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: bootstrap
+          image: example.invalid/hiroute/management:REPLACE_WITH_MATCHING_BUILD
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              /usr/local/bin/hiroute-management-db --config /run/pg-config/migration.json bootstrap-control --runtime-role hiroute_runtime
+              # Includes Gateway Sync schema preparation for the default-OFF capture policy.
+              /usr/local/bin/hiroute-management-db --config /run/pg-config/migration.json bootstrap-observation --runtime-role hiroute_runtime
+              /usr/local/bin/hiroute-management-db --config /run/pg-config/runtime.json probe
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: pg-config, mountPath: /run/pg-config, readOnly: true}
+            - {name: pg-ca, mountPath: /run/pg-ca, readOnly: true}
+            - {name: pg-migration, mountPath: /run/pg-migration, readOnly: true}
+            - {name: pg-runtime, mountPath: /run/pg-runtime, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: pg-config
+          configMap: {name: hiroute-pg-config}
+        - name: pg-ca
+          configMap: {name: hiroute-pg-ca}
+        - name: pg-migration
+          secret: {secretName: hiroute-pg-migration, defaultMode: 0440}
+        - name: pg-runtime
+          secret: {secretName: hiroute-pg-runtime, defaultMode: 0440}

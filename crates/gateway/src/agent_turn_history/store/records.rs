@@ -353,6 +353,8 @@ impl StoreInner {
         entry.history_partial = true;
         entry.current_segment = None;
         entry.referenced_segment = None;
+        entry.recovered_predecessor = None;
+        entry.active.boundary.invalidate();
         entry.response_boundary = None;
         entry.tool_batch = None;
         entry.pending_tool_handoff = None;
@@ -386,16 +388,29 @@ impl StoreInner {
         budget: usize,
         protected: Option<&AgentTurnHistoryKey>,
     ) {
+        self.evict_to_budget_with_scope(budget, protected, None);
+    }
+
+    pub(super) fn evict_to_budget_with_scope(
+        &mut self,
+        budget: usize,
+        protected: Option<&AgentTurnHistoryKey>,
+        protected_scope: Option<&AgentTurnHistoryKey>,
+    ) {
         while self.accounted_bytes > budget {
+            let now = Instant::now();
             let victim = self
                 .entries
                 .iter()
                 .filter(|(key, entry)| {
                     protected.is_none_or(|protected| protected != *key)
+                        && protected_scope.is_none_or(|scope| &entry.scope != scope)
                         && entry.pending_request.is_none()
                         && entry.snapshot_pins == 0
                 })
-                .min_by_key(|(_, entry)| entry.last_access)
+                .min_by_key(|(_, entry)| {
+                    (std::cmp::Reverse(entry.idle_age(now)), entry.last_access)
+                })
                 .map(|(key, _)| key.clone());
             let Some(victim) = victim else {
                 break;
@@ -446,6 +461,10 @@ pub(super) fn entry_bytes(key: &AgentTurnHistoryKey, entry: &SessionEntry) -> us
             .map_or(0, String::capacity)
         + entry.active.boundary.bytes()
         + entry.tool_batch.as_deref().map_or(0, DeliveredToolBatch::retained_bytes)
+        + entry.recovered_predecessor.as_ref().map_or(0, |_| size_of::<RecoveredPredecessor>())
+        + entry.recovered_predecessor.as_ref().and_then(|proof| proof.tools.as_ref())
+            .filter(|batch|entry.tool_batch.as_ref().is_none_or(|retained| !Arc::ptr_eq(batch,retained)))
+            .map_or(0,|batch|batch.retained_bytes())
         + entry.pending_tool_handoff.as_ref().map_or(0, |_| ToolDeliveryHandoff::INDEX_BYTES)
         + entry.current_segment.as_ref().map_or(0, segment_bytes)
         + entry.referenced_segment.as_ref().map_or(0, segment_bytes)

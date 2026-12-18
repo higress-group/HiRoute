@@ -4,13 +4,15 @@ import { confirmDiscard } from '../../ui/discard-guard';
 import { saveFailureDefinitelyPreAdmission } from '../subscriptions/model';
 import { clientIdempotencyKey } from './state';
 import { safeConnectionErrorCode } from './copy';
-import { NativeNetworkImpact, NativeNetworkSettings } from './NativeNetworkSettings';
-import { manualProxyError, networkDraft, networkEdit, networkPolicyEqual, reconcileNetworkDraft, type NativeNetworkDraft, type NativeSourceNetwork } from './native-network';
+import { NativeNetworkImpact, NativeNetworkReview, NativeNetworkSettings } from './NativeNetworkSettings';
+import { manualProxyError, networkDraft, networkEdit, networkPolicyEqual, networkSummary, reconcileNetworkDraft, type NativeNetworkDraft, type NativeNetworkPolicy, type NativeSourceNetwork } from './native-network';
 import type { ComputeSavePreview, ComputeSaveResult, OperationReference } from './types';
 
 /** An in-place source editor. Saving is durable; cancelling a parent consumer does not undo it. */
-export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved, onDirty, reveal = 0 }: {
+export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved, onDirty, reveal = 0, supported = true, mode, models }: {
   sourceId: string; language: 'zh' | 'en'; mutable: boolean; reveal?: number;
+  supported?: boolean; mode?: NativeNetworkPolicy['mode'];
+  models?: NativeSourceNetwork['models'];
   onSaved?(view: NativeSourceNetwork): void | Promise<void>; onDirty?(dirty: boolean): void;
 }) {
   const zh = language === 'zh';
@@ -24,16 +26,21 @@ export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved
   const live = useRef(true), working = useRef(false);
   const dirtyCallback = useRef(onDirty); dirtyCallback.current = onDirty;
   const submission = useRef<{ key: string; digest: string; operation?: OperationReference } | null>(null);
-  const changed = Boolean(view && !networkPolicyEqual(view.policy, networkEdit(draft).policy));
+  const changed = Boolean(supported && view && !networkPolicyEqual(view.policy, networkEdit(draft).policy));
   function changeDraft(value: NativeNetworkDraft) {
     setDraft(value); setSaved(false); setError('');
     // Notify callers before a pending test can return and replace this editor.
-    dirtyCallback.current?.(Boolean(view && !networkPolicyEqual(view.policy, networkEdit(value).policy)));
+    dirtyCallback.current?.(Boolean(supported && view && !networkPolicyEqual(view.policy, networkEdit(value).policy)));
   }
-  useEffect(() => { dirtyCallback.current?.(changed || pending || busy); }, [changed, pending, busy]);
+  useEffect(() => { dirtyCallback.current?.(supported && (changed || pending || busy)); }, [supported, changed, pending, busy]);
   useEffect(() => () => dirtyCallback.current?.(false), []);
   useEffect(() => {
     live.current = true; let current = true;
+    if (!supported) {
+      setView(null); setLoading(false); working.current = false;
+      setDraft({ ...networkDraft(), mode: mode ?? 'direct' });
+      return () => { current = false; live.current = false; };
+    }
     working.current = true; setLoading(true);
     if (view?.source_id !== sourceId) { setView(null); setConsumerRefreshFailed(false); }
     setError(''); setPreview(null); setSaved(false);
@@ -42,7 +49,7 @@ export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved
     }).catch(() => { if (current) setError(zh ? '网络设置暂时无法读取，输入已保留，请重试。' : 'Network settings could not be read. Your input is retained. Retry.'); })
       .finally(() => { if (current) { working.current = false; setLoading(false); } });
     return () => { current = false; live.current = false; };
-  }, [sourceId, attempt]);
+  }, [sourceId, attempt, supported, mode]);
   async function prepare() {
     if (!view || working.current || !mutable || pending || manualProxyError(draft)) return;
     working.current = true; setBusy(true); setError('');
@@ -115,6 +122,14 @@ export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved
     if (working.current || pending || submission.current) return;
     working.current = true; setAttempt(value => value + 1);
   }
+  if (!supported) return <section className="native-source-network" aria-label={zh ? '接入网络设置' : 'Connection network settings'}>
+    <p className="field-help" role="status">{mode
+      ? `${zh ? '已保存的连接方式' : 'Saved connection mode'} · ${networkSummary({ mode }, zh)}`
+      : zh ? '已保存的网络策略详情暂不可读。' : 'Saved network policy details are unavailable.'}</p>
+    <p className="field-help">{zh ? '下方表单是审阅草稿。网络路由预览和保存暂不可用。' : 'The form below is a review draft. Network route preview and saving are unavailable.'}</p>
+    <NativeNetworkSettings reveal={reveal} value={draft} onChange={setDraft} language={language} target={{ kind: 'draft', endpoint_url: '' }} previewSupported={false} />
+    <NativeNetworkReview before={mode && mode !== 'manual' ? { mode } : undefined} after={networkEdit(draft).policy} models={models} language={language} />
+  </section>;
   return <section className="native-source-network" aria-label={zh ? '接入网络设置' : 'Connection network settings'}>
     {loading && <p role="status">{zh ? '正在读取网络设置…' : 'Reading network settings…'}</p>}
     {view && (preview ? <><NativeNetworkImpact before={preview.before.policy} after={preview.after} models={view.models} decisions={view.decisions} language={language} /><div className="native-network-actions"><button className="btn" type="button" disabled={busy || pending} onClick={() => { setPreview(null); setReturnReveal(value => value + 1); }}>{zh ? '返回修改' : 'Back'}</button><button className="btn btn-primary" type="button" disabled={busy || pending || !mutable} onClick={() => void apply()}>{busy ? zh ? '正在保存…' : 'Saving…' : zh ? '确认并保存' : 'Confirm and save'}</button></div></> : <>

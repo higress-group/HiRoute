@@ -145,7 +145,7 @@ impl LocalControlAdapter {
     }
 }
 
-fn eligible(source: &ComputeManagementSourceV2) -> bool {
+pub(super) fn eligible(source: &ComputeManagementSourceV2) -> bool {
     source.provenance.is_native()
         && (source.authentication != GatewayAuthenticationSemanticsV1::None
             || source
@@ -154,7 +154,7 @@ fn eligible(source: &ComputeManagementSourceV2) -> bool {
                 .any(|target| target.authentication != GatewayAuthenticationSemanticsV1::None))
 }
 
-fn summary(
+pub(super) fn summary(
     source: &ComputeManagementSourceV2,
 ) -> Result<DecisionSourceSummaryV1, ControlReadError> {
     source.validate().map_err(|_| ControlReadError::Corrupt)?;
@@ -251,10 +251,10 @@ fn preset_for_host(host: &str) -> Option<(DecisionSourceSuggestionV1, String)> {
     ))
 }
 
-fn missing(id: &str) -> DecisionSourceSummaryV1 {
+pub(super) fn missing(id: &str) -> DecisionSourceSummaryV1 {
     empty(id, DecisionSourceStateV1::Missing)
 }
-fn unavailable(id: &str) -> DecisionSourceSummaryV1 {
+pub(super) fn unavailable(id: &str) -> DecisionSourceSummaryV1 {
     empty(id, DecisionSourceStateV1::Unavailable)
 }
 fn empty(id: &str, state: DecisionSourceStateV1) -> DecisionSourceSummaryV1 {

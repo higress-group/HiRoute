@@ -3,7 +3,7 @@
 use hiroute_application::control::ComputeManagementControlError;
 use hiroute_integrations::{ModelConnectionTargetError, NativeModelConnectionErrorV1};
 
-pub(super) fn map_check_error(
+pub(in crate::control::runtime) fn map_check_error(
     error: NativeModelConnectionErrorV1,
 ) -> ComputeManagementControlError {
     match error {
@@ -16,7 +16,9 @@ pub(super) fn map_check_error(
     }
 }
 
-pub(super) fn map_target_error(error: ModelConnectionTargetError) -> ComputeManagementControlError {
+pub(in crate::control::runtime) fn map_target_error(
+    error: ModelConnectionTargetError,
+) -> ComputeManagementControlError {
     match error {
         ModelConnectionTargetError::InvalidUrl => {
             ComputeManagementControlError::InvalidModelConnectionUrl

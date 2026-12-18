@@ -1,17 +1,20 @@
 [package]
 name = "hiroute-daemon"
+default-run = "hirouted"
 version = "0.6.6-dev.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [features]
+offline-import = ["hiroute-management-storage/offline-import"]
 integration-test-hooks = [
     "hiroute-gateway/e2e-test-control",
     "hiroute-integrations/test-support",
 ]
 
 [dependencies]
+clap.workspace = true
 fs2.workspace = true
 bytes.workspace = true
 hyper = { version = "=1.11.1", features = ["server", "http1"] }
@@ -32,6 +35,10 @@ hiroute-domain = { path = "../domain" }
 hiroute-gateway = { path = "../gateway" }
 hiroute-host-runtime = { path = "../host-runtime" }
 hiroute-integrations = { path = "../integrations" }
+hiroute-management-storage = { path = "../management-storage" }
+hiroute-management-rpc = { path = "../management-rpc" }
+hiroute-control-protocol = { path = "../control-protocol" }
+tonic = { version = "=0.14.9", features = ["tls-ring"] }
 hiroute-local-storage = { path = "../local-storage" }
 hiroute-observation = { path = "../observation" }
 getrandom.workspace = true
@@ -59,7 +66,23 @@ hiroute-desktop-host-effects = { path = "../desktop-host-effects" }
 name = "hirouted"
 path = "src/control/bin.rs"
 
+[[bin]]
+name = "hiroute-quota-authorize"
+path = "src/quota_authorize/main.rs"
+
+[[bin]]
+name = "hiroute-quota-provision"
+path = "src/quota_provision/main.rs"
+
+[[bin]]
+name = "hiroute-quota-import"
+path = "src/quota_import/main.rs"
+required-features = ["offline-import"]
+
 [dev-dependencies]
+rcgen = "=0.13.2"
+time = "=0.3.55"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 hiroute-observation = { path = "../observation", features = ["test-support"] }
 base64.workspace = true
 hiroute-integrations = { path = "../integrations", features = ["test-support"] }

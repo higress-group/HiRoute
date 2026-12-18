@@ -36,6 +36,7 @@ use crate::server::core_runtime::profiles::{
 
 use super::response::{connector_error_profile, failure_facts};
 use crate::server::publication::PreparedCandidateExecution;
+use crate::server::request_plan::IngressProtocol;
 
 use super::{
     MATERIALIZATION_AUTHORITY_FAILED, MATERIALIZATION_BINDING_COOLING_PREFIX,
@@ -155,6 +156,7 @@ pub(super) fn begin_request(
         return Err(Arc::from(MATERIALIZATION_PROTOCOL_FAILED));
     }
     Ok(ProductionLogicalRequest {
+        request_snapshot: seed.request_snapshot,
         native_network: seed.native_network,
         reasoning_cleanup: Arc::clone(&seed.route_context.reasoning_cleanup),
         ingress,
@@ -215,13 +217,23 @@ pub(super) async fn materialize_attempt(
     context: AttemptMaterializationContext<'_>,
 ) -> Result<(PreparedAttemptHttpRequest, ProductionAttemptState), Arc<str>> {
     let runtime_state_authority = logical.runtime_state_authority.clone();
-    let scope = ExecutionScope::new(
+    let mut scope = ExecutionScope::new(
         context.attempt_deadline(),
         context.cancellation_token().clone(),
     );
+    if let Some(snapshot) = &logical.request_snapshot {
+        scope = scope.with_runtime_state_namespace(snapshot.runtime_state_namespace());
+    }
     scope
         .ensure_active()
         .map_err(|_| Arc::from(MATERIALIZATION_AUTHORITY_FAILED))?;
+    if logical
+        .request_snapshot
+        .as_ref()
+        .is_some_and(|snapshot| !snapshot.is_valid())
+    {
+        return Err(Arc::from(MATERIALIZATION_AUTHORITY_FAILED));
+    }
     let plan = context.plan();
     let stable_target = plan.stable_target_key.as_str();
     let candidate = logical
@@ -357,29 +369,35 @@ pub(super) async fn materialize_attempt(
     } else {
         Some(
             scope
-                .run(provider.credentials.lease_exact(
-                    CredentialLeaseRequest {
-                        execution_binding_id: stable_target,
-                        stable_binding_id: execution.credential_binding_id(),
-                        credential_ref: context.credential_ref().as_str(),
-                        credential_destination_ref,
-                        excluded_key_ids: &[],
-                        connector_runtime: execution.connector_runtime,
-                        connector_id: &profile.connector.connector_id,
-                        upstream_protocol: profile.capability.upstream_protocol,
-                        upstream_model_id: &execution.upstream_model_id,
-                        native_transport_model: &execution.native_transport_model,
-                        logical_endpoint: lease_logical_endpoint,
-                        operational_target: lease_target.uri(),
-                        operational_target_digest: lease_target_digest.as_str(),
-                        runtime_epoch: lease_target.runtime_epoch(),
-                        target_epoch: lease_target.target_epoch(),
-                        protocol_profile_digest: expected_profile_digest,
-                        request_path: &profile.connector.request_path,
-                        authentication,
-                    },
-                    &scope,
-                ))
+                .run(
+                    logical
+                        .request_snapshot
+                        .as_ref()
+                        .map_or(&provider.credentials, |snapshot| &snapshot.credentials)
+                        .lease_exact(
+                            CredentialLeaseRequest {
+                                execution_binding_id: stable_target,
+                                stable_binding_id: execution.credential_binding_id(),
+                                credential_ref: context.credential_ref().as_str(),
+                                credential_destination_ref,
+                                excluded_key_ids: &[],
+                                connector_runtime: execution.connector_runtime,
+                                connector_id: &profile.connector.connector_id,
+                                upstream_protocol: profile.capability.upstream_protocol,
+                                upstream_model_id: &execution.upstream_model_id,
+                                native_transport_model: &execution.native_transport_model,
+                                logical_endpoint: lease_logical_endpoint,
+                                operational_target: lease_target.uri(),
+                                operational_target_digest: lease_target_digest.as_str(),
+                                runtime_epoch: lease_target.runtime_epoch(),
+                                target_epoch: lease_target.target_epoch(),
+                                protocol_profile_digest: expected_profile_digest,
+                                request_path: &profile.connector.request_path,
+                                authentication,
+                            },
+                            &scope,
+                        ),
+                )
                 .await
                 .map_err(|_| Arc::from(MATERIALIZATION_AUTHORITY_FAILED))?
                 .map_err(|error| {
@@ -388,13 +406,16 @@ pub(super) async fn materialize_attempt(
                 .ok_or_else(|| Arc::from(MATERIALIZATION_CREDENTIAL_EXHAUSTED))?,
         )
     };
-    let mut spending = super::key_spending::reserve(
+    let spending = super::key_spending::reserve(
         credential.as_ref(),
         ir,
         profile,
         stable_target,
         expected_profile_digest,
-    )?;
+        &scope,
+    )
+    .await?
+    .map(Arc::new);
     let permits = if let Some(credential) = credential.as_ref() {
         if credential.credential_ref() != context.credential_ref().as_str() {
             return Err(Arc::from(MATERIALIZATION_AUTHORITY_FAILED));
@@ -570,6 +591,34 @@ pub(super) async fn materialize_attempt(
         )
         .map_err(|_| Arc::from(MATERIALIZATION_PROTOCOL_FAILED))?,
     );
+    let (body, upstream_capture) = match logical
+        .request_snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.managed_upstream_capture_enabled)
+        .and_then(|snapshot| snapshot.upstream_capture_sender.clone())
+    {
+        Some(sender) => {
+            if let Some(observation) = crate::server::core_runtime::observation::active_request() {
+                let (body, capture) = crate::runtime::wire_capture::wrap(
+                    body,
+                    sender,
+                    observation.logical_request_id().to_owned(),
+                    match profile.capability.upstream_protocol {
+                        IngressProtocol::Responses => "responses",
+                        IngressProtocol::ChatCompletions => "chat_completions",
+                        IngressProtocol::Messages => "messages",
+                    }
+                    .to_owned(),
+                    expected_profile_digest.to_owned(),
+                    streaming,
+                );
+                (body, capture)
+            } else {
+                (body, None)
+            }
+        }
+        None => (body, None),
+    };
     let body = PreparedAttemptBody::from_reader(body, lease).map_err(safe_error)?;
     if let Some(observation) = crate::server::core_runtime::observation::active_request() {
         observation.prepared_request_diagnostic(&headers, &prepared.bytes);
@@ -598,13 +647,19 @@ pub(super) async fn materialize_attempt(
             cleaned_prefix_len: cleanup_prefix,
         }
     });
-    if let Some(spending) = spending.as_mut() {
-        spending
-            .mark_sent()
-            .map_err(|_| Arc::from(MATERIALIZATION_AUTHORITY_FAILED))?;
-    }
+    let send_guard = crate::ports::outbound_guard(
+        logical.request_snapshot.as_ref().map(Arc::clone),
+        credential
+            .as_ref()
+            .and_then(crate::ports::CredentialLease::send_guard),
+    );
     Ok((
         PreparedAttemptHttpRequest {
+            send_guard,
+            send_commit: spending.as_ref().map(|guard| {
+                Arc::clone(guard)
+                    as Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendCommit>
+            }),
             network_route,
             head: PreparedRequestHead {
                 method: Method::POST,
@@ -614,6 +669,12 @@ pub(super) async fn materialize_attempt(
             body,
         },
         ProductionAttemptState {
+            upstream_capture,
+            runtime_state_namespace: scope.runtime_state_namespace().map(Arc::from),
+            fingerprint_mode: logical.request_snapshot.as_ref().map_or_else(
+                crate::runtime_fingerprint::FingerprintMode::default,
+                |snapshot| snapshot.fingerprint_mode(),
+            ),
             spending,
             request_reasoning_projection,
             reasoning_history_removed: prepared.reasoning_history_removed,
@@ -820,7 +881,10 @@ pub(super) async fn confirm_precommit(
     deadline: Instant,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<(), Arc<str>> {
-    let scope = ExecutionScope::new(deadline, cancellation.clone());
+    let mut scope = ExecutionScope::new(deadline, cancellation.clone());
+    if let Some(namespace) = &state.runtime_state_namespace {
+        scope = scope.with_runtime_state_namespace(Arc::clone(namespace));
+    }
     let authority = state.runtime_state_authority.clone();
     match &state.classified_failure {
         Some(failure) => record_failure(
@@ -851,6 +915,10 @@ pub(super) async fn confirm_attempt_failure(
     deadline: Instant,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<ProviderClassificationFacts>, Arc<str>> {
+    let mut scope = ExecutionScope::new(deadline, cancellation.clone());
+    if let Some(namespace) = &state.runtime_state_namespace {
+        scope = scope.with_runtime_state_namespace(Arc::clone(namespace));
+    }
     let Some((classified, facts)) = confirm_mechanical_state(
         provider.state.as_ref(),
         &state.permits,
@@ -861,8 +929,7 @@ pub(super) async fn confirm_attempt_failure(
             timeout: failure.transport.timeout,
             runtime_state_authority: state.runtime_state_authority.clone(),
         },
-        deadline,
-        cancellation,
+        &scope,
     )
     .await?
     else {
@@ -884,8 +951,7 @@ async fn confirm_mechanical_state(
     profile: &CandidateProtocolProfile,
     cooldowns: &RuntimeCooldownPolicy,
     failure: MechanicalFailureSignal,
-    deadline: Instant,
-    cancellation: &tokio_util::sync::CancellationToken,
+    scope: &ExecutionScope,
 ) -> Result<Option<(AttemptFailure, ProviderClassificationFacts)>, Arc<str>> {
     let raw = match failure.class {
         CoreAttemptFailureClass::Connect
@@ -916,8 +982,7 @@ async fn confirm_mechanical_state(
     };
     let classified = classify_failure(&raw, connector_error_profile(profile)?);
     let facts = failure_facts(&classified);
-    let scope = ExecutionScope::new(deadline, cancellation.clone());
-    record_failure(store, permits.borrowed(), &classified, cooldowns, &scope)
+    record_failure(store, permits.borrowed(), &classified, cooldowns, scope)
         .await
         .map_err(|_| {
             failure.runtime_state_authority.fail();

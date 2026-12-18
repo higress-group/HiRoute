@@ -1,6 +1,6 @@
 //! Optional source evidence and stateless summary replay for native Responses.
 //! These facts never authorize a request or a candidate.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,10 @@ const HASH_BYTES: usize = 4 * 1024 * 1024;
 
 type Fingerprint = [u8; 32];
 type ItemKey = (ContextHoldKey, Fingerprint);
+
+mod local;
+mod store;
+use store::SharedReasoningScope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ReasoningSource {
@@ -77,53 +81,38 @@ impl ReasoningSource {
 }
 
 #[derive(Default)]
-pub(crate) struct ReasoningStore(Mutex<RetainedItems>);
+pub(crate) struct ReasoningStore {
+    items: Mutex<RetainedItems>,
+    redis: Option<Arc<crate::shared_redis::SharedRedis>>,
+    invalidation: std::sync::atomic::AtomicU64,
+}
 
 #[derive(Default)]
 struct RetainedItems {
-    order: VecDeque<ItemKey>,
-    // Conflicting deliveries in the same scope remain ambiguous until evicted.
-    sources: HashMap<ItemKey, Option<ReasoningSource>>,
+    order: BTreeMap<u64, ItemKey>,
+    sources: HashMap<ItemKey, CachedSource>,
+    clock: u64,
+    versions: HashMap<ContextHoldKey, (String, i64, Instant)>,
     scopes: HashMap<ContextHoldKey, usize>,
     pending: HashMap<ContextHoldKey, Vec<Arc<PendingReasoning>>>,
     pending_count: usize,
+}
+
+struct CachedSource {
+    source: Option<ReasoningSource>,
+    position: u64,
+    expires: Option<Instant>,
+    validity: Option<Arc<crate::server::remote::bundle::SharedStateIdentityKey>>,
+    proof: Arc<std::sync::atomic::AtomicBool>,
+    revoked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
 pub(crate) struct ReasoningOrigin {
     store: Arc<ReasoningStore>,
     scope: ContextHoldKey,
+    shared: Option<SharedReasoningScope>,
     source: ReasoningSource,
-}
-
-impl ReasoningOrigin {
-    fn record(&self, fingerprints: &[Fingerprint]) {
-        if fingerprints.is_empty() {
-            return;
-        }
-        let mut items = self.store.0.lock();
-        for fingerprint in fingerprints {
-            let key = (self.scope.clone(), *fingerprint);
-            if let Some(known) = items.sources.get_mut(&key) {
-                if *known != Some(self.source) {
-                    *known = None;
-                }
-                continue;
-            }
-            if items.order.len() == RETAINED_ITEMS {
-                let oldest = items.order.pop_front().expect("full reasoning store");
-                items.sources.remove(&oldest);
-                let count = items.scopes.get_mut(&oldest.0).expect("retained scope");
-                *count -= 1;
-                if *count == 0 {
-                    items.scopes.remove(&oldest.0);
-                }
-            }
-            *items.scopes.entry(self.scope.clone()).or_default() += 1;
-            items.order.push_back(key.clone());
-            items.sources.insert(key, Some(self.source));
-        }
-    }
 }
 
 struct PendingReasoning {
@@ -139,8 +128,16 @@ pub(crate) struct ReasoningDelivery {
 }
 
 impl ReasoningDelivery {
-    pub(crate) fn register(mut self) -> Self {
-        let mut items = self.origin.store.0.lock();
+    pub(crate) async fn register(mut self) -> Self {
+        self.origin
+            .store
+            .prepare_delivery(
+                &self.origin.scope,
+                self.origin.shared.as_ref(),
+                &self.pending.capture.items,
+            )
+            .await;
+        let mut items = self.origin.store.items.lock();
         if items.pending_count < MAX_PENDING_DELIVERIES {
             items
                 .pending
@@ -154,15 +151,23 @@ impl ReasoningDelivery {
         self
     }
 
-    pub(crate) fn confirm(self) {
-        self.origin.record(&self.pending.capture.items);
+    pub(crate) async fn confirm(self) {
+        self.origin
+            .store
+            .record(
+                &self.origin.scope,
+                self.origin.shared.as_ref(),
+                self.origin.source,
+                &self.pending.capture.items,
+            )
+            .await;
     }
 }
 
 impl Drop for ReasoningDelivery {
     fn drop(&mut self) {
         if self.registered {
-            let mut items = self.origin.store.0.lock();
+            let mut items = self.origin.store.items.lock();
             let pending = items
                 .pending
                 .get_mut(&self.origin.scope)
@@ -183,6 +188,8 @@ impl Drop for ReasoningDelivery {
 #[derive(Default)]
 pub struct ResponsesReasoningReplay {
     scope: Option<(Arc<ReasoningStore>, ContextHoldKey)>,
+    shared: Option<SharedReasoningScope>,
+    source_validities: Vec<(usize, SourceValidity)>,
     sources: Vec<(usize, ReasoningSource)>,
     stateless_mixed_source: bool,
     _memory: Option<Reservation>,
@@ -192,7 +199,38 @@ pub struct ResponsesReasoningReplay {
 pub(crate) struct ReasoningReplayProjection<'a> {
     sources: &'a [(usize, ReasoningSource)],
     target: Option<ReasoningSource>,
+    validities: &'a [(usize, SourceValidity)],
+    evidence_valid: bool,
     untracked_summary_ids: bool,
+    denied: bool,
+}
+
+#[derive(Clone)]
+struct SourceValidity {
+    expires: Option<Instant>,
+    identity: Option<Arc<crate::server::remote::bundle::SharedStateIdentityKey>>,
+    proof: Option<Arc<std::sync::atomic::AtomicBool>>,
+    revoked: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl SourceValidity {
+    fn revoked(&self) -> bool {
+        self.revoked
+            .as_ref()
+            .is_some_and(|proof| proof.load(std::sync::atomic::Ordering::Acquire))
+    }
+    fn valid(&self) -> bool {
+        !self.revoked()
+            && self
+                .proof
+                .as_ref()
+                .is_none_or(|proof| proof.load(std::sync::atomic::Ordering::Acquire))
+            && self.expires.is_none_or(|expiry| Instant::now() < expiry)
+            && self
+                .identity
+                .as_ref()
+                .is_none_or(|identity| identity.readable())
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -204,7 +242,7 @@ pub(crate) enum ReasoningReplayAction {
 
 impl ReasoningReplayProjection<'_> {
     pub(crate) fn is_empty(self) -> bool {
-        self.sources.is_empty() && !self.untracked_summary_ids
+        self.sources.is_empty() && !self.untracked_summary_ids && !self.denied
     }
 
     pub(crate) fn untracked_summary_ids(self) -> bool {
@@ -212,6 +250,22 @@ impl ReasoningReplayProjection<'_> {
     }
 
     pub(crate) fn action(self, index: usize) -> ReasoningReplayAction {
+        let validity = self
+            .validities
+            .binary_search_by_key(&index, |(index, _)| *index)
+            .ok()
+            .map(|position| &self.validities[position].1);
+        if self.denied || validity.is_some_and(SourceValidity::revoked) {
+            return ReasoningReplayAction::Foreign;
+        }
+        let valid = self.evidence_valid && validity.is_none_or(SourceValidity::valid);
+        if !valid {
+            return if self.untracked_summary_ids {
+                ReasoningReplayAction::PortableSummary
+            } else {
+                ReasoningReplayAction::Preserve
+            };
+        }
         match self
             .sources
             .binary_search_by_key(&index, |(index, _)| *index)
@@ -240,7 +294,7 @@ impl ResponsesReasoningReplay {
         {
             return Self::default();
         }
-        let Some(scope) = holds.digest_key().and_then(|key| {
+        let Some(scope) = holds.digest_key_for_request(authorized).and_then(|key| {
             ContextHoldKey::responses_reasoning(
                 authorized,
                 request.ingress_protocol,
@@ -253,6 +307,7 @@ impl ResponsesReasoningReplay {
         let capacity = request.responses_reasoning_history.len().min(REQUEST_ITEMS);
         let mut result = Self {
             scope: Some((Arc::clone(store), scope.clone())),
+            shared: SharedReasoningScope::capture(authorized, identity),
             stateless_mixed_source: capacity != 0
                 && request
                     .responses_options
@@ -269,19 +324,17 @@ impl ResponsesReasoningReplay {
             ..Self::default()
         };
         if capacity == 0 {
+            store
+                .lookup(&scope, result.shared.as_ref(), &[], deadline)
+                .await;
             return result;
-        }
-        {
-            let items = store.0.lock();
-            if !items.scopes.contains_key(&scope) && !items.pending.contains_key(&scope) {
-                return result;
-            }
         }
         let Some(layout) = request.native_history_layout() else {
             return result;
         };
-        let bytes_per_item =
-            size_of::<(usize, Fingerprint)>() + size_of::<(usize, ReasoningSource)>();
+        let bytes_per_item = size_of::<(usize, Fingerprint)>()
+            + size_of::<(usize, ReasoningSource)>()
+            + size_of::<(usize, SourceValidity)>();
         let Ok(memory) = replay
             .budget()
             .reserve(MemoryRole::ModelIrBacking, capacity * bytes_per_item)
@@ -315,7 +368,7 @@ impl ResponsesReasoningReplay {
                 }),
         );
         let mut pending = store
-            .0
+            .items
             .lock()
             .pending
             .get(&scope)
@@ -344,25 +397,32 @@ impl ResponsesReasoningReplay {
             .await;
             pending.retain(|delivery| !delivery.finished.is_cancelled());
         }
-        {
-            let items = store.0.lock();
-            result.sources.reserve_exact(fingerprints.len());
-            result.sources.extend(
-                fingerprints
-                    .into_iter()
-                    .rev()
-                    .filter_map(|(index, digest)| {
-                        if pending
-                            .iter()
-                            .any(|delivery| delivery.capture.items.binary_search(&digest).is_ok())
-                        {
-                            return None;
-                        }
-                        let source = (*items.sources.get(&(scope.clone(), digest))?)?;
-                        Some((index, source))
-                    }),
-            );
-        }
+        let known = store
+            .lookup(
+                &scope,
+                result.shared.as_ref(),
+                &fingerprints
+                    .iter()
+                    .map(|(_, digest)| *digest)
+                    .collect::<Vec<_>>(),
+                deadline,
+            )
+            .await;
+        result.source_validities = store.projection_validities(&scope, &fingerprints, &known);
+        result.sources.reserve_exact(fingerprints.len());
+        result
+            .sources
+            .extend(fingerprints.into_iter().zip(known).rev().filter_map(
+                |((index, digest), source)| {
+                    if pending
+                        .iter()
+                        .any(|delivery| delivery.capture.items.binary_search(&digest).is_ok())
+                    {
+                        return None;
+                    }
+                    source.map(|source| (index, source))
+                },
+            ));
         if result.sources.is_empty() {
             result.sources = Vec::new();
         } else {
@@ -371,8 +431,44 @@ impl ResponsesReasoningReplay {
         result
     }
 
+    #[cfg(test)]
+    pub(crate) fn expired_for_test() -> Self {
+        Self {
+            sources: vec![(
+                0,
+                ReasoningSource {
+                    identity: [1; 32],
+                    openai_responses: false,
+                },
+            )],
+            source_validities: vec![(
+                0,
+                SourceValidity {
+                    expires: Some(Instant::now()),
+                    identity: None,
+                    proof: None,
+                    revoked: None,
+                },
+            )],
+            stateless_mixed_source: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn projection_valid(&self) -> bool {
+        self.source_validities
+            .iter()
+            .all(|(_, validity)| validity.valid())
+            && self.shared.as_ref().is_none_or(|scope| !scope.is_revoked())
+    }
+
     pub(crate) fn can_project(&self) -> bool {
-        !self.sources.is_empty() || self.stateless_mixed_source
+        !self.sources.is_empty()
+            || self.stateless_mixed_source
+            || self
+                .shared
+                .as_ref()
+                .is_some_and(SharedReasoningScope::is_revoked)
     }
 
     pub(crate) fn project(
@@ -386,7 +482,15 @@ impl ResponsesReasoningReplay {
         ReasoningReplayProjection {
             sources: &self.sources,
             target: Some(target),
+            validities: &self.source_validities,
+            // Each captured source owns its live, scope-specific proof. A
+            // different session's cache invalidation cannot demote this fact.
+            evidence_valid: true,
             untracked_summary_ids: self.stateless_mixed_source && target.openai_responses,
+            denied: self
+                .shared
+                .as_ref()
+                .is_some_and(SharedReasoningScope::is_revoked),
         }
     }
 
@@ -398,6 +502,7 @@ impl ResponsesReasoningReplay {
         Some(ReasoningOrigin {
             store: Arc::clone(store),
             scope: scope.clone(),
+            shared: self.shared.clone(),
             source: source(),
         })
     }
@@ -527,6 +632,230 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn synchronization_clears_reasoning_and_revokes_captured_proofs() {
+        let store = ReasoningStore::default();
+        let scope = ContextHoldKey::for_runtime_test(249);
+        let fingerprint = [9; 32];
+        let source = ReasoningSource {
+            identity: [7; 32],
+            openai_responses: false,
+        };
+        store
+            .items
+            .lock()
+            .record(&scope, &[fingerprint], Some(source), None, None);
+        let (proof, revoked) = {
+            let items = store.items.lock();
+            let entry = items.sources.get(&(scope.clone(), fingerprint)).unwrap();
+            (entry.proof.clone(), entry.revoked.clone())
+        };
+        store.clear_local_mirrors();
+        assert!(store.items.lock().sources.is_empty());
+        assert!(!proof.load(std::sync::atomic::Ordering::Acquire));
+        assert!(revoked.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn another_session_revocation_preserves_a_captured_foreign_source_projection() {
+        let store = Arc::new(ReasoningStore::default());
+        let a = ContextHoldKey::for_runtime_test(246);
+        let b = ContextHoldKey::for_runtime_test(247);
+        let source = ReasoningSource {
+            identity: [7; 32],
+            openai_responses: false,
+        };
+        let target = ReasoningSource {
+            identity: [8; 32],
+            openai_responses: false,
+        };
+        let fingerprint = [9; 32];
+        store
+            .items
+            .lock()
+            .record(&b, &[fingerprint], Some(source), None, None);
+        let validities = store.projection_validities(&b, &[(0, fingerprint)], &[Some(source)]);
+        let replay = ResponsesReasoningReplay {
+            scope: Some((store.clone(), b)),
+            sources: vec![(0, source)],
+            source_validities: validities,
+            ..Default::default()
+        };
+        assert!(matches!(
+            replay.project(|| target).action(0),
+            ReasoningReplayAction::Foreign
+        ));
+        // Match the Store's confirmed-revocation path without requiring Redis.
+        store
+            .invalidation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        store.items.lock().revoke_scope(&a);
+        assert!(replay.projection_valid());
+        assert!(
+            matches!(
+                replay.project(|| target).action(0),
+                ReasoningReplayAction::Foreign
+            ),
+            "an unrelated session cannot downgrade a valid foreign-source proof to unknown/preserve"
+        );
+    }
+
+    #[test]
+    fn explicit_scope_denial_cleans_provider_state_but_ordinary_unknown_stays_native() {
+        let body = json!({"model":"route","input":[
+            {"role":"user","content":"before"},
+            {"type":"reasoning","id":"rs_deleted","encrypted_content":"deleted-cipher","summary":[]},
+            {"type":"reasoning","id":"rs_portable","summary":[{"type":"summary_text","text":"portable context"}]},
+            {"role":"user","content":"after"}
+        ]});
+        let request = decode_ingress_request(IngressProtocol::Responses, &body).unwrap();
+        let mut profile = CandidateProtocolProfile::exact_portable_path(
+            IngressProtocol::Responses,
+            IngressProtocol::Responses,
+            "fixture",
+            fixed_reasoning("fixture"),
+        );
+        profile.capability.native_provider_state = NativeProviderStateEmission::Native;
+        profile.capability.request.provider_state = Fidelity::Exact;
+        profile.capability.response.provider_state = Fidelity::Exact;
+        let target = ReasoningSource::for_profile(
+            &profile,
+            "https://native.invalid/v1/responses",
+            "credential",
+        );
+        let shared = SharedReasoningScope::for_test("deleted-scope");
+        let replay = ResponsesReasoningReplay {
+            shared: Some(shared.clone()),
+            ..Default::default()
+        };
+        let native = project_candidate_request_template_with_history(
+            &request,
+            &profile,
+            None,
+            replay.project(|| target),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&native.bytes).unwrap()["input"],
+            body["input"]
+        );
+        shared.deny();
+        assert!(
+            !replay.can_project(),
+            "expired or conflicting evidence alone retains ordinary unknown-source semantics"
+        );
+        shared.revoke();
+        assert!(replay.can_project());
+        let cleaned = project_candidate_request_template_with_history(
+            &request,
+            &profile,
+            None,
+            replay.project(|| target),
+            None,
+        )
+        .unwrap();
+        let value: Value = serde_json::from_slice(&cleaned.bytes).unwrap();
+        let text = value.to_string();
+        assert!(
+            !text.contains("deleted-cipher")
+                && !text.contains("rs_deleted")
+                && !text.contains("rs_portable")
+        );
+        assert!(text.contains("portable context"));
+        assert_eq!(value["input"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn revoked_scope_proof_cleans_an_existing_projection_without_revoking_another_scope() {
+        let store = ReasoningStore::default();
+        let a = ContextHoldKey::for_runtime_test(241);
+        let b = ContextHoldKey::for_runtime_test(242);
+        let source = ReasoningSource {
+            identity: [7; 32],
+            openai_responses: false,
+        };
+        let fingerprint = [9; 32];
+        {
+            let mut items = store.items.lock();
+            items.record(&a, &[fingerprint], Some(source), None, None);
+            items.record(&b, &[fingerprint], Some(source), None, None);
+        }
+        let known = [(0, fingerprint)];
+        let a_valid = store.projection_validities(&a, &known, &[Some(source)]);
+        let b_valid = store.projection_validities(&b, &known, &[Some(source)]);
+        let sources = [(0, source)];
+        store.items.lock().revoke_scope(&a);
+        let revoked = ReasoningReplayProjection {
+            sources: &sources,
+            target: Some(source),
+            validities: &a_valid,
+            evidence_valid: true,
+            ..Default::default()
+        };
+        let unrelated = ReasoningReplayProjection {
+            validities: &b_valid,
+            ..revoked
+        };
+        assert!(matches!(revoked.action(0), ReasoningReplayAction::Foreign));
+        assert!(matches!(
+            unrelated.action(0),
+            ReasoningReplayAction::Preserve
+        ));
+        store.items.lock().clear_scope(&b);
+        assert!(
+            matches!(unrelated.action(0), ReasoningReplayAction::Preserve),
+            "ordinary unknown-source fallback retains its released meaning"
+        );
+    }
+
+    #[test]
+    fn expired_proof_keeps_stateless_summary_handling_and_current_source_proof() {
+        let current = ReasoningSource {
+            identity: [2; 32],
+            openai_responses: true,
+        };
+        let replay = ResponsesReasoningReplay {
+            sources: vec![
+                (
+                    0,
+                    ReasoningSource {
+                        identity: [1; 32],
+                        openai_responses: false,
+                    },
+                ),
+                (1, current),
+            ],
+            source_validities: vec![(
+                0,
+                SourceValidity {
+                    expires: Some(Instant::now()),
+                    identity: None,
+                    proof: None,
+                    revoked: None,
+                },
+            )],
+            stateless_mixed_source: true,
+            ..Default::default()
+        };
+        assert!(!replay.projection_valid());
+        let projection = replay.project(|| current);
+        assert!(matches!(
+            projection.action(0),
+            ReasoningReplayAction::PortableSummary
+        ));
+        assert!(matches!(
+            projection.action(1),
+            ReasoningReplayAction::Preserve
+        ));
+        let expired = ResponsesReasoningReplay::expired_for_test();
+        assert!(!expired.projection_valid());
+        assert!(matches!(
+            expired.project(|| current).action(0),
+            ReasoningReplayAction::PortableSummary
+        ));
+    }
+
+    #[test]
     fn stateless_openai_replay_keeps_old_summaries_without_resolving_old_ids() {
         let body = json!({
             "model": "route", "store": false, "stream": true,
@@ -598,3 +927,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod native_tests;

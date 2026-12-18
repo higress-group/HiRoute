@@ -88,6 +88,18 @@ fn decode_request_fields(
         IngressProtocol::Messages => decode_messages(context, body),
     }?;
     request.native_only = context.native_only.get();
+    if protocol == IngressProtocol::ChatCompletions {
+        // Check after decoding all nested fields. Sampling cannot excuse an
+        // unknown message, tool, stream option or other native extension.
+        let controls = [(body.get("temperature"), 2.0), (body.get("top_p"), 1.0)];
+        if controls.iter().any(|(value, _)| value.is_some()) {
+            request.native_only_for_chat_sampling = !request.native_only
+                && controls.into_iter().all(|(value, max)| {
+                    value.is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=max).contains(&n)))
+                });
+            request.native_only = true;
+        }
+    }
     request.responses_client_tool_search = context.client_tool_search.get();
     Ok(request)
 }
@@ -240,6 +252,7 @@ fn decode_responses(
     Ok(ModelRequestIRV1 {
         native_body: None,
         native_only: false,
+        native_only_for_chat_sampling: false,
         responses_client_tool_search: false,
         native_history: Some(native_history),
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),
@@ -286,6 +299,8 @@ fn decode_chat(context: &DecodeContext, body: &Value) -> Result<ModelRequestIRV1
             "reasoning_effort",
             "max_tokens",
             "max_completion_tokens",
+            "temperature",
+            "top_p",
             "stream_options",
         ],
         "chat request",
@@ -320,6 +335,7 @@ fn decode_chat(context: &DecodeContext, body: &Value) -> Result<ModelRequestIRV1
     Ok(ModelRequestIRV1 {
         native_body: None,
         native_only: false,
+        native_only_for_chat_sampling: false,
         responses_client_tool_search: false,
         native_history: Some(native_history),
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),
@@ -616,6 +632,7 @@ fn decode_messages(
     Ok(ModelRequestIRV1 {
         native_body: None,
         native_only: false,
+        native_only_for_chat_sampling: false,
         responses_client_tool_search: false,
         native_history: Some(native_history),
         schema_version: MODEL_REQUEST_IR_SCHEMA.into(),

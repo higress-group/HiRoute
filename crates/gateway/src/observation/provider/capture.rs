@@ -72,6 +72,11 @@ pub(super) struct PreparedNativeCapture {
 }
 
 enum CaptureJob {
+    Preview {
+        id: u64,
+        next: bytes::Bytes,
+        reply: tokio::sync::oneshot::Sender<Option<PreparedCanonicalOutput>>,
+    },
     Begin {
         id: u64,
         request: RequestObservation,
@@ -103,6 +108,22 @@ enum CaptureJob {
     Wake,
 }
 
+pub(crate) struct PreparedCanonicalOutput {
+    pub(crate) events: Vec<crate::server::core_runtime::model_ir::ModelStreamEventV1>,
+    _reservation: CaptureReservation,
+}
+
+impl PreparedCanonicalOutput {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        Vec<crate::server::core_runtime::model_ir::ModelStreamEventV1>,
+        CaptureReservation,
+    ) {
+        (self.events, self._reservation)
+    }
+}
+
 enum CapturedNativeEvent {
     Head(u16),
     Body(Vec<u8>),
@@ -131,6 +152,18 @@ impl CaptureStatus {
 }
 
 impl CanonicalCaptureProducer {
+    pub(in crate::server::core_runtime::observation) fn is_idle(&self) -> bool {
+        self.shared
+            .get()
+            .and_then(Option::as_ref)
+            .is_none_or(|shared| {
+                shared
+                    .budget
+                    .snapshot()
+                    .is_ok_and(|snapshot| snapshot.live == 0)
+            })
+    }
+
     pub(in crate::server::core_runtime::observation) fn new(
         enabled: bool,
         capacity_bytes: usize,
@@ -443,6 +476,7 @@ fn job_id(job: &CaptureJob) -> Option<u64> {
         CaptureJob::Begin { id, .. }
         | CaptureJob::Native { id, .. }
         | CaptureJob::Accepted { id, .. } => Some(*id),
+        CaptureJob::Preview { .. } => None,
         CaptureJob::Wake => None,
     }
 }
@@ -453,6 +487,16 @@ fn process_job(
     budget: &StreamBudget,
 ) {
     match job {
+        CaptureJob::Preview { id, next, reply } => {
+            if reply.is_closed() {
+                return;
+            }
+            let output = states
+                .get(&id)
+                .filter(|state| !state.status.failed.load(Ordering::Acquire))
+                .and_then(|state| state.tracker.preview_output(&next));
+            let _ = reply.send(output);
+        }
         CaptureJob::Begin {
             id,
             request,
@@ -610,6 +654,33 @@ fn abort_capture(request: &RequestObservation, attempt: &AttemptObservation, rea
 }
 
 impl RequestObservation {
+    pub(crate) fn agent_turn_hop_unconfirmed(&self) {
+        if let Some((store, ticket)) = self.inner.agent_turn_output.get() {
+            store.mark_output_partial(ticket);
+        }
+    }
+    pub(crate) async fn prepare_agent_turn_output(
+        &self,
+        next: bytes::Bytes,
+        scope: &crate::ports::ExecutionScope,
+    ) -> Option<PreparedCanonicalOutput> {
+        let capture = self.response_capture()?;
+        if capture.failure_reason().is_some() {
+            return None;
+        }
+        let (reply, received) = tokio::sync::oneshot::channel();
+        capture
+            .shared
+            .sender
+            .try_send(Box::new(CaptureJob::Preview {
+                id: capture.id,
+                next,
+                reply,
+            }))
+            .ok()?;
+        scope.run(received).await.ok()?.ok()?
+    }
+
     pub(in crate::server::core_runtime::observation) fn begin_response_capture(
         &self,
         stable_binding_id: &str,
@@ -649,9 +720,32 @@ impl RequestObservation {
     }
 
     pub(in crate::server::core_runtime::observation) fn clear_response_capture(&self) {
-        if self.inner.agent_turn_output.get().is_none() {
+        if self.inner.agent_turn_output.get().is_none() && self.inner.hold_response.get().is_none()
+        {
             self.lock_state().response_capture = None;
         }
+    }
+
+    pub(crate) async fn finish_hold_response(
+        &self,
+    ) -> Option<crate::agent_turn_history::boundary::BoundaryEvidence> {
+        let (proof, _) = self.inner.hold_response.get()?;
+        let capture = self.lock_state().response_capture.clone()?;
+        capture.cancel_unless_terminal("context_hold_response_incomplete");
+        let drained = tokio::time::timeout(Duration::from_millis(250), async {
+            loop {
+                let notified = capture.status.completion.notified();
+                if capture.status.finished.load(Ordering::Acquire) {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await;
+        if drained.is_err() || capture.failure_reason().is_some() {
+            return None;
+        }
+        proof.lock().ok()?.evidence()
     }
 
     pub(crate) async fn finish_agent_turn_output(

@@ -66,7 +66,22 @@ impl RequestObservation {
             process_live_bytes: r.process_live_bytes as u64,
             process_limit_bytes: r.process_limit_bytes as u64,
         });
-        let attempt_started = self.lock_state().next_attempt_ordinal > 1;
+        let attempt_started = {
+            let mut state = self.lock_state();
+            let attempt_started = state.next_attempt_ordinal > 1;
+            if !attempt_started && !state.request_finished {
+                let code = failure_code(error, reason);
+                if terminal {
+                    if code != "other" || state.pre_attempt_failure_reason.is_none() {
+                        state.pre_attempt_failure_reason = Some(code);
+                    }
+                } else {
+                    state.candidate_preparation_failure_hint = Some(code);
+                    state.pre_attempt_failure_reason = Some(code);
+                }
+            }
+            attempt_started
+        };
         let failure = RequestExecutionFailure {
             request_token: self.inner.request_token,
             source,
@@ -81,6 +96,41 @@ impl RequestObservation {
         } else {
             DiagnosticEvent::AttemptPreparationFailure(failure)
         });
+    }
+}
+
+fn failure_code(error: &GatewayExecutionError, reason: Reason) -> &'static str {
+    match error {
+        GatewayExecutionError::PreexchangeAttemptDeadline
+        | GatewayExecutionError::Attempt(AttemptError::DeadlineExceeded) => {
+            return "attempt_deadline";
+        }
+        GatewayExecutionError::Provider(error)
+        | GatewayExecutionError::ProviderTerminalRelease(error) => match error.as_ref() {
+            "proxy_dns_failed" => return "proxy_dns_failed",
+            "credential_unavailable"
+            | "credential_exhausted"
+            | "credential_disabled"
+            | "managed_source_disabled"
+            | "managed_key_disabled" => return "credential_unavailable",
+            _ => {}
+        },
+        _ => {}
+    }
+    match reason {
+        Reason::MemoryBudgetExceeded => "memory_budget_exceeded",
+        Reason::BodyLimitExceeded => "body_limit_exceeded",
+        Reason::InvalidBodyState => "invalid_body_state",
+        Reason::InvalidMetadata => "invalid_metadata",
+        Reason::Unsupported => "unsupported",
+        Reason::Deadline => "deadline",
+        Reason::CleanupTimeout => "cleanup_timeout",
+        Reason::OperationPanic => "operation_panic",
+        Reason::ProviderProtocol => "provider_protocol",
+        Reason::ProviderAuthority => "provider_authority",
+        Reason::ProviderRuntimeState => "runtime_state_authority_failed",
+        Reason::ProviderDns => "dns_failed",
+        Reason::Cancelled | Reason::Other => "other",
     }
 }
 

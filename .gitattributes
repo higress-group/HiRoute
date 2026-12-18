@@ -2,3 +2,4 @@
 # checkout bytes on Windows and Unix. Binary detection remains automatic.
 * text=auto eol=lf
 *.patch -text
+crates/control-protocol/samples/**/*.pb binary

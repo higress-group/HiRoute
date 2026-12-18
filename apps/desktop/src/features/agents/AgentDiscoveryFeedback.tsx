@@ -2,12 +2,20 @@ import { UiIcon } from '../../ui';
 import { agentDiscoveryState } from './discovery';
 import type { Agent } from './types';
 
-export function AgentDiscoveryFeedback({ agent, language, scanning, onScan }: {
+export function AgentDiscoveryFeedback({ agent, language, scanning, workstationReview = false, onScan }: {
   agent: Agent; language: 'zh' | 'en'; scanning: boolean; onScan: () => void;
+  workstationReview?: boolean;
 }) {
+  const text = (zh: string, en: string) => language === 'zh' ? zh : en;
+  if (workstationReview) return <div className="callout" data-agent-discovery="unknown">
+    <UiIcon name="info" /><div>
+      <strong>{text('本机配置发现', 'Native configuration discovery')}</strong>
+      <p>{text('此处无法确认工作站上的 Agent 配置。请在工作站上扫描。', 'Workstation configuration is unverified. Scan on the workstation.')}</p>
+      <button className="btn" type="button" disabled>{text('重新扫描', 'Scan again')}</button>
+    </div>
+  </div>;
   const state = agentDiscoveryState(agent);
   if (state === 'detected' || (!agent.status_error && ['not_found_in_scope', 'executable_not_runnable', 'executable_probe_unavailable'].includes(agent.configuration_state))) return null;
-  const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   const reason = agent.status_error;
   const detail = reason === 'AGENT_PROFILE_PATH_INVALID'
     ? text('配置目录无效，需要本机目录的绝对路径。请更改所选目录。', 'The configuration directory is invalid. Select an absolute local directory path.')

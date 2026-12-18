@@ -207,7 +207,7 @@ pub fn accounted_acknowledgement(record: &ObservationRecord) -> ObservationAckV2
     }
 }
 
-pub(super) fn receiver_unavailable_nack(
+pub(in super::super) fn receiver_unavailable_nack(
     record: &ObservationRecord,
     retryable: bool,
 ) -> Box<ObservationNackV1> {

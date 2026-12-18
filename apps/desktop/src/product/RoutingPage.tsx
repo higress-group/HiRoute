@@ -1,6 +1,7 @@
 import type { ModelRouteRequest } from '../features/models/model-route';
-import { TrialAgentMapping } from '../features/trial/TrialAgentMapping';
-import { Dialog } from '../ui';
+import type { TrialMapping } from '../features/trial/model';
+import { TrialAgentChoice, TrialAgentMapping } from '../features/trial/TrialAgentMapping';
+import { Dialog, Disclosure } from '../ui';
 import { trustLevelLabel } from '../features/trust/levels';
 import { randomId } from '../random-id.ts';
 import type { OpenDecisionConnection } from '../features/decision-services/presentation';
@@ -13,7 +14,7 @@ import { ProductPage, UiIcon } from '../ui';
 import type { DesktopOperation, DesktopSnapshot } from './home-projections';
 import type { AgentModelSelection } from '../features/agents/types';
 import { agentModelPlanIds } from '../features/agents/status';
-import { agentBrand, agentDisplayName } from '../features/agents/ecosystems';
+import { agentBrand, agentDisplayName, agentEcosystem } from '../features/agents/ecosystems';
 import { routingEditorEntries } from '../routing-editor-entries';
 
 export type RoutingEditorIntent = { key: string; plan?: Plan; draft?: Draft; staleDraft?: boolean; initialBindingId?: string; initialModelRoute?: ModelRouteRequest; initialContent?: Editor; saveInitialDraft?: boolean; editingMemory?: PlanEditorMemory; initialView?: 'configuration' | 'performance'; initialDivisionBranch?: string };
@@ -29,16 +30,22 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
   const text = (cn: string, en: string) => language === 'zh' ? cn : en;
   const [editor, setEditor] = useState<RoutingEditorIntent | null>(() => initialEditor ? { ...initialEditor, editingMemory: {} } : null);
   const [associations, setAssociations] = useState<{ planId: string; revision: number; status: 'loading' | 'ready' | 'error'; complete?: boolean; agents?: { agent_id: string; current_selection: AgentModelSelection | null }[] } | null>(null);
+  const management = snapshot?.service.daemon_role === 'management';
+  const workstationAgentsAvailable = Boolean(snapshot && !management);
+  const publishedNotice = management
+    ? text('路由已发布。', 'Route published.')
+    : text('更改已发布，新请求将使用当前路由。', 'Changes published. New requests will use this routing.');
   const associationPlanId = editor?.plan?.agent_plan_id;
   useEffect(() => {
-    if (!active || !associationPlanId) { setAssociations(null); return; }
+    if (!active || !associationPlanId || !workstationAgentsAvailable) { setAssociations(null); return; }
     let current = true;
     setAssociations({ planId: associationPlanId, revision: refreshVersion, status: 'loading' });
     void invoke<{ complete: boolean; agents: { agent_id: string; current_selection: AgentModelSelection | null }[] }>('agent_model_associations')
       .then(value => { if (current) setAssociations({ planId: associationPlanId, revision: refreshVersion, status: 'ready', ...value }); })
       .catch(() => { if (current) setAssociations({ planId: associationPlanId, revision: refreshVersion, status: 'error' }); });
     return () => { current = false; };
-  }, [active, associationPlanId, refreshVersion]);
+  }, [active, associationPlanId, workstationAgentsAvailable, refreshVersion]);
+  const [mappingChoice, setMappingChoice] = useState<TrialMapping>({ agentId: '', presets: [] });
   const [mappingPlan, setMappingPlan] = useState<Plan | null>(null);
   useEffect(() => { if (!active) setMappingPlan(null); }, [active]);
   const [dirty, setDirty] = useState(false);
@@ -55,6 +62,8 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
   const planEditor = useRef<PlanEditorHandle>(null);
   const plans = snapshot?.catalog.plans ?? [];
   const drafts = snapshot?.catalog.drafts ?? [];
+  const restoreName = snapshot?.restore_names.find(item => item.plan_id === associationPlanId);
+  const canRestoreName = !!restoreName;
   const mutable = mutationAllowed && !!snapshot?.trusted_authority && snapshot.service.mutation_available;
   const modes = { custom_branches: text('自定义分支', 'Custom branches'), fixed_model: text('固定模型', 'Fixed model'), smart_saving: text('按难度分流', 'Difficulty routing'), free_first: text('免费优先', 'Free first') };
   const entries: RoutingEditorIntent[] = routingEditorEntries(plans, drafts);
@@ -88,7 +97,7 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
     setPendingPersistence(null);
     setPersistedNotice(pendingPersistence.action === 'save_draft'
       ? text('草稿已保存，可以继续编辑或发布。', 'Draft saved. Continue editing or publish.')
-      : text('更改已发布，新请求将使用当前路由。', 'Changes published. New requests will use this routing.'));
+      : publishedNotice);
   }, [operation, pendingPersistence, snapshot]);
   useEffect(() => {
     if (!pendingPersistence?.operationId || operation?.operation_id !== pendingPersistence.operationId) return;
@@ -118,6 +127,7 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
     setShowList(false);
   }
   async function restore(planId: string) {
+    if (!canRestoreName || busy || localBusy || !mutable) return;
     setLocalBusy(true); setError('');
     try {
       const result = await invoke<{ operation: DesktopOperation | null }>('preview_restore_name', { input: { plan_id: planId, language } });
@@ -145,7 +155,7 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
     const isAllowed = agentModelPlanIds(model).includes(editor.plan!.agent_plan_id);
     return isDefault || isAllowed ? [{ id: agent.agent_id, name: agentDisplayName(agent.agent_id, language), brand: agentBrand(agent.agent_id), isDefault }] : [];
   }) : [];
-  const usedByState = !associationCurrent || associationCurrent.status === 'loading' ? 'loading'
+  const usedByState = management ? 'workstation' : !associationCurrent || associationCurrent.status === 'loading' ? 'loading'
     : associationCurrent.status === 'error' ? 'unavailable' : associationCurrent.complete ? 'complete' : 'partial';
   const pageLocked = busy || localBusy || editorBusy || !mutable;
   const pageActions = creating ? <>
@@ -153,7 +163,7 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
     <button className="btn" type="button" disabled={pageLocked} onClick={() => void planEditor.current?.saveDraft()}>{text('保存草稿', 'Save draft')}</button>
     <button className="btn btn-primary" type="button" disabled={pageLocked || !publicationReady} onClick={() => void planEditor.current?.publish()}>{editor?.initialModelRoute ? text('保存并创建', 'Save and create') : text('启用', 'Enable')}</button>
   </> : entries.length ? <>
-    {editor?.plan?.head.status === 'enabled' && <button className="btn" type="button" disabled={pageLocked} onClick={() => setMappingPlan(editor.plan!)}>{text('映射 Agent', 'Map an Agent')}</button>}
+    {editor?.plan?.head.status === 'enabled' && <button className="btn" type="button" disabled={!management && pageLocked} onClick={() => { setMappingChoice({ agentId: '', presets: [] }); setMappingPlan(editor.plan!); }}>{text('映射 Agent', 'Map an Agent')}</button>}
     <button className="btn btn-primary" disabled={busy || localBusy || !mutable} onClick={event => void newRoute(event.currentTarget)}><UiIcon name="plus" />{text('新建智能路由', 'New smart routing')}</button>
   </> : undefined;
   const closeEditor = () => {
@@ -168,13 +178,13 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
   };
   const editorView = editor ? <div className="detail-fieldset">
     {editor.staleDraft && <div className="callout warn" role="status"><UiIcon name="warning" /><div><strong>{text('这是基于旧版本的草稿', 'This draft is based on an older version')}</strong><p>{text('当前生效路由已单独显示在列表中。保留此草稿供查看；如需继续，请先读取当前配置再重新编辑。', 'The active route is listed separately. This draft is retained for inspection; reload the current route before editing further.')}</p></div></div>}
-    <PlanEditor ref={planEditor} mutable={mutable && !busy && !localBusy} key={`${editor.key}:${editor.draft?.revision ?? editor.plan?.head.head_revision ?? 'new'}`} creating={creating} plan={editor.plan} draft={editor.draft} initialBindingId={editor.initialBindingId} initialModelRoute={editor.initialModelRoute} initialView={editor.initialView} initialDivisionBranch={editor.initialDivisionBranch} initialContent={editor.initialContent} saveInitialDraft={editor.saveInitialDraft} onCreateDraft={async initialContent => {
+    <PlanEditor ref={planEditor} mutable={mutable && !busy && !localBusy} key={`${editor.key}:${editor.draft?.revision ?? editor.plan?.head.head_revision ?? 'new'}`} creating={creating} plan={editor.plan} draft={editor.draft} initialBindingId={editor.initialBindingId} initialModelRoute={editor.initialModelRoute} initialView={editor.initialView} initialDivisionBranch={editor.initialDivisionBranch} allowLocalWorkers={workstationAgentsAvailable} initialContent={editor.initialContent} saveInitialDraft={editor.saveInitialDraft} onCreateDraft={async initialContent => {
       if (busy || localBusy || editorBusy || !mutable) return false;
       if (dirty && !(await requestEditorReplacement('routing'))) return false;
       returnEditor.current = editor; setPendingPersistence(null); setPersistedNotice(''); setDirty(false); setShowList(false);
       setEditor({ key: randomId(), initialContent, editingMemory: {} });
       return true;
-    }} editingMemory={editor.editingMemory} language={language} active={active} refreshVersion={refreshVersion} usedBy={usedBy} usedByState={usedByState} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onOpenServices={onOpenServices} onDirty={next => { setDirty(next); if (next) setPersistedNotice(''); }} onEdit={() => setPendingPersistence(null)} onBusyChange={setEditorBusy} onPublicationReady={setPublicationReady} onOperation={onOperation} onPersisted={(next, action, identity, submitted) => { setPendingPersistence(next ? null : { action, identity, operationId: submitted?.operation_id ?? null }); if (next) { returnEditor.current = null; setEditor(current => ({ ...next, editingMemory: current?.editingMemory ?? {} })); setDirty(false); setPersistedNotice(action === 'save_draft' ? text('草稿已保存，可以继续编辑或发布。', 'Draft saved. Continue editing or publish.') : text('更改已发布，新请求将使用当前路由。', 'Changes published. New requests will use this routing.')); } }} onDone={onRefresh} onClose={closeEditor} />
+    }} editingMemory={editor.editingMemory} language={language} active={active} refreshVersion={refreshVersion} usedBy={usedBy} usedByState={usedByState} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onOpenServices={onOpenServices} onDirty={next => { setDirty(next); if (next) setPersistedNotice(''); }} onEdit={() => setPendingPersistence(null)} onBusyChange={setEditorBusy} onPublicationReady={setPublicationReady} onOperation={onOperation} onPersisted={(next, action, identity, submitted) => { setPendingPersistence(next ? null : { action, identity, operationId: submitted?.operation_id ?? null }); if (next) { returnEditor.current = null; setEditor(current => ({ ...next, editingMemory: current?.editingMemory ?? {} })); setDirty(false); setPersistedNotice(action === 'save_draft' ? text('草稿已保存，可以继续编辑或发布。', 'Draft saved. Continue editing or publish.') : publishedNotice); } }} onDone={onRefresh} onClose={closeEditor} />
   </div> : null;
   return <ProductPage
     title={creating ? text('新建智能路由', 'New smart routing') : text('智能路由', 'Smart routing')}
@@ -188,7 +198,24 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
     {loading && <div className="empty-state" role="status"><div><span className="oc-spinner" /><p>{text('正在读取路由…', 'Reading routes…')}</p></div></div>}
     {!!snapshot?.catalog_error && <div className="callout warn" role="alert"><UiIcon name="warning" /><span>{text('暂时无法刷新路由，当前编辑仍会保留。', 'Unable to refresh routes. Your edits remain available.')}</span><button className="btn" type="button" onClick={() => void onRefresh()}>{text('重试', 'Retry')}</button></div>}
     {!loading && !mutable && snapshot && <div className="callout warn"><UiIcon name="warning" /><div><strong>{text('路由可以查看，暂时不能修改', 'Routes are viewable but cannot be changed')}</strong><p>{text('当前连接暂时不能提交修改。请恢复连接或刷新状态后再保存。', 'The current connection cannot submit changes. Restore the connection or refresh its status before saving.')}</p></div></div>}
-    {mappingPlan && <Dialog open title={text('映射 Agent', 'Map an Agent')} closeLabel={text('关闭', 'Close')} onClose={() => setMappingPlan(null)}><TrialAgentMapping plan={mappingPlan} language={language} mutable={mutable} onOperation={value => onOperation({ ...value, safe_error_code: null })} onChanged={() => void onRefresh()} onOpenAgent={onOpenAgent} onOpenSessions={onOpenSessions} /></Dialog>}
+    {mappingPlan && <Dialog open title={text('映射 Agent', 'Map an Agent')} closeLabel={text('关闭', 'Close')} onClose={() => setMappingPlan(null)}>
+      {workstationAgentsAvailable
+        ? <TrialAgentMapping plan={mappingPlan} language={language} mutable={mutable} onOperation={value => onOperation({ ...value, safe_error_code: null })} onChanged={() => void onRefresh()} onOpenAgent={onOpenAgent} onOpenSessions={onOpenSessions} />
+        : <section className="trial-mapping">
+          <p className="trial-mapping-note">{mappingPlan.desired.display_name}</p>
+          <TrialAgentChoice inspectOnly value={mappingChoice} onChange={setMappingChoice} language={language} />
+          <Disclosure className="native-details" label={text('检查映射', 'Review mapping')} language={language}>
+            <p>{text('路由', 'Route')} · {mappingPlan.desired.display_name}</p>
+            <p>Agent · {mappingChoice.agentId ? agentDisplayName(mappingChoice.agentId, language) : text('请选择 Agent', 'Select an Agent')}</p>
+            {agentEcosystem(mappingChoice.agentId) === 'claude' && <p>{text('要修改的预设', 'Presets to change')} · {mappingChoice.presets.length ? mappingChoice.presets.join(', ') : text('请选择预设', 'Select presets')}</p>}
+            <p className="field-help">{text('在 Agent 所在的工作站上核对实际配置并应用映射。', 'Review the current Agent configuration and apply the mapping on its workstation.')}</p>
+            <div className="actions">
+              {mappingChoice.agentId && onOpenAgent && <button className="btn btn-quiet" type="button" onClick={() => { setMappingPlan(null); onOpenAgent(mappingChoice.agentId); }}>{text('查看 Agent 配置', 'Inspect Agent settings')}</button>}
+              <button className="btn btn-primary" type="button" disabled>{text('应用映射', 'Apply mapping')}</button>
+            </div>
+          </Disclosure>
+        </section>}
+    </Dialog>}
     {creating ? <div className="new-plan-workspace">{editorView}</div> : !loading && !entries.length && !editor ? <div className="empty-state routing-empty"><div><span className="empty-icon"><UiIcon name="route" /></span><h3>{text('还没有智能路由', 'No smart routing yet')}</h3><p>{text('创建一份配置，决定 Agent 怎样使用你的模型。', 'Create a plan that determines how Agents use your models.')}</p><button className="btn btn-primary" disabled={busy || localBusy || !mutable} onClick={event => void newRoute(event.currentTarget)}><UiIcon name="plus" />{text('新建智能路由', 'Create smart routing')}</button></div></div> : <div className={`split-view${showList || !editor ? ' show-list' : ''}`}>
       <aside className="master-pane"><nav className="master-list native-list" aria-label={text('路由列表', 'Routing list')}>
         {entries.map(item => {
@@ -207,7 +234,13 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
       </nav></aside>
       <section className="detail-pane"><div className="oc-model-back"><button className="btn btn-quiet" type="button" onClick={() => setShowList(true)}><UiIcon name="arrowLeft" />{text('返回路由列表', 'Back to routes')}</button></div>
         {editor ? <>{editorView}
-          {editor.plan && snapshot?.restore_names.some(item => item.plan_id === editor.plan!.agent_plan_id) && <div className="editor-section route-usage"><button className="btn" disabled={busy || localBusy || !mutable} onClick={() => void restore(editor.plan!.agent_plan_id)}>{text('恢复先前名称', 'Restore previous name')}</button></div>}
+          {editor.plan && (management || canRestoreName) && <div className="editor-section route-usage">
+            {management ? <Disclosure className="native-details" language={language} label={text('恢复先前名称', 'Restore previous name')}>
+              <div className="field"><span className="field-label">{text('当前名称', 'Current name')}</span><span>{editor.plan.desired.display_name}</span></div>
+              <div className="field"><span className="field-label">{text('先前名称', 'Previous name')}</span><span>{restoreName?.previous_name ?? text('当前会话没有可恢复的先前名称记录。', 'This session has no recoverable previous-name record.')}</span></div>
+              <button className="btn" type="button" disabled={!canRestoreName || busy || localBusy || !mutable} onClick={() => void restore(editor.plan!.agent_plan_id)}>{text('恢复先前名称', 'Restore previous name')}</button>
+            </Disclosure> : <button className="btn" type="button" disabled={!canRestoreName || busy || localBusy || !mutable} onClick={() => void restore(editor.plan!.agent_plan_id)}>{text('恢复先前名称', 'Restore previous name')}</button>}
+          </div>}
         </> : <div className="empty-state"><div><h3>{text('选择一份智能路由', 'Select a route')}</h3><p>{text('从列表继续编辑，或创建新路由。', 'Continue from the list, or create a new route.')}</p></div></div>}
       </section>
     </div>}

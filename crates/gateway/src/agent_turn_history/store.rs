@@ -23,6 +23,16 @@ use crate::server::core_runtime::profiles::BranchDecisionV1;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[path = "shared.rs"]
+mod shared;
+pub(crate) use shared::SharedHistoryLease;
+
+#[path = "store/recovery.rs"]
+mod recovery;
+#[path = "store/shared_codec.rs"]
+mod shared_codec;
+use recovery::{MainRecoveryDecision, RecoveredPredecessor, RecoverySource};
+pub(crate) use shared_codec::OwnedScopeSnapshot;
 #[path = "store/gap.rs"]
 mod gap;
 #[path = "store/output.rs"]
@@ -49,6 +59,7 @@ const MAX_SCOPE_HISTORY_BYTES: usize = 5_000_000;
 pub(crate) const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) struct AgentTurnHistoryStore {
+    shared_slots: Mutex<Option<Arc<shared::SharedSlots>>>,
     max_memory_bytes: usize,
     idle_ttl: Duration,
     instance_nonce: [u8; 32],
@@ -68,30 +79,57 @@ pub(super) struct StoreInner {
     expiry_cursor: Option<AgentTurnHistoryKey>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SessionEntry {
     scope: AgentTurnHistoryKey,
     branch_id: String,
     admission_sequence: u64,
     branch_relation: branches::HistoryRelation,
+    #[serde(skip)]
     entry_token: u64,
     revision: u64,
+    #[serde(skip, default = "Instant::now")]
     last_access: Instant,
+    #[serde(skip)]
+    imported_idle_age: Duration,
     history_partial: bool,
+    #[serde(skip)]
     capture_gap_epoch: u64,
     checkpoint: TranscriptCheckpoint,
     response_boundary: Option<super::boundary::BoundaryEvidence>,
+    delivery_confirmed: bool,
+    // Request-local association proof is never persisted as a hop-delivery fact.
+    #[serde(skip)]
+    recovered_predecessor: Option<Box<RecoveredPredecessor>>,
+    #[serde(with = "shared_codec::optional_arc")]
     tool_batch: Option<Arc<DeliveredToolBatch>>,
+    #[serde(skip)]
     pending_tool_handoff: Option<Arc<ToolDeliveryHandoff>>,
     branch_cursor: (Option<[u8; 32]>, Option<[u8; 32]>),
     active: ActiveTurn,
     closed: VecDeque<ClosedTurn>,
+    #[serde(skip)]
     closed_bytes: usize,
     current_segment: Option<SegmentState>,
     referenced_segment: Option<SegmentState>,
     next_turn_ordinal: u64,
+    #[serde(skip)]
     pending_request: Option<PendingRequest>,
+    #[serde(skip)]
     snapshot_pins: u32,
+    #[serde(skip)]
     accounted_bytes: usize,
+}
+
+impl SessionEntry {
+    fn idle_age(&self, now: Instant) -> Duration {
+        self.imported_idle_age
+            .saturating_add(now.saturating_duration_since(self.last_access))
+    }
+    fn touch(&mut self, now: Instant) {
+        self.last_access = now;
+        self.imported_idle_age = Duration::ZERO;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,8 +177,13 @@ impl Drop for SnapshotPin {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct TranscriptCheckpoint {
+    #[serde(
+        serialize_with = "crate::runtime_fingerprint::serialize_shared_stamp",
+        deserialize_with = "crate::runtime_fingerprint::deserialize_shared_stamp"
+    )]
+    fingerprint_stamp: Option<crate::runtime_fingerprint::FingerprintStamp>,
     active_user_index: usize,
     input_start: Option<usize>,
     capture_turn_anchor: String,
@@ -157,6 +200,7 @@ struct CaptureAdmission {
 
 pub(crate) struct RequestCompletion {
     pub(crate) terminal: bool,
+    pub(crate) downstream_delivered: bool,
     pub(crate) tool_batch: Option<Arc<DeliveredToolBatch>>,
 }
 
@@ -165,11 +209,13 @@ impl From<bool> for RequestCompletion {
     fn from(terminal: bool) -> Self {
         Self {
             terminal,
+            downstream_delivered: true,
             tool_batch: None,
         }
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ActiveTurn {
     request_ids: Vec<String>,
     request_id_bytes: usize,
@@ -187,6 +233,7 @@ struct ActiveTurn {
     steps: Vec<Vec<VisibleContentPart>>,
     steps_bytes: usize,
     output: output::AcceptedOutput,
+    #[serde(skip)]
     boundary: super::boundary::BoundaryCapture,
     plan: PlanSnapshot,
     decision: Option<BranchDecisionV1>,
@@ -207,16 +254,18 @@ struct ActiveTurn {
     finalized: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ClosedTurn {
     decision: BranchDecisionV1,
+    #[serde(with = "shared_codec::visible_turn")]
     wire: Arc<VisibleAgentTurn>,
     completed: CompletedAgentTurn,
     closure_proven: bool,
+    #[serde(skip)]
     bytes: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SegmentState {
     segment_id: String,
     key: SegmentKey,
@@ -227,7 +276,7 @@ struct SegmentState {
     partial: bool,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SegmentKey {
     branch_execution: Option<hiroute_domain::BranchExecutionV1>,
     plan: PlanSnapshot,
@@ -288,10 +337,24 @@ impl AgentTurnHistoryStore {
         entry.active.decision = None;
     }
 
+    /// Synchronization calls this only after its request gate has drained.
+    pub(crate) fn clear_local_mirrors(&self) {
+        let slots = self.shared_slots.lock();
+        if let Some(slots) = slots.as_ref() {
+            slots.clear_mirrors();
+        }
+        let mut inner = self.inner.lock();
+        while let Some(key) = inner.entries.keys().next().cloned() {
+            inner.remove(&key);
+        }
+        inner.expiry_cursor = None;
+    }
+
     pub(crate) fn new(max_memory_bytes: usize, idle_ttl: Duration) -> Self {
         let mut instance_nonce = [0_u8; 32];
         let _ = getrandom::fill(&mut instance_nonce);
         Self {
+            shared_slots: Mutex::new(None),
             max_memory_bytes: max_memory_bytes.max(1),
             idle_ttl,
             instance_nonce,
@@ -323,6 +386,20 @@ impl AgentTurnHistoryStore {
         mac.update(&(session_id.len() as u64).to_be_bytes());
         mac.update(session_id.as_bytes());
         Ok(AgentTurnHistoryKey(mac.finalize().into_bytes().into()))
+    }
+
+    pub(crate) fn shared_scope_key(
+        workspace_id: &str,
+        session_id: &str,
+        secret: &[u8; 32],
+        version: &crate::server::remote::bundle::IdentityKeyVersion,
+    ) -> AgentTurnHistoryKey {
+        AgentTurnHistoryKey(crate::server::remote::bundle::agent_scope(
+            secret,
+            version,
+            workspace_id,
+            session_id,
+        ))
     }
 
     #[cfg(test)]
@@ -502,7 +579,7 @@ impl AgentTurnHistoryStore {
                 steps: Vec::new(),
                 steps_bytes: 0,
                 output: Default::default(),
-                boundary: Default::default(),
+                boundary: super::boundary::BoundaryCapture::with_mode(&analyzed.fingerprint_mode),
                 plan,
                 decision: None,
                 executions: Vec::new(),
@@ -525,6 +602,7 @@ impl AgentTurnHistoryStore {
                 message_count: analyzed.message_count,
                 digest: analyzed.anchors.as_ref().map(|a| a.complete),
                 retry_setup: analyzed.retry_setup,
+                fingerprint_stamp: analyzed.fingerprint_mode.stamp(),
             };
             let mut entry = SessionEntry {
                 scope: scope.clone(),
@@ -534,10 +612,13 @@ impl AgentTurnHistoryStore {
                 entry_token,
                 revision: 1,
                 last_access: now,
+                imported_idle_age: Duration::ZERO,
                 history_partial: missing_history,
                 capture_gap_epoch: gap_epoch,
                 checkpoint,
                 response_boundary: None,
+                delivery_confirmed: false,
+                recovered_predecessor: None,
                 tool_batch: None,
                 pending_tool_handoff: None,
                 branch_cursor: analyzed.branch_cursor,
@@ -574,6 +655,7 @@ impl AgentTurnHistoryStore {
             let ticket = AgentTurnTicket {
                 capture_input_start: None,
                 capture_turn_anchor: turn_id.clone(),
+                capture_inherited_input: None,
                 key,
                 entry_token,
                 revision: 1,
@@ -581,6 +663,7 @@ impl AgentTurnHistoryStore {
                 agent_turn_id: turn_id,
                 new_turn: true,
                 allow_affinity: true,
+                proven_predecessor_message_count: None,
             };
             return Ok(AgentTurnBegin::NewTurn {
                 ticket,
@@ -704,7 +787,7 @@ impl AgentTurnHistoryStore {
                     .revision
                     .checked_add(1)
                     .ok_or(AgentTurnHistoryError::Resource)?;
-                entry.last_access = now;
+                entry.touch(now);
                 entry.pending_request = Some(PendingRequest::new(request_token));
                 entry.admission_sequence = request_token;
                 if entry.active.finalized {
@@ -726,8 +809,11 @@ impl AgentTurnHistoryStore {
                     entry.active.native_turn = Some(native_turn);
                 }
                 entry.active.output.next_step();
-                entry.active.boundary = Default::default();
+                entry.active.boundary =
+                    super::boundary::BoundaryCapture::with_mode(&analyzed.fingerprint_mode);
+                entry.recovered_predecessor = None;
                 entry.response_boundary = None;
+                entry.delivery_confirmed = false;
                 entry.tool_batch = None;
                 entry.active.last_request_status = AgentTurnStatus::Unknown;
                 entry.active.request_output_accepted = false;
@@ -738,10 +824,12 @@ impl AgentTurnHistoryStore {
                     message_count: analyzed.message_count,
                     digest: analyzed.anchors.as_ref().map(|a| a.complete),
                     retry_setup: analyzed.retry_setup,
+                    fingerprint_stamp: analyzed.fingerprint_mode.stamp(),
                 };
                 let ticket = AgentTurnTicket {
                     capture_input_start: None,
                     capture_turn_anchor: entry.checkpoint.capture_turn_anchor.clone(),
+                    capture_inherited_input: None,
                     key: key.clone(),
                     entry_token: entry.entry_token,
                     revision: entry.revision,
@@ -749,6 +837,7 @@ impl AgentTurnHistoryStore {
                     agent_turn_id: entry.active.agent_turn_id.clone(),
                     new_turn: false,
                     allow_affinity: true,
+                    proven_predecessor_message_count: None,
                 };
                 let old_bytes = entry.accounted_bytes;
                 entry.accounted_bytes = entry_bytes(&key, entry);
@@ -857,7 +946,7 @@ impl AgentTurnHistoryStore {
                 .revision
                 .checked_add(1)
                 .ok_or(AgentTurnHistoryError::Resource)?;
-            entry.last_access = now;
+            entry.touch(now);
             entry.pending_request = Some(PendingRequest::new(request_token));
             entry.admission_sequence = request_token;
             if reset_branch_context {
@@ -866,6 +955,7 @@ impl AgentTurnHistoryStore {
                 entry.current_segment = None;
             }
             entry.branch_cursor = analyzed.branch_cursor;
+            entry.recovered_predecessor = None;
             entry.response_boundary = None;
             entry.tool_batch = None;
             entry.active = ActiveTurn {
@@ -885,7 +975,7 @@ impl AgentTurnHistoryStore {
                 steps: Vec::new(),
                 steps_bytes: 0,
                 output: Default::default(),
-                boundary: Default::default(),
+                boundary: super::boundary::BoundaryCapture::with_mode(&analyzed.fingerprint_mode),
                 plan,
                 decision: None,
                 executions: Vec::new(),
@@ -908,10 +998,12 @@ impl AgentTurnHistoryStore {
                 message_count: analyzed.message_count,
                 digest: analyzed.anchors.as_ref().map(|a| a.complete),
                 retry_setup: analyzed.retry_setup,
+                fingerprint_stamp: analyzed.fingerprint_mode.stamp(),
             };
             let ticket = AgentTurnTicket {
                 capture_input_start: None,
                 capture_turn_anchor: turn_id.clone(),
+                capture_inherited_input: None,
                 key: key.clone(),
                 entry_token: entry.entry_token,
                 revision: entry.revision,
@@ -919,6 +1011,7 @@ impl AgentTurnHistoryStore {
                 agent_turn_id: turn_id,
                 new_turn: true,
                 allow_affinity: true,
+                proven_predecessor_message_count: None,
             };
             let old_bytes = entry.accounted_bytes;
             entry.accounted_bytes = entry_bytes(&key, entry);
@@ -1132,6 +1225,7 @@ impl AgentTurnHistoryStore {
         let RequestCompletion {
             terminal,
             mut tool_batch,
+            downstream_delivered,
         } = completion.into();
         let mut inner = self.inner.lock();
         let entry = matching_entry_mut(&mut inner, ticket)?;
@@ -1195,7 +1289,7 @@ impl AgentTurnHistoryStore {
             }
             entry.pending_request = None;
             entry.pending_tool_handoff = None;
-            entry.last_access = now;
+            entry.touch(now);
             if entry.active.first_request_id.is_none() {
                 entry.active.first_request_id = Some(request_id.clone());
             }
@@ -1215,10 +1309,20 @@ impl AgentTurnHistoryStore {
             } else {
                 AgentTurnStatus::Unknown
             };
-            entry.response_boundary = (!entry.active.capture_partial)
-                .then(|| entry.active.boundary.evidence())
-                .flatten();
-            entry.tool_batch = tool_batch;
+            entry.recovered_predecessor = None;
+            entry.delivery_confirmed = downstream_delivered;
+            // Stage scoring can stay partial while this newly captured request
+            // independently establishes its exact accepted response boundary.
+            entry.response_boundary = (downstream_delivered
+                || entry.checkpoint.fingerprint_stamp.is_none())
+            .then(|| entry.active.boundary.evidence())
+            .flatten();
+            entry.tool_batch =
+                if downstream_delivered || entry.checkpoint.fingerprint_stamp.is_none() {
+                    tool_batch
+                } else {
+                    None
+                };
             let completed = if let Some(next_segment_id) = next_segment_id {
                 Some(close_active(
                     entry,

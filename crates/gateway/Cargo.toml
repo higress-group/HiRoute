@@ -1,6 +1,7 @@
 [package]
 name = "hiroute-gateway"
 version = "0.1.0"
+default-run = "hirouted"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -10,7 +11,6 @@ description = "Standalone HiRoute gateway process boundary"
 default = []
 e2e-test-control = [
     "dep:rcgen",
-    "dep:rustls",
     "hiroute-gateway-core/e2e-test-control",
     # Match the JSON map-order feature used by the shipped daemon through ACP.
     # Listener fixtures build a separate Gateway process; outer Cargo flags
@@ -29,37 +29,44 @@ bytes.workspace = true
 clap.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+hiroute-control-protocol = { path = "../control-protocol" }
 hiroute-diagnostics = { path = "../diagnostics" }
 hiroute-gateway-core = { path = "../gateway-core" }
 hiroute-domain = { path = "../domain" }
 hiroute-host-runtime = { path = "../host-runtime" }
+hiroute-platform = { path = "../platform" }
 http.workspace = true
 md-5 = "0.10.6"
 memchr = "2.8.3"
 parking_lot.workspace = true
-pingora-core = { git = "https://github.com/cloudflare/pingora.git", rev = "0046038bd402bc82912da862dadf9a479f31e9f1", features = ["rustls"] }
+pingora-core = { git = "https://github.com/Aias00/pingora.git", rev = "050869a971214465a3f6c85a80b3beb510af0e07", features = ["rustls"] }
 rcgen = { version = "0.13.2", optional = true }
+ring = "0.17.14"
+redis = { version = "=1.8.3", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "script"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "signal"] }
 tokio-util.workspace = true
+tonic = { version = "=0.14.9", features = ["tls-ring"] }
 unicase.workspace = true
 unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
-rustls = { version = "0.23.43", optional = true }
+rustls = "0.23.43"
 zeroize.workspace = true
 
 [dev-dependencies]
-ring = "0.17.14"
+hyper-util = { version = "=0.1.20", features = ["tokio"] }
+rustls-pemfile = "=2.2.0"
+tokio-rustls = "=0.26.4"
+tokio-stream = { version = "=0.1.19", features = ["net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.175"
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-hiroute-platform = { path = "../platform" }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -83,4 +90,12 @@ harness = false
 [[bench]]
 name = "gateway_product_paths"
 harness = false
+required-features = ["e2e-test-control"]
+
+[[example]]
+name = "enterprise_memory_fixture"
+required-features = ["e2e-test-control"]
+
+[[example]]
+name = "enterprise_wal_replay"
 required-features = ["e2e-test-control"]

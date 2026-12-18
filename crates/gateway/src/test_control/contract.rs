@@ -1,4 +1,6 @@
 use hiroute_gateway_core::core::publication::InstallError;
+#[path = "enterprise.rs"]
+mod enterprise;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +19,7 @@ pub const RESPONSE_SCHEMA: &str = "hiroute.gateway.e2e-control-response/v1";
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ControlRequestEnvelope {
     schema_version: String,
@@ -25,9 +27,16 @@ pub(super) struct ControlRequestEnvelope {
     command: TestControlCommand,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum TestControlCommand {
+    EnterpriseSyncResponse {
+        protobuf_base64: String,
+    },
+    EnterpriseAdvanceClock {
+        milliseconds: u64,
+    },
+    EnterpriseStatus,
     PublicationUpdate {
         snapshot: GatewayPublicationSnapshotV3,
     },
@@ -40,16 +49,33 @@ enum TestControlCommand {
 /// The command dispatcher is deliberately separate from the listener,
 /// authentication, and versioned envelope. PROCESS-22014 can add another
 /// typed command here and share this handle without opening a second socket.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct E2eControlHandle {
-    publications: std::sync::Arc<GatewayPublicationInstaller>,
+    publications: PublicationSource,
     runtime_state_faults: std::sync::Arc<RuntimeStateFaultControl>,
+}
+
+#[derive(Clone)]
+enum PublicationSource {
+    Files(std::sync::Arc<GatewayPublicationInstaller>),
+    Enterprise {
+        installer: std::sync::Arc<crate::server::remote::bundle::BundleInstaller>,
+        clock: std::sync::Arc<crate::server::remote::bundle::AdjustableBundleClock>,
+    },
+}
+
+impl std::fmt::Debug for E2eControlHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("E2eControlHandle")
+            .finish_non_exhaustive()
+    }
 }
 
 impl E2eControlHandle {
     pub fn new(publications: std::sync::Arc<GatewayPublicationInstaller>) -> Self {
         Self {
-            publications,
+            publications: PublicationSource::Files(publications),
             runtime_state_faults: Default::default(),
         }
     }
@@ -76,6 +102,13 @@ impl E2eControlHandle {
             );
         }
         match request.command {
+            TestControlCommand::EnterpriseSyncResponse { protobuf_base64 } => {
+                self.install_enterprise(request.request_id, protobuf_base64)
+            }
+            TestControlCommand::EnterpriseAdvanceClock { milliseconds } => {
+                self.advance_enterprise_clock(request.request_id, milliseconds)
+            }
+            TestControlCommand::EnterpriseStatus => self.enterprise_status(request.request_id),
             TestControlCommand::PublicationUpdate { snapshot } => {
                 self.update_publication(request.request_id, snapshot)
             }
@@ -112,10 +145,15 @@ impl E2eControlHandle {
         request_id: String,
         snapshot: GatewayPublicationSnapshotV3,
     ) -> ControlResponse {
+        let PublicationSource::Files(publications) = &self.publications else {
+            return ControlResponse::malformed(
+                "E2E_CONTROL_COMMAND_SOURCE_MISMATCH",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            );
+        };
         let proposed_revision = snapshot.publication_revision;
-        let outcome = match self.publications.prepare(snapshot) {
-            Ok(GatewayPrepareOutcome::Prepared(prepared)) => self
-                .publications
+        let outcome = match publications.prepare(snapshot) {
+            Ok(GatewayPrepareOutcome::Prepared(prepared)) => publications
                 .publish(prepared)
                 .map(|active| ("PUBLICATION_APPLIED", active)),
             Ok(GatewayPrepareOutcome::Duplicate(active)) => {
@@ -139,7 +177,7 @@ impl E2eControlHandle {
                     Some("publication_update"),
                     code,
                     Some(proposed_revision),
-                    self.publications
+                    publications
                         .active()
                         .as_deref()
                         .map(ActivePublicationReceipt::from),
@@ -168,6 +206,8 @@ pub(super) struct ControlResponse {
     runtime_state_operation: Option<RuntimeStateWriteOperation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remaining_failures: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enterprise: Option<enterprise::EnterpriseReceipt>,
 }
 
 impl ControlResponse {
@@ -189,6 +229,7 @@ impl ControlResponse {
             active: Some(active),
             runtime_state_operation: None,
             remaining_failures: None,
+            enterprise: None,
         }
     }
 
@@ -208,6 +249,7 @@ impl ControlResponse {
             active: None,
             runtime_state_operation: Some(operation),
             remaining_failures: Some(remaining_failures),
+            enterprise: None,
         }
     }
 
@@ -245,6 +287,7 @@ impl ControlResponse {
             active,
             runtime_state_operation: None,
             remaining_failures: None,
+            enterprise: None,
         }
     }
 }

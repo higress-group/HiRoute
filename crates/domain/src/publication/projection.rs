@@ -80,7 +80,8 @@ pub(super) fn rebind_current_grant_routes(
             return Err(PublicationError::InvalidGrant);
         }
     }
-    let model_grant = crate::AgentModelGrantV2::seal_routes_with_consumer(
+    let model_grant = crate::AgentModelGrantV2::seal_for_access(
+        &grant.grant_id,
         grant.model_grant.protocol,
         routes,
         grant.model_grant.route_protocols,
@@ -130,7 +131,7 @@ pub(super) fn validate_grants(
             || !valid_reference(&grant.grant_id)
             || grant.generation == 0
             || !valid_digest(&grant.bearer_token_sha256)
-            || grant.model_grant.validate().is_err()
+            || grant.model_grant.validate_for_access(&grant.grant_id).is_err()
             || grant.model_grant.routes.values().any(|route| {
                 matches!(route, crate::AgentModelRouteV2::Plan { alias, .. } if !published_aliases.contains(alias))
             })

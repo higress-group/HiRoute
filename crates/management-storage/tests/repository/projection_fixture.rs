@@ -1,0 +1,178 @@
+//! The existing SQLite projection fixture, reused through the same domain constructors.
+use hiroute_domain::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn registry() -> ConnectorRegistryBundleV1 {
+    ConnectorRegistryBundleV1 {
+        schema: hiroute_domain::CONNECTOR_REGISTRY_SCHEMA_V1.into(),
+        registry_version: "registry-projection-v1".into(),
+        product_release: "release-projection-v1".into(),
+        connectors: vec![ConnectorDescriptorV1 {
+            connector_id: "connector.projection".into(),
+            revision: 1,
+            runtime_kind: ConnectorRuntimeKind::BuiltinNative,
+            implementation_ref: "builtin/projection".into(),
+            implementation_revision: 1,
+            accepted_origins: BTreeSet::from([ConnectionOrigin::NativeApi]),
+            authentication: AuthenticationKind::ProviderApiKey,
+            required_secret_slots: vec!["provider_api_key".into()],
+            endpoint_profile_refs: vec!["endpoint.projection".into()],
+            catalog_adapter_ref: "catalog.projection".into(),
+            catalog_adapter_revision: 1,
+            error_classifier_ref: "errors.projection".into(),
+            error_classifier_revision: 1,
+            usage_decoder_ref: "usage.projection".into(),
+            usage_decoder_revision: 1,
+            cache_policy_ref: "cache.projection".into(),
+            cache_policy_revision: 1,
+        }],
+        endpoint_profiles: vec![EndpointProfileV1 {
+            endpoint_profile_id: "endpoint.projection".into(),
+            revision: 1,
+            connector_id: "connector.projection".into(),
+            connector_revision: 1,
+            provider_platform_id: "provider.projection".into(),
+            service_offering_id: "service.projection".into(),
+            entitlement_id: "entitlement.projection".into(),
+            usage_scope: "account".into(),
+            region_id: "test".into(),
+            logical_endpoint_group: "projection".into(),
+            protocol_endpoints: vec![hiroute_domain::ProtocolEndpointV1 {
+                protocol_endpoint_id: "endpoint.projection.messages".into(),
+                protocol: UpstreamProtocol::Messages,
+                base_url: "https://projection.invalid".into(),
+                request_path: "/v1/messages".into(),
+                adapter_ref: "adapter.projection".into(),
+                adapter_revision: 1,
+                stable_preference: 0,
+                inventory_path: None,
+                authentication_semantics: None,
+                required_headers: Vec::new(),
+            }],
+            inventory_strategy: InventoryStrategyKind::BundledCatalog,
+            inventory_protocol_endpoint_id: None,
+            verification_evidence: CanonicalDigest::of_bytes(b"endpoint").to_string(),
+            last_verified_at: 1,
+        }],
+        connection_options: vec![ConnectionOptionV1 {
+            connection_option_id: "projection.native.test.v1".into(),
+            display_name: "Projection".into(),
+            origin: ConnectionOrigin::NativeApi,
+            connector_id: "connector.projection".into(),
+            connector_revision: 1,
+            endpoint_profile_id: "endpoint.projection".into(),
+            endpoint_profile_revision: 1,
+            billing_class: BillingClass::Paid,
+            free_offer_ref: None,
+            direct_verification_evidence: None,
+        }],
+    }
+}
+
+pub(super) fn prepared(
+    registry: &ConnectorRegistryBundleV1,
+) -> hiroute_domain::PreparedComputeProjectionV1 {
+    let evidence = CanonicalDigest::of_bytes(b"scanner-evidence");
+    let identity = SourceIdentityV1 {
+        identity_revision: 1,
+        provider_platform_id: "provider.projection".into(),
+        service_offering_id: "service.projection".into(),
+        entitlement_id: "entitlement.projection".into(),
+        usage_scope: "account".into(),
+        endpoint_profile_id: "endpoint.projection".into(),
+        endpoint_profile_revision: 1,
+        region_id: "test".into(),
+        account_subject_ref: "account.projection".into(),
+        evidence_refs: vec![evidence.clone()],
+    };
+    let source = ComputeSourceV1 {
+        schema: hiroute_domain::COMPUTE_STATE_SCHEMA_V1.into(),
+        source_id: "source.projection".into(),
+        revision: 1,
+        connection_option_id: "projection.native.test.v1".into(),
+        connector_id: "connector.projection".into(),
+        connector_revision: 1,
+        origin: SourceOrigin::NativeApi,
+        identity_digest: identity.digest().unwrap(),
+        identity,
+        billing_class: BillingClass::Paid,
+        state: MaterializationState::NeedsCredential,
+    };
+    let binding = SourceBindingV1 {
+        binding_id: "binding.projection".into(),
+        revision: 1,
+        source_id: source.source_id.clone(),
+        source_revision: 1,
+        source_identity_digest: source.identity_digest.clone(),
+        model_data_bundle_version: "models-projection-v1".into(),
+        capability_slice_version: "capabilities-projection-v1".into(),
+        offer_ref: "offer.projection".into(),
+        offer_evidence_digest: CanonicalDigest::of_bytes(b"offer"),
+        billing_class: BillingClass::Paid,
+        model_configuration_id: "model.projection".into(),
+        upstream_model_id: "upstream-projection".into(),
+        capability_id: "capability.projection".into(),
+        credential_pool_id: Some("pool.projection".into()),
+    };
+    let credential_pool_identity = CredentialPoolIdentityV1 {
+        pool_id: "pool.projection".into(),
+        binding_id: binding.binding_id.clone(),
+        binding_revision: binding.revision,
+        binding_digest: CanonicalDigest::of(&binding).unwrap(),
+        source_id: source.source_id.clone(),
+        source_revision: source.revision,
+        connection_option_id: source.connection_option_id.clone(),
+        source_identity_digest: source.identity_digest.clone(),
+        offer_ref: binding.offer_ref.clone(),
+        offer_revision: 1,
+        offer_evidence_digest: binding.offer_evidence_digest.clone(),
+        billing_class: binding.billing_class,
+        model_configuration_id: binding.model_configuration_id.clone(),
+        authentication: AuthenticationKind::ProviderApiKey,
+    };
+    let observed_models = vec![ObservedModelV1 {
+        upstream_model_id: binding.upstream_model_id.clone(),
+        metadata: BTreeMap::new(),
+    }];
+    hiroute_domain::PreparedComputeProjectionV1 {
+        expected: ComputeProjectionExpectationV1 {
+            source_revision: 0,
+            source_digest: None,
+            binding_revision: 0,
+            binding_digest: None,
+            inventory_revision: 0,
+            inventory_digest: None,
+        },
+        desired: ComputeControlProjectionV1 {
+            schema: hiroute_domain::COMPUTE_CONTROL_PROJECTION_SCHEMA_V1.into(),
+            source,
+            binding,
+            inventory: ComputeInventorySnapshotV1 {
+                source_id: "source.projection".into(),
+                endpoint_profile_id: "endpoint.projection".into(),
+                inventory_revision: 1,
+                inventory_digest: CanonicalDigest::of(&observed_models).unwrap(),
+                observed_models,
+                captured_at: 1,
+            },
+            credential_pool_identity: Some(credential_pool_identity),
+            catalog: ComputeCatalogProvenanceV1 {
+                product_release: registry.product_release.clone(),
+                catalog_binding_id: "fixture-catalog".into(),
+                release_sequence: 1,
+                connector_registry_version: registry.registry_version.clone(),
+                connector_registry_digest: CanonicalDigest::of(registry).unwrap(),
+                model_data_bundle_version: "models-projection-v1".into(),
+                model_data_digest: CanonicalDigest::of_bytes(b"model-data"),
+                cross_reference_digest: CanonicalDigest::of_bytes(b"cross-reference"),
+            },
+            scanner: ComputeScannerEvidenceV1 {
+                scanner_id: "scanner.projection".into(),
+                scanner_version: "1".into(),
+                discovered_source_ref: "discovered.projection".into(),
+                configuration_revision: 1,
+                evidence_digest: evidence,
+            },
+        },
+    }
+}

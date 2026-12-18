@@ -6,6 +6,10 @@ use hiroute_domain::{
 };
 use std::sync::Arc;
 
+#[path = "pricing/snapshot.rs"]
+mod snapshot;
+pub use snapshot::capture_price_snapshot;
+
 use crate::server::request_plan::RequestPriceBindingV1;
 
 pub trait RequestPriceSnapshot: Send + Sync {

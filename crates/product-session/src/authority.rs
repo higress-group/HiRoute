@@ -15,6 +15,9 @@ pub enum ApplyPurpose {
 pub trait HostAuthority: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
     fn has_authority(&self) -> bool;
+    fn workspace_id(&self) -> hiroute_domain::WorkspaceId {
+        hiroute_domain::WorkspaceId::default()
+    }
     fn native_connection(&self) -> Option<crate::NativeConnectionStatus> {
         None
     }
@@ -237,6 +240,9 @@ impl SessionAuthority {
     }
 }
 impl HostAuthority for SessionAuthority {
+    fn workspace_id(&self) -> hiroute_domain::WorkspaceId {
+        self.host.workspace_id()
+    }
     fn native_connection(&self) -> Option<crate::NativeConnectionStatus> {
         self.host.native_connection()
     }

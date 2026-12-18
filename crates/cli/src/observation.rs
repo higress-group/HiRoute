@@ -5,9 +5,10 @@ mod analysis;
 use std::io::Read;
 
 use hiroute_application_api::{
-    AgentPlanId, ErrorCode, ModelSwitchFilter, ObservationReadIntentV2, ObservationReadRequestV2,
-    ObservationValueReportOptionsV2, SessionContentModeV1, SessionListRequestV1, SessionLookupV1,
-    ValueGroupByV1, ValuePeriodV1,
+    AgentPlanId, ClientEmptyRequestV1, ErrorCode, ModelSwitchFilter, ObservationReadIntentV2,
+    ObservationReadRequestV2, ObservationValueReportOptionsV2, SessionContentModeV1,
+    SessionListRequestV1, SessionLookupV1, Tier1LossQueryV1, Tier2CoverageQueryV1, ValueGroupByV1,
+    ValuePeriodV1,
 };
 use serde_json::Value;
 
@@ -15,6 +16,35 @@ use super::next;
 #[cfg(test)]
 use super::read_json;
 use crate::request_input::{MAX_REQUEST_BYTES, RequestInput, valid_positional};
+
+pub(super) fn session_status(options: &[String]) -> Result<Value, ErrorCode> {
+    if options.is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    if options == ["--tier1-loss"] {
+        return serde_json::to_value(Tier1LossQueryV1::default()).map_err(|_| ErrorCode::Internal);
+    }
+    if options == ["--tier2-coverage"] {
+        return session_status_payload(serde_json::json!({"view":"tier2_coverage"}));
+    }
+    session_status_payload(RequestInput::parse(options)?.read(MAX_REQUEST_BYTES)?)
+}
+
+fn session_status_payload(value: Value) -> Result<Value, ErrorCode> {
+    if value.get("view").and_then(Value::as_str) == Some("tier2_coverage") {
+        let request = crate::request_input::deserialize::<Tier2CoverageQueryV1>(value)?;
+        if !(1..=200).contains(&request.limit) {
+            return Err(ErrorCode::InvalidArguments);
+        }
+        serde_json::to_value(request).map_err(|_| ErrorCode::Internal)
+    } else if value.get("view").is_some() {
+        let request = crate::request_input::deserialize::<Tier1LossQueryV1>(value)?;
+        serde_json::to_value(request).map_err(|_| ErrorCode::Internal)
+    } else {
+        let request = crate::request_input::deserialize::<ClientEmptyRequestV1>(value)?;
+        serde_json::to_value(request).map_err(|_| ErrorCode::Internal)
+    }
+}
 
 pub(super) fn plan_quality_samples(options: &[String]) -> Result<Value, ErrorCode> {
     if let Some(input) = RequestInput::optional(options)? {
@@ -415,6 +445,114 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn tier1_loss_status_is_explicit_and_keeps_legacy_empty_input() {
+        assert_eq!(session_status(&[]).unwrap(), json!({}));
+        assert_eq!(session_status_payload(json!({})).unwrap(), json!({}));
+        let initial = session_status(&["--tier1-loss".into()]).unwrap();
+        assert_eq!(initial["view"], "tier1_loss_alerts");
+        let continuation = json!({
+            "view": "tier1_loss_alerts",
+            "after": {"control_epoch":"control-a", "registration_id":17}
+        });
+        assert_eq!(
+            session_status_payload(continuation.clone()).unwrap(),
+            continuation
+        );
+        for invalid in [
+            json!({"after":{"control_epoch":"control-a","registration_id":17}}),
+            json!({"view":"tier1_loss_alerts","extra":true}),
+            json!({"view":"tier1_loss_alerts","after":{"control_epoch":"control-a","registration_id":17,"extra":true}}),
+            json!({"view":"future_status"}),
+        ] {
+            assert_eq!(
+                session_status_payload(invalid),
+                Err(ErrorCode::InvalidArguments)
+            );
+        }
+        for options in [
+            vec!["--tier1-loss".into(), "--tier1-loss".into()],
+            vec!["--tier1-loss".into(), "--request-stdin".into()],
+        ] {
+            assert_eq!(session_status(&options), Err(ErrorCode::InvalidArguments));
+        }
+    }
+
+    #[test]
+    fn tier1_loss_status_reads_strict_continuations_from_request_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tier1-loss.json");
+        let request = json!({
+            "view":"tier1_loss_alerts",
+            "after":{"control_epoch":"control-a","registration_id":17}
+        });
+        std::fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let options = ["--request-file".into(), path.to_string_lossy().into_owned()];
+        assert_eq!(session_status(&options).unwrap(), request);
+        std::fs::write(
+            &path,
+            br#"{"view":"tier1_loss_alerts","view":"tier1_loss_alerts"}"#,
+        )
+        .unwrap();
+        assert_eq!(session_status(&options), Err(ErrorCode::InvalidArguments));
+    }
+
+    #[test]
+    fn tier2_coverage_status_is_explicit_bounded_and_does_not_change_legacy_status() {
+        assert_eq!(session_status(&[]).unwrap(), json!({}));
+        assert_eq!(
+            session_status(&["--tier2-coverage".into()]).unwrap(),
+            json!({"view":"tier2_coverage","limit":100})
+        );
+        assert_eq!(
+            session_status_payload(json!({"view":"tier2_coverage"})).unwrap(),
+            json!({"view":"tier2_coverage","limit":100})
+        );
+        for limit in [1, 200] {
+            let request = json!({"view":"tier2_coverage","limit":limit});
+            assert_eq!(session_status_payload(request.clone()).unwrap(), request);
+        }
+        for invalid in [
+            json!({"view":"tier2_coverage","limit":0}),
+            json!({"view":"tier2_coverage","limit":201}),
+            json!({"view":"tier2_coverage","limit":-1}),
+            json!({"view":"tier2_coverage","limit":1.5}),
+            json!({"view":"tier2_coverage","limit":"100"}),
+            json!({"view":"tier2_coverage","workspace":"another"}),
+            json!({"view":"tier2_coverage","epoch":"another"}),
+            json!({"view":"tier2_coverage","control_epoch":"another"}),
+            json!({"view":"tier2_coverage","time":{"from_ms":0}}),
+            json!({"view":"tier2_coverage","cursor":"invented"}),
+            json!({"view":"tier2_coverage","after":{}}),
+            json!({"limit":100}),
+        ] {
+            assert_eq!(
+                session_status_payload(invalid),
+                Err(ErrorCode::InvalidArguments)
+            );
+        }
+        for options in [
+            vec!["--tier2-coverage".into(), "--tier2-coverage".into()],
+            vec!["--tier2-coverage".into(), "--tier1-loss".into()],
+            vec!["--tier2-coverage".into(), "--request-stdin".into()],
+            vec!["--tier2-coverage".into(), "--limit".into(), "200".into()],
+        ] {
+            assert_eq!(session_status(&options), Err(ErrorCode::InvalidArguments));
+        }
+    }
+
+    #[test]
+    fn tier2_coverage_status_keeps_strict_file_input_and_duplicate_rejection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tier2-coverage.json");
+        let request = json!({"view":"tier2_coverage","limit":200});
+        std::fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let options = ["--request-file".into(), path.to_string_lossy().into_owned()];
+        assert_eq!(session_status(&options).unwrap(), request);
+        std::fs::write(&path, br#"{"view":"tier2_coverage","limit":1,"limit":2}"#).unwrap();
+        assert_eq!(session_status(&options), Err(ErrorCode::InvalidArguments));
+    }
 
     #[test]
     fn defaults_are_not_invented_by_cli_presentation() {

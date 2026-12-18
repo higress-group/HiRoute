@@ -196,6 +196,12 @@ the existing local Worker CLI and does not become a Worker executor.
 | Explain execution failures and Qoder account selection | [Host progress](../../crates/daemon/src/delegation/lifecycle/diagnostics.rs), [run request diagnostics](../../crates/gateway/src/dispatch/run_diagnostics.rs), [account guide](../local-user-configuration.md#qoder-worker-accounts-and-configuration-directories) | Durable stage/reason facts are shared by CLI status, waits, cancellation and submission replay; fixed explanations and the rendered Qoder directory use ordinary progress; cleanup cannot invent user cancellation or change a task's native context |
 | Read, hide, expire or clean up content | [Reads](../../crates/daemon/src/control/runtime/delegation_reads.rs), [Continue admission](../../crates/daemon/src/control/runtime/delegation_continue.rs), [maintenance](../../crates/daemon/src/control/runtime/delegation_maintenance.rs), [native cleanup](../../crates/daemon/src/delegation/native_cleanup.rs) | Saved progress is independent of execution/cleanup state; current content permission and exact cleanup ownership still apply; borrowed history is not a deletion target |
 
+Task/Run persistence belongs to [Local Runtime storage](../../crates/local-storage/src/runtime/delegation/mod.rs).
+The [enterprise composition](../../crates/daemon/src/control/enterprise.rs) does
+not install its task port. The [offline import boundary](../../crates/management-storage/src/offline_import/README.md)
+therefore retains Runtime rows without claiming that a terminal state or copied
+body supplies an enterprise task-history reader or transferred execution rights.
+
 The public Worker CLI submits autonomous runs with `approve-all`. Its input owner
 rejects explicit permission options before submission; the native profile owner
 still enforces policies carried by existing Local Control or persisted runs.

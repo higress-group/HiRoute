@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 const MIN_INTERLEAVED_ROUNDS: usize = 5;
 #[cfg(not(feature = "pingora-transport"))]
-const PINNED_PINGORA_REVISION: &str = "0046038bd402bc82912da862dadf9a479f31e9f1";
+const PINNED_PINGORA_REVISION: &str = "050869a971214465a3f6c85a80b3beb510af0e07";
 
 type BenchError = Box<dyn Error + Send + Sync>;
 

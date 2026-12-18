@@ -3,7 +3,9 @@
 mod admission;
 mod attribution;
 pub(crate) mod cache;
+mod projected;
 mod projection;
+pub use projected::{ProjectedTimelineRequest, project_committed_timeline};
 mod read;
 mod transitions;
 

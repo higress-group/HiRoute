@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -9,11 +9,16 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use super::super::schema::{
-    LossWatermarkV1, OBSERVATION_GAP_HEARTBEAT_SCHEMA, ObservationAckV2, ObservationGapHeartbeatV1,
-    ObservationNackV1, ProducerDescriptorV1,
-};
+use super::super::schema::{ObservationAckV2, ObservationNackV1};
 use super::feedback::{acknowledgement_covers_record, nack_matches_record};
+
+#[path = "bounded/loss.rs"]
+mod loss;
+use loss::*;
+#[path = "bounded/lifecycle.rs"]
+mod lifecycle;
+use lifecycle::LifecycleQueue;
+pub use lifecycle::LifecycleQueueSnapshot;
 
 #[path = "bounded/retained.rs"]
 mod retained;
@@ -78,6 +83,7 @@ pub struct ObservationLossWatermark {
 pub struct ObservationSequenceStamp {
     pub identity: ObservationProducerIdentity,
     pub sequence: u64,
+    pub bundle_version: Option<Arc<super::super::wal::WalBundleVersion>>,
     pub loss_watermark: Option<ObservationLossWatermark>,
 }
 
@@ -96,6 +102,8 @@ mod credit;
 mod drain;
 pub use credit::ObservationWorkReservation;
 use credit::RecordCredit;
+#[cfg(test)]
+pub(super) use drain::WorkerCompletion;
 
 impl ObservationRecord {
     pub fn stamp(&self) -> &ObservationSequenceStamp {
@@ -183,6 +191,8 @@ impl fmt::Debug for ByteBoundedObservationProducer {
 }
 
 struct ProducerShared {
+    #[cfg(test)]
+    worker_completion: Arc<WorkerCompletion>,
     drain: drain::DrainProgress,
     capacity_bytes: usize,
     content: Option<Arc<ContentResources>>,
@@ -203,7 +213,11 @@ struct ProducerShared {
     sink_nacks: AtomicUsize,
     gap_heartbeats_delivered: AtomicUsize,
     gap_heartbeat_failures: AtomicUsize,
-    pending_loss: Mutex<VecDeque<ObservationLossWatermark>>,
+    tier2: bool,
+    loss_scope: LossScope,
+    pending_loss: Mutex<VecDeque<PendingLoss>>,
+    lifecycle: Option<LifecycleQueue>,
+    loss_wake_queued: AtomicBool,
 }
 
 enum ProducerMessage {
@@ -217,6 +231,11 @@ enum ProducerMessage {
 }
 
 impl ByteBoundedObservationProducer {
+    #[cfg(test)]
+    pub(super) fn worker_completion(&self) -> Arc<WorkerCompletion> {
+        Arc::clone(&self.shared.worker_completion)
+    }
+
     pub(super) fn capacity_bytes(&self) -> usize {
         self.shared.capacity_bytes
     }
@@ -303,9 +322,16 @@ impl ByteBoundedObservationProducer {
         ))
     }
 
-    pub(super) fn declare_work_loss(&self) {
-        let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
-        self.restore_and_drop(sequence, ObservationLossReason::QueueBytesExceeded);
+    pub(super) fn declare_work_loss(
+        &self,
+        bundle_version: Option<Arc<super::super::wal::WalBundleVersion>>,
+    ) {
+        let sequence = self.reserve_sequence(bundle_version.as_deref());
+        self.restore_and_drop(
+            sequence,
+            ObservationLossReason::QueueBytesExceeded,
+            bundle_version,
+        );
     }
 
     pub fn new(
@@ -317,17 +343,31 @@ impl ByteBoundedObservationProducer {
         Self::new_inner(identity, capacity_bytes, capacity_events, sink, None)
     }
 
+    #[cfg(test)]
     pub(super) fn new_content(
         identity: ObservationProducerIdentity,
         limits: ContentQueueLimits,
         sink: Arc<dyn ObservationRecordSink>,
     ) -> Result<Self, ObservationError> {
+        Self::new_content_with_quota(identity, limits, sink, None)
+    }
+
+    pub(super) fn new_content_with_quota(
+        identity: ObservationProducerIdentity,
+        limits: ContentQueueLimits,
+        sink: Arc<dyn ObservationRecordSink>,
+        quota: Option<Arc<crate::replay::OverflowQuota>>,
+    ) -> Result<Self, ObservationError> {
+        let resources = match quota {
+            Some(quota) => ContentResources::with_quota(limits, quota),
+            None => ContentResources::new(limits),
+        };
         Self::new_inner(
             identity,
             limits.bytes,
             limits.slots() + 3,
             sink,
-            Some(ContentResources::new(limits)),
+            Some(resources),
         )
     }
 
@@ -343,6 +383,8 @@ impl ByteBoundedObservationProducer {
         }
         let (sender, receiver) = sync_channel(capacity_events);
         let shared = Arc::new(ProducerShared {
+            #[cfg(test)]
+            worker_completion: Arc::default(),
             drain: drain::DrainProgress::default(),
             capacity_bytes,
             content,
@@ -363,13 +405,26 @@ impl ByteBoundedObservationProducer {
             sink_nacks: AtomicUsize::new(0),
             gap_heartbeats_delivered: AtomicUsize::new(0),
             gap_heartbeat_failures: AtomicUsize::new(0),
+            tier2: matches!(
+                identity.channel.as_ref(),
+                "lifecycle" | "conversation_content"
+            ),
+            loss_scope: LossScope::default(),
             pending_loss: Mutex::new(VecDeque::new()),
+            lifecycle: (identity.channel.as_ref() == "lifecycle").then(LifecycleQueue::default),
+            loss_wake_queued: AtomicBool::new(false),
         });
         let worker_shared = Arc::clone(&shared);
         let worker_identity = identity.clone();
+        #[cfg(test)]
+        let worker_completion = Arc::clone(&shared.worker_completion);
         thread::Builder::new()
             .name("hiroute-observation-producer".into())
-            .spawn(move || producer_worker(receiver, sink, worker_shared, worker_identity))
+            .spawn(move || {
+                producer_worker(receiver, sink, worker_shared, worker_identity);
+                #[cfg(test)]
+                worker_completion.finish();
+            })
             .map_err(|_| ObservationError::Unavailable)?;
         Ok(Self {
             identity,
@@ -401,8 +456,7 @@ impl ByteBoundedObservationProducer {
         self.publish_timed(timing, None, 0, build)
     }
 
-    /// Only the single optional content worker may wait. Foreground callers
-    /// keep try_publish_timed, and every job supplies one bounded deadline.
+    #[cfg(test)]
     pub(super) fn publish_timed<F>(
         &self,
         timing: Option<super::super::latency::RequestLatency>,
@@ -413,6 +467,27 @@ impl ByteBoundedObservationProducer {
     where
         F: FnOnce(ObservationSequenceStamp) -> Vec<u8>,
     {
+        self.publish_in_bundle(timing, credit_deadline, credit_bytes, None, build)
+    }
+
+    pub(super) fn identity(&self) -> &ObservationProducerIdentity {
+        &self.identity
+    }
+
+    pub(super) fn publish_in_bundle<F>(
+        &self,
+        timing: Option<super::super::latency::RequestLatency>,
+        credit_deadline: Option<Instant>,
+        credit_bytes: usize,
+        bundle_version: Option<Arc<super::super::wal::WalBundleVersion>>,
+        build: F,
+    ) -> ObservationPublishOutcome
+    where
+        F: FnOnce(ObservationSequenceStamp) -> Vec<u8>,
+    {
+        if self.shared.bound_lifecycle().is_some() {
+            return self.publish_lifecycle(timing, bundle_version, false, build);
+        }
         // Wait before taking a sequence. Otherwise a later foreground record
         // can consume the remaining credit while the ordered sink waits for
         // this earlier sequence, preventing both sides from making progress.
@@ -425,21 +500,26 @@ impl ByteBoundedObservationProducer {
             )
         });
         if credit_deadline.is_some() && credit.is_none() {
-            let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
+            let sequence = self.reserve_sequence(bundle_version.as_deref());
             // A refused record still belongs in this request's loss summary,
             // even though capacity was refused before building its envelope.
             drop(timing.map(|timing| timing.record()));
-            self.restore_and_drop(sequence, ObservationLossReason::QueueBytesExceeded);
+            self.restore_and_drop(
+                sequence,
+                ObservationLossReason::QueueBytesExceeded,
+                bundle_version.clone(),
+            );
             return ObservationPublishOutcome::Dropped { sequence };
         }
         // Concurrent builders can enqueue out of order. The worker holds
         // those records in sequence order before delivery, so a CPU-bound
         // build in one request does not turn another healthy request into a
         // synthetic loss.
-        let sequence = self.shared.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let sequence = self.reserve_sequence(bundle_version.as_deref());
         let stamp = ObservationSequenceStamp {
             identity: self.identity.clone(),
             sequence,
+            bundle_version: bundle_version.clone(),
             loss_watermark: None,
         };
         let payload: Arc<[u8]> = build(stamp.clone()).into();
@@ -448,9 +528,19 @@ impl ByteBoundedObservationProducer {
         let timing_bytes = if timing.is_some() { 64 } else { 0 };
         let accounted_bytes = payload
             .len()
-            .saturating_add(RECORD_ACCOUNTING_BYTES + timing_bytes);
+            .saturating_add(RECORD_ACCOUNTING_BYTES + timing_bytes)
+            .saturating_add(
+                stamp
+                    .bundle_version
+                    .as_ref()
+                    .map_or(0, |version| version.accounted_bytes()),
+            );
         if accounted_bytes > self.shared.capacity_bytes {
-            self.restore_and_drop(sequence, ObservationLossReason::EventTooLarge);
+            self.restore_and_drop(
+                sequence,
+                ObservationLossReason::EventTooLarge,
+                bundle_version.clone(),
+            );
             return ObservationPublishOutcome::Dropped { sequence };
         }
         if let Some(reserved) = credit.as_mut()
@@ -462,7 +552,11 @@ impl ByteBoundedObservationProducer {
             credit = self.record_credit(accounted_bytes, None);
         }
         let Some(credit) = credit else {
-            self.restore_and_drop(sequence, ObservationLossReason::QueueBytesExceeded);
+            self.restore_and_drop(
+                sequence,
+                ObservationLossReason::QueueBytesExceeded,
+                bundle_version.clone(),
+            );
             return ObservationPublishOutcome::Dropped { sequence };
         };
         let record = ObservationRecord {
@@ -472,6 +566,15 @@ impl ByteBoundedObservationProducer {
             gap_heartbeat: false,
             timing,
         };
+        self.enqueue(record, credit)
+    }
+
+    fn enqueue(
+        &self,
+        record: ObservationRecord,
+        credit: RecordCredit,
+    ) -> ObservationPublishOutcome {
+        let sequence = record.stamp.sequence;
         let record = QueuedRecord::resident(record, credit);
         // Keep the bounded channel's preallocated slots pointer-sized. The
         // actual record remains owned and byte-accounted until delivery.
@@ -483,14 +586,26 @@ impl ByteBoundedObservationProducer {
                 self.shared.enqueued.fetch_add(1, Ordering::Relaxed);
                 ObservationPublishOutcome::Enqueued { sequence }
             }
-            Err(TrySendError::Full(record)) => {
-                drop(record);
-                self.restore_and_drop(sequence, ObservationLossReason::QueueEventsExceeded);
-                ObservationPublishOutcome::Dropped { sequence }
-            }
-            Err(TrySendError::Disconnected(record)) => {
-                drop(record);
-                self.restore_and_drop(sequence, ObservationLossReason::WorkerDisconnected);
+            Err(error) => {
+                let (message, reason) = match error {
+                    TrySendError::Full(message) => {
+                        (message, ObservationLossReason::QueueEventsExceeded)
+                    }
+                    TrySendError::Disconnected(message) => {
+                        (message, ObservationLossReason::WorkerDisconnected)
+                    }
+                };
+                let ProducerMessage::Record(record) = *message else {
+                    unreachable!("enqueue submits a data record");
+                };
+                let bundle_version = record.bundle_version();
+                if self.shared.bound_lifecycle().is_some() {
+                    self.restore_and_drop(sequence, reason, bundle_version);
+                    drop(record);
+                } else {
+                    drop(record);
+                    self.restore_and_drop(sequence, reason, bundle_version);
+                }
                 ObservationPublishOutcome::Dropped { sequence }
             }
         }
@@ -597,35 +712,26 @@ impl ByteBoundedObservationProducer {
         }
     }
 
-    fn restore_and_drop(&self, sequence: u64, reason: ObservationLossReason) {
-        record_loss(
+    fn restore_and_drop(
+        &self,
+        sequence: u64,
+        reason: ObservationLossReason,
+        bundle_version: Option<Arc<super::super::wal::WalBundleVersion>>,
+    ) {
+        if let Some(lifecycle) = self.shared.bound_lifecycle() {
+            lifecycle.publish_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        record_loss_in_bundle(
             &self.shared,
             ObservationLossWatermark {
                 first_sequence: sequence,
                 last_sequence: sequence,
                 reason,
             },
+            bundle_version,
         );
         self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-        // This control pulse has its own event-capacity slot and no byte
-        // reservation. If the event queue is already full, the worker checks
-        // pending loss after draining every queued record.
-        if self
-            .shared
-            .content
-            .as_ref()
-            .is_some_and(|content| content.loss_wake_queued.swap(true, Ordering::AcqRel))
-        {
-            return;
-        }
-        if self
-            .sender
-            .try_send(Box::new(ProducerMessage::GapHeartbeat))
-            .is_err()
-            && let Some(content) = &self.shared.content
-        {
-            content.loss_wake_queued.store(false, Ordering::Release);
-        }
+        self.wake_for_loss();
     }
 }
 
@@ -670,43 +776,6 @@ fn reserve_bytes_up_to(shared: &ProducerShared, bytes: usize, ceiling: usize) ->
     }
 }
 
-fn record_loss(shared: &ProducerShared, loss: ObservationLossWatermark) {
-    let mut pending = lock(&shared.pending_loss);
-    pending.push_back(loss);
-    pending
-        .make_contiguous()
-        .sort_by_key(|watermark| watermark.first_sequence);
-    let mut merged: VecDeque<ObservationLossWatermark> = VecDeque::with_capacity(pending.len());
-    for watermark in pending.drain(..) {
-        if let Some(last) = merged.back_mut()
-            && last.reason == watermark.reason
-            && last
-                .last_sequence
-                .checked_add(1)
-                .is_some_and(|next| next >= watermark.first_sequence)
-        {
-            last.last_sequence = last.last_sequence.max(watermark.last_sequence);
-        } else {
-            merged.push_back(watermark);
-        }
-    }
-    *pending = merged;
-    if pending.len() > MAX_PENDING_LOSS_RANGES {
-        let first = pending.front().expect("pending loss exists").first_sequence;
-        let last = pending
-            .iter()
-            .map(|watermark| watermark.last_sequence)
-            .max()
-            .expect("pending loss exists");
-        pending.clear();
-        pending.push_back(ObservationLossWatermark {
-            first_sequence: first,
-            last_sequence: last,
-            reason: ObservationLossReason::Compacted,
-        });
-    }
-}
-
 fn producer_worker(
     receiver: Receiver<Box<ProducerMessage>>,
     sink: Arc<dyn ObservationRecordSink>,
@@ -717,6 +786,7 @@ fn producer_worker(
     let mut records = BTreeMap::<u64, QueuedRecord>::new();
     let mut flushes = Vec::<(u64, SyncSender<()>)>::new();
     let mut retry_at = None;
+    let mut retry_loss = None;
     let mut retry_backoff = GAP_RETRY_INITIAL_BACKOFF;
     let mut contiguous_ceiling: Option<u64> = None;
     let mut disconnected = false;
@@ -725,50 +795,61 @@ fn producer_worker(
         let timeout = retry_at.map_or(LOSS_POLL_INTERVAL, |deadline: Instant| {
             deadline.saturating_duration_since(Instant::now())
         });
-        match receiver.recv_timeout(timeout).map(|message| *message) {
-            Ok(ProducerMessage::Record(record)) => {
-                if record.sequence() < expected_sequence {
-                    // A compacted loss declaration may conservatively cover
-                    // a record that was still waiting in the event queue.
-                    // Its sequence is already terminally declared as a gap.
-                    drop(record);
-                    shared.dropped.fetch_add(1, Ordering::Relaxed);
-                } else if let Some(replaced) = records.insert(record.sequence(), record) {
-                    drop(replaced);
-                    shared.dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            Ok(ProducerMessage::GapHeartbeat) => {
-                if let Some(content) = &shared.content {
-                    content.loss_wake_queued.store(false, Ordering::Release);
-                }
-            }
-            #[cfg(test)]
-            Ok(ProducerMessage::Flush {
-                through_sequence,
-                acknowledge,
-            }) => flushes.push((through_sequence, acknowledge)),
+        match receiver.recv_timeout(timeout) {
+            Ok(message) => delivery::collect_message(
+                *message,
+                &shared,
+                expected_sequence,
+                &mut records,
+                &mut flushes,
+            ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => disconnected = true,
         }
 
-        // Do not wait for a batch: amortize a backlog already admitted under
-        // the unchanged byte ceiling. Keep controls and out-of-order records.
-        delivery::drain_ready(
-            &receiver,
-            &shared,
-            expected_sequence,
-            &mut records,
-            &mut flushes,
-        );
+        let lifecycle = shared.bound_lifecycle();
+        let batch_records = if lifecycle.is_some() {
+            super::LIFECYCLE_BATCH_RECORDS
+        } else {
+            super::DELIVERY_BATCH_RECORDS
+        };
+        if lifecycle.is_none() {
+            delivery::drain_ready(
+                &receiver,
+                &shared,
+                expected_sequence,
+                &mut records,
+                &mut flushes,
+                batch_records - 1,
+            );
+        }
 
         loop {
+            // Refill from the already-admitted backlog after each lifecycle
+            // exchange, including short receipts from an adaptive split.
+            if lifecycle.is_some() {
+                delivery::drain_ready(
+                    &receiver,
+                    &shared,
+                    expected_sequence,
+                    &mut records,
+                    &mut flushes,
+                    batch_records,
+                );
+            }
             if retry_at.is_some_and(|deadline| Instant::now() < deadline) {
                 break;
             }
-            let loss = pending_loss_at(&shared, expected_sequence);
+            let loss = retry_loss
+                .take()
+                .or_else(|| pending_loss_at(&shared, expected_sequence));
             if let Some(loss) = loss {
-                let record = gap_heartbeat_record(&identity, loss);
+                let watermark = loss.watermark;
+                let record = gap_heartbeat_record_in_bundle(
+                    &identity,
+                    watermark,
+                    loss.bundle_version.clone(),
+                );
                 let result = catch_unwind(AssertUnwindSafe(|| sink.deliver(&record)));
                 match result {
                     Ok(Ok(ack))
@@ -777,13 +858,17 @@ fn producer_worker(
                         shared
                             .gap_heartbeats_delivered
                             .fetch_add(1, Ordering::Relaxed);
-                        let gap_ceiling = loss.first_sequence.saturating_sub(1);
+                        let gap_ceiling = watermark.first_sequence.saturating_sub(1);
                         contiguous_ceiling = Some(
                             contiguous_ceiling
                                 .map_or(gap_ceiling, |current| current.min(gap_ceiling)),
                         );
-                        discard_covered_records(&shared, &mut records, loss.last_sequence);
-                        expected_sequence = loss.last_sequence.saturating_add(1);
+                        discard_covered_records(&shared, &mut records, watermark.last_sequence);
+                        expected_sequence = watermark.last_sequence.saturating_add(1);
+                        if let Some(lifecycle) = lifecycle {
+                            lifecycle.gap_settled(watermark);
+                            shared.drain.settled(watermark.last_sequence);
+                        }
                         retry_at = None;
                         retry_backoff = GAP_RETRY_INITIAL_BACKOFF;
                         continue;
@@ -803,7 +888,13 @@ fn producer_worker(
                 shared
                     .gap_heartbeat_failures
                     .fetch_add(1, Ordering::Relaxed);
-                record_loss(&shared, loss);
+                if lifecycle.is_some() {
+                    // Keep an attempted declaration stable even as more
+                    // losses accumulate behind it.
+                    retry_loss = Some(loss);
+                } else {
+                    record_loss_in_bundle(&shared, watermark, loss.bundle_version);
+                }
                 retry_at = Some(Instant::now() + retry_backoff);
                 retry_backoff = retry_backoff
                     .checked_mul(2)
@@ -821,7 +912,11 @@ fn producer_worker(
                 &mut records,
                 &mut expected_sequence,
                 contiguous_ceiling,
+                batch_records,
             );
+            if lifecycle.is_some() {
+                shared.drain.settled(expected_sequence.saturating_sub(1));
+            }
         }
 
         shared.drain.settled(expected_sequence.saturating_sub(1));
@@ -840,26 +935,6 @@ fn producer_worker(
     }
 }
 
-fn pending_loss_at(
-    shared: &ProducerShared,
-    expected_sequence: u64,
-) -> Option<ObservationLossWatermark> {
-    let mut pending = lock(&shared.pending_loss);
-    while pending
-        .front()
-        .is_some_and(|loss| loss.last_sequence < expected_sequence)
-    {
-        pending.pop_front();
-    }
-    let mut loss = *pending.front()?;
-    if loss.first_sequence > expected_sequence {
-        return None;
-    }
-    pending.pop_front();
-    loss.first_sequence = expected_sequence;
-    Some(loss)
-}
-
 fn discard_covered_records(
     shared: &ProducerShared,
     records: &mut BTreeMap<u64, QueuedRecord>,
@@ -875,79 +950,6 @@ fn discard_covered_records(
             shared.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
-}
-
-fn gap_heartbeat_record(
-    identity: &ObservationProducerIdentity,
-    loss: ObservationLossWatermark,
-) -> ObservationRecord {
-    let stamp = ObservationSequenceStamp {
-        identity: identity.clone(),
-        sequence: loss.last_sequence,
-        loss_watermark: Some(loss),
-    };
-    let payload: Arc<[u8]> = serde_json::to_vec(&ObservationGapHeartbeatV1 {
-        schema_version: OBSERVATION_GAP_HEARTBEAT_SCHEMA.into(),
-        channel: identity.channel.to_string(),
-        producer: ProducerDescriptorV1 {
-            component: identity.component.to_string(),
-            revision: identity.revision.to_string(),
-            producer_id: identity.producer_id.to_string(),
-            producer_epoch: identity.producer_epoch.to_string(),
-            stream_id: identity.stream_id.to_string(),
-        },
-        sequence: loss.last_sequence,
-        event_id: format!(
-            "gap:{}:{}:{}:{}",
-            identity.stream_id,
-            loss.first_sequence,
-            loss.last_sequence,
-            loss_reason_label(loss.reason)
-        ),
-        loss_watermark: LossWatermarkV1 {
-            first_sequence: loss.first_sequence,
-            last_sequence: loss.last_sequence,
-            reason: loss_reason_label(loss.reason).into(),
-        },
-        completeness_delta: "partial".into(),
-    })
-    .unwrap_or_else(|_| {
-        br#"{"schema_version":"hiroute.observation.gap-heartbeat/v1","completeness_delta":"partial"}"#.to_vec()
-    })
-    .into();
-    ObservationRecord {
-        stamp,
-        accounted_bytes: payload.len().saturating_add(RECORD_ACCOUNTING_BYTES),
-        payload,
-        gap_heartbeat: true,
-        timing: None,
-    }
-}
-
-fn loss_reason_label(reason: ObservationLossReason) -> &'static str {
-    match reason {
-        ObservationLossReason::PublishContended => "publish_contended",
-        ObservationLossReason::QueueBytesExceeded => "queue_bytes_exceeded",
-        ObservationLossReason::QueueEventsExceeded => "queue_events_exceeded",
-        ObservationLossReason::EventTooLarge => "event_too_large",
-        ObservationLossReason::SinkFailed => "sink_failed",
-        ObservationLossReason::SinkPanicked => "sink_panicked",
-        ObservationLossReason::SinkNack => "sink_nack",
-        ObservationLossReason::WorkerDisconnected => "worker_disconnected",
-        ObservationLossReason::Compacted => "compacted",
-    }
-}
-
-fn restore_worker_loss(shared: &ProducerShared, sequence: u64, reason: ObservationLossReason) {
-    record_loss(
-        shared,
-        ObservationLossWatermark {
-            first_sequence: sequence,
-            last_sequence: sequence,
-            reason,
-        },
-    );
-    shared.dropped.fetch_add(1, Ordering::Relaxed);
 }
 
 #[cfg(test)]

@@ -313,6 +313,26 @@ pub struct AttemptFailureFacts {
     pub termination_reason: ObservationLabel,
 }
 
+const SEND_GUARD_REJECTED_REASON: &str = "request_send_guard_rejected";
+const SEND_COMMIT_REJECTED_REASON: &str = "request_send_commit_rejected";
+
+impl AttemptFailureFacts {
+    /// A captured policy gate refused before provider-visible bytes could commit.
+    pub fn is_unsent_guard_rejection(&self) -> bool {
+        self.class == AttemptFailureClass::Credential
+            && !self.request_committed
+            && self.termination_reason.as_str() == SEND_GUARD_REJECTED_REASON
+    }
+
+    /// Captured authority or durable admission refused before any upstream request commit.
+    pub fn is_unsent_admission_rejection(&self) -> bool {
+        self.is_unsent_guard_rejection()
+            || (!self.request_committed
+                && self.class == AttemptFailureClass::Materialization
+                && self.termination_reason.as_str() == SEND_COMMIT_REJECTED_REASON)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AttemptMaterializationFailure {
     pub class: AttemptMaterializationFailureClass,
@@ -644,6 +664,13 @@ pub(super) fn attempt_failure_facts<T: AttemptTransport>(
     exchange: &AttemptExchange<T>,
 ) -> Option<AttemptFailureFacts> {
     let (class, termination_reason) = match error {
+        GatewayExecutionError::Attempt(AttemptError::SendGuardRejected) => {
+            (AttemptFailureClass::Credential, SEND_GUARD_REJECTED_REASON)
+        }
+        GatewayExecutionError::Attempt(AttemptError::SendCommitRejected) => (
+            AttemptFailureClass::Materialization,
+            SEND_COMMIT_REJECTED_REASON,
+        ),
         GatewayExecutionError::Attempt(AttemptError::ConnectFailed)
         | GatewayExecutionError::Attempt(AttemptError::ConnectTimeout) => {
             (AttemptFailureClass::Connect, "connect")

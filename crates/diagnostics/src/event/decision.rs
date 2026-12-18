@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::ControlOperation;
+use super::{ControlOperation, NativeIdentifier};
 use crate::{error::EventErrorCode, identity::CorrelationToken};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,4 +85,26 @@ pub enum DecisionExchangePhase {
     ResponseFinalize,
     HttpRejected,
     ResponseDecode,
+}
+
+/// The process that opened the transport. Pod identity comes from deployment evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionProbeSource {
+    Management,
+    RoleAll,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionProbeEnd {
+    pub source: DecisionProbeSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_token: Option<CorrelationToken>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<NativeIdentifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<NativeIdentifier>,
+    pub passed: bool,
+    pub elapsed_ms: u64,
 }

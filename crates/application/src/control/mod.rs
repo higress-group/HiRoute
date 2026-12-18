@@ -845,10 +845,18 @@ pub trait RoutingFactsPort: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlRole {
+    ControlOnly,
+    All,
+    Management,
+}
+
 #[derive(Clone)]
 pub struct ApplicationPorts {
-    /// True only after the daemon has composed the Gateway and the combined role is ready.
-    pub role_all_ready: bool,
+    /// Workspace owned by this process. Local file mode uses the released default.
+    pub workspace_id: WorkspaceId,
+    pub role: ControlRole,
     pub model_catalog: Option<Arc<dyn crate::model_catalog::ModelCatalogPort>>,
     pub model_feed: Option<Arc<dyn crate::model_feed::ModelFeedPort>>,
     pub prices: Option<Arc<dyn crate::prices::SourcePriceControlPort>>,
@@ -869,6 +877,11 @@ pub struct ApplicationPorts {
 }
 
 impl ApplicationPorts {
+    pub fn with_workspace(mut self, workspace: WorkspaceId) -> Self {
+        self.workspace_id = workspace;
+        self
+    }
+
     pub fn with_work_plans(
         mut self,
         port: Arc<crate::delegation::work_plans::WorkPlanDirectory>,
@@ -901,7 +914,8 @@ impl ApplicationPorts {
         value_scope: Arc<dyn ValueScopePort>,
     ) -> Self {
         Self {
-            role_all_ready: false,
+            workspace_id: WorkspaceId::default(),
+            role: ControlRole::ControlOnly,
             model_catalog: None,
             model_feed: None,
             prices: None,
@@ -923,7 +937,7 @@ impl ApplicationPorts {
     }
 
     pub fn with_role_all_ready(mut self) -> Self {
-        self.role_all_ready = true;
+        self.role = ControlRole::All;
         self
     }
 

@@ -145,6 +145,45 @@ async fn runtime_state_in_memory_adapter_rejects_non_incrementing_next_generatio
 }
 
 #[tokio::test]
+async fn expired_local_probe_cannot_complete_after_its_lease() {
+    let store = InMemoryRuntimeStateStore::default();
+    let key = RuntimeStateKey::binding("expired-probe");
+    let expired = Instant::now() - Duration::from_secs(1);
+    store.insert(
+        key.clone(),
+        RuntimeStateEntry {
+            generation: 8,
+            health: RuntimeHealth::CoolingDown { until: expired },
+            probe_lease_until: Some(expired),
+            transient_backoff_step: 1,
+        },
+    );
+    assert_eq!(
+        store.read(&key, &scope()).await.unwrap().probe_lease_until,
+        None
+    );
+    let next = RuntimeStateEntry {
+        generation: 9,
+        ..Default::default()
+    };
+    assert_eq!(
+        store
+            .compare_and_swap(&key, 8, next, &scope())
+            .await
+            .unwrap(),
+        CasOutcome::Conflict
+    );
+    let permit = acquire_target_permit(&store, &key, &scope())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.entry(&key).generation, 9);
+    validate_permit(&store, &key, permit, &scope())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn expired_cooldown_probe_lease_covers_the_bounded_attempt() {
     let store = InMemoryRuntimeStateStore::default();
     let key = RuntimeStateKey::binding("slow-model-binding");

@@ -21,33 +21,88 @@ mod feedback;
 
 pub(super) use bounded::ObservationProducerIdentity;
 pub(super) use bounded::ObservationWorkReservation;
+#[cfg(test)]
+use bounded::WorkerCompletion;
 use bounded::{
     ByteBoundedObservationProducer, ObservationLossReason, ObservationLossWatermark,
     ObservationSequenceStamp, RECORD_ACCOUNTING_BYTES,
 };
 pub(super) use bounded::{ContentQueueLimits, ContentSpool};
 pub use bounded::{
-    ContentResourceSnapshot, ObservationAck, ObservationError, ObservationNack, ObservationRecord,
-    ObservationRecordSink,
+    ContentResourceSnapshot, LifecycleQueueSnapshot, ObservationAck, ObservationError,
+    ObservationNack, ObservationRecord, ObservationRecordSink,
 };
 pub use feedback::accounted_acknowledgement;
-use feedback::receiver_unavailable_nack;
+pub(super) use feedback::receiver_unavailable_nack;
+
+pub(super) const DELIVERY_BATCH_RECORDS: usize = 32;
+pub(super) const LIFECYCLE_BATCH_RECORDS: usize = 128;
+
+/// Tier 2 settles each record individually. A receipt for a later sequence
+/// cannot settle this record, even on a correctly assigned stream.
+pub(super) fn feedback_matches_record(
+    record: &ObservationRecord,
+    result: &Result<ObservationAck, ObservationNack>,
+) -> bool {
+    match result {
+        Ok(ack) => {
+            ack.highest_accounted_sequence == record.stamp().sequence
+                && feedback::acknowledgement_covers_record(record, ack, None)
+        }
+        Err(nack) => feedback::nack_matches_record(record, nack),
+    }
+}
 
 const DEFAULT_QUEUE_BYTES: usize = 512 * 1024;
 const MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+
+struct ContentAdmission {
+    estimate: usize,
+    background: bool,
+    control: bool,
+}
 
 #[derive(Clone)]
 pub(super) struct ChannelProducer {
     component: Arc<str>,
     revision: Arc<str>,
     inner: Option<ByteBoundedObservationProducer>,
+    bundle_version: Option<Arc<super::wal::WalBundleVersion>>,
 }
 
 impl ChannelProducer {
+    pub(super) fn in_bundle(&self, bundle: Option<Arc<super::wal::WalBundleVersion>>) -> Self {
+        Self {
+            bundle_version: bundle,
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn identity(&self) -> Option<super::schema::ObservationFeedbackIdentityV1> {
+        let identity = self.inner.as_ref()?.identity();
+        Some(super::schema::ObservationFeedbackIdentityV1 {
+            channel: identity.channel.to_string(),
+            producer_id: identity.producer_id.to_string(),
+            producer_epoch: identity.producer_epoch.to_string(),
+            stream_id: identity.stream_id.to_string(),
+        })
+    }
+
+    pub(super) fn bind_tier2_scope(&self, workspace_id: &str, control_epoch: &str) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.bind_tier2_scope(workspace_id, control_epoch))
+    }
+
     pub(super) fn drain(&self, timeout: Duration) -> Result<(), ObservationError> {
         self.inner
             .as_ref()
             .map_or(Ok(()), |inner| inner.drain(timeout))
+    }
+
+    #[cfg(test)]
+    pub(super) fn worker_completion(&self) -> Option<Arc<WorkerCompletion>> {
+        self.inner.as_ref().map(|inner| inner.worker_completion())
     }
 
     #[cfg(test)]
@@ -72,6 +127,10 @@ impl ChannelProducer {
 
     pub(super) fn content_resource_snapshot(&self) -> Option<ContentResourceSnapshot> {
         self.inner.as_ref()?.content_resource_snapshot()
+    }
+
+    pub(super) fn lifecycle_queue_snapshot(&self) -> Option<LifecycleQueueSnapshot> {
+        self.inner.as_ref()?.lifecycle_queue_snapshot()
     }
 
     pub(super) fn content_capacity(&self) -> Option<usize> {
@@ -115,18 +174,28 @@ impl ChannelProducer {
             return Err("content_capture_unavailable");
         };
         inner
-            .publish_content(timing, estimate, background, control, spool, move |stamp| {
-                let producer = descriptor(&stamp, &component, &revision);
-                let loss = stamp.loss_watermark.map(loss_watermark);
-                serde_json::to_vec(&build(producer, stamp.sequence, loss))
-            })
+            .publish_content_in_bundle(
+                timing,
+                ContentAdmission {
+                    estimate,
+                    background,
+                    control,
+                },
+                spool,
+                self.bundle_version.clone(),
+                move |stamp| {
+                    let producer = descriptor(&stamp, &component, &revision);
+                    let loss = stamp.loss_watermark.map(loss_watermark);
+                    serde_json::to_vec(&build(producer, stamp.sequence, loss))
+                },
+            )
             .await
             .map_err(|error| error.reason())
     }
 
     pub(super) fn declare_work_loss(&self) {
         if let Some(inner) = &self.inner {
-            inner.declare_work_loss();
+            inner.declare_work_loss(self.bundle_version.clone());
         }
     }
 
@@ -135,15 +204,28 @@ impl ChannelProducer {
             component: Arc::from(component),
             revision: Arc::from(revision),
             inner: None,
+            bundle_version: None,
         }
     }
 
+    #[cfg(test)]
     pub(super) fn new(
         identity: ObservationProducerIdentity,
         queue_bytes: usize,
         sink: Arc<dyn ObservationRecordSink>,
         diagnostics: Arc<Mutex<DiagnosticsPort>>,
         channel: ObservationChannel,
+    ) -> Self {
+        Self::new_with_content_quota(identity, queue_bytes, sink, diagnostics, channel, None)
+    }
+
+    pub(super) fn new_with_content_quota(
+        identity: ObservationProducerIdentity,
+        queue_bytes: usize,
+        sink: Arc<dyn ObservationRecordSink>,
+        diagnostics: Arc<Mutex<DiagnosticsPort>>,
+        channel: ObservationChannel,
+        content_quota: Option<Arc<crate::replay::OverflowQuota>>,
     ) -> Self {
         let component = Arc::clone(&identity.component);
         let revision = Arc::clone(&identity.revision);
@@ -159,10 +241,11 @@ impl ChannelProducer {
         // request receipts incomplete even though the sink was healthy.
         let queue_events = (queue_bytes / RECORD_ACCOUNTING_BYTES).max(1);
         let inner = if channel == ObservationChannel::Content {
-            ByteBoundedObservationProducer::new_content(
+            ByteBoundedObservationProducer::new_content_with_quota(
                 identity,
                 ContentQueueLimits::for_capacity(queue_bytes),
                 sink,
+                content_quota,
             )
             .ok()
         } else {
@@ -172,6 +255,7 @@ impl ChannelProducer {
             component,
             revision,
             inner,
+            bundle_version: None,
         }
     }
 
@@ -194,6 +278,21 @@ impl ChannelProducer {
         self.publish_with_credit(timing, None, 0, build);
     }
 
+    pub(super) fn publish_bulk_frame<T, F>(
+        &self,
+        timing: Option<super::latency::RequestLatency>,
+        build: F,
+    ) where
+        T: Serialize,
+        F: FnOnce(ProducerDescriptorV1, u64, Option<LossWatermarkV1>) -> T,
+    {
+        if let Some(inner) = &self.inner {
+            inner.publish_bulk_frame(timing, self.bundle_version.clone(), |stamp| {
+                encode_envelope(&stamp, &self.component, &self.revision, build)
+            });
+        }
+    }
+
     pub(super) fn publish_with_credit<T, F>(
         &self,
         timing: Option<super::latency::RequestLatency>,
@@ -211,16 +310,33 @@ impl ChannelProducer {
             return true;
         };
         matches!(
-            inner.publish_timed(timing, deadline, credit_bytes, move |stamp| {
-                let producer = descriptor(&stamp, &component, &revision);
-                let loss = stamp.loss_watermark.map(loss_watermark);
-                serde_json::to_vec(&build(producer, stamp.sequence, loss)).unwrap_or_else(|_| {
-                    br#"{"schema_version":"hiroute.observation.serialization-failure/v1"}"#.to_vec()
-                })
-            }),
+            inner.publish_in_bundle(
+                timing,
+                deadline,
+                credit_bytes,
+                self.bundle_version.clone(),
+                move |stamp| encode_envelope(&stamp, &component, &revision, build)
+            ),
             bounded::ObservationPublishOutcome::Enqueued { .. }
         )
     }
+}
+
+fn encode_envelope<T, F>(
+    stamp: &ObservationSequenceStamp,
+    component: &str,
+    revision: &str,
+    build: F,
+) -> Vec<u8>
+where
+    T: Serialize,
+    F: FnOnce(ProducerDescriptorV1, u64, Option<LossWatermarkV1>) -> T,
+{
+    let producer = descriptor(stamp, component, revision);
+    let loss = stamp.loss_watermark.map(loss_watermark);
+    serde_json::to_vec(&build(producer, stamp.sequence, loss)).unwrap_or_else(|_| {
+        br#"{"schema_version":"hiroute.observation.serialization-failure/v1"}"#.to_vec()
+    })
 }
 
 fn descriptor(

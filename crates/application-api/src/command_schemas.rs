@@ -214,8 +214,12 @@ pub fn command_schemas(command_id: &str) -> Option<CommandSchemasV1> {
             response!(RoutingTimelinePageV1),
         ),
         "sessions.status" => (
-            request!(ClientEmptyRequestV1),
-            response!(hiroute_domain::ObservationStatusV1),
+            request!(ClientEmptyRequestV1, Tier1LossQueryV1, Tier2CoverageQueryV1),
+            response!(
+                hiroute_domain::ObservationStatusV1,
+                Tier1LossPageV1,
+                Tier2CoverageReportV1
+            ),
         ),
         "observation.storage.show" => (
             schema::<ClientEmptyRequestV1>(false),
@@ -441,6 +445,8 @@ pub fn command_schemas(command_id: &str) -> Option<CommandSchemasV1> {
         examples: examples(command_id),
         example_guidance: if command_id == "compute.connection.test" {
             "Templates show syntax, not a successful check. Save the native template as native-request.json or the registered template as registered-request.json. For a registered option, run hiroute compute connection options --output json, choose an option with registered_check_available=true, and replace the entire request.expected_catalog with data.catalog from that response. Register the credential with hiroute protected-input register --candidate <REF> --secret-fd <FD> --output json; after registered=true, use that REF for request.input_candidate.candidate_ref and the matching candidate_ref (request.candidate_ref for registered, request.draft.candidate_ref for native), with input_candidate.candidate_revision=1 for this protected-input protocol. Use your own lineage_ref/check_id and edit_revision for this check. Native API templates also require your actual endpoint, protocol profile and authentication semantics. Keep secret bytes in the separate protected-input channel. inference_model_id=null performs no model inference; a selected inference model can consume quota. Read the result's reachability, authentication, directory and inference fields: a successful command or selectable candidate does not establish provider verification. For a key-authenticated option with neither an inventory path nor a selected inference model, no remote probe runs; reachability=not_run, authentication=unknown, directory=not_run and inference=not_run leave connectivity and the API key unverified. The current bundled OpenRouter template follows this path. Catalog example digests/revisions are placeholders and cannot authorize a check."
+        } else if command_id == "sessions.status" {
+            "Use the empty request for completeness, view=tier1_loss_alerts for enterprise loss alerts, or view=tier2_coverage with limit=1..200 (default 100) for enterprise Tier 2 stream coverage. Tier 2 coverage_ratio is null when coverage is unknown; truncated and gaps_truncated disclose bounded report arrays. For Tier 1 continuation, copy the returned data.next object into after with the same view. Restart from the initial query after an accounting epoch change. Exact counts measure missing stream sequences. Possible tails have unknown count and upper bound. Stream coverage and loss counts do not establish lost requests, supplier usage or fees."
         } else if command_id == "compute.budgets.preview" {
             "Save the example as key-budget-preview.json. Use compute list to fill in the saved source ID, its current model refs and Key ID, and the snapshot revisions. The example configures a new fixed allowance. To edit an existing allowance, query the source with compute budgets get and find the definition bound to the Key. Copy its budget_id, display_name and complete policy, including currency and renewal, into the assignment. Set expected_revision to the definition's revision, omit initial_remaining_micros, and change only the fields you intend to edit. Review the preview before submitting its exact spec, accept_digest and expected_revisions with a stable idempotency_key to compute connection apply."
         } else {
@@ -451,6 +457,11 @@ pub fn command_schemas(command_id: &str) -> Option<CommandSchemasV1> {
 
 fn examples(command_id: &str) -> Vec<Value> {
     match command_id {
+        "sessions.status" => vec![
+            json!({}),
+            json!({"view":"tier1_loss_alerts"}),
+            json!({"view":"tier2_coverage","limit":100}),
+        ],
         "compute.budgets.get" => vec![json!({})],
         "compute.budgets.preview" => vec![json!({
             "change": {
@@ -675,5 +686,29 @@ mod timeline_tests {
         );
         assert!(object_with_property(&schemas.response, "request_models").is_some());
         assert!(object_with_property(&schemas.response, "execution_attribution").is_some());
+    }
+
+    #[test]
+    fn sessions_status_schema_describes_bounded_tier2_coverage() {
+        let schemas = command_schemas("sessions.status").unwrap();
+        let query = object_with_property(&schemas.request, "limit").unwrap();
+        assert_eq!(query["properties"]["limit"]["default"], 100);
+        assert_eq!(query["properties"]["limit"]["minimum"], 1);
+        assert_eq!(query["properties"]["limit"]["maximum"], 200);
+        assert_eq!(query["additionalProperties"], false);
+        assert!(
+            query["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "view")
+        );
+        assert!(object_with_property(&schemas.response, "coverage_ratio").is_some());
+        assert!(object_with_property(&schemas.response, "uncertain_tail_cause").is_some());
+        assert!(
+            schemas
+                .examples
+                .contains(&json!({"view":"tier2_coverage","limit":100}))
+        );
     }
 }

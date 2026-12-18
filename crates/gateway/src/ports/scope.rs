@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Instant;
 
 use thiserror::Error;
@@ -10,6 +11,8 @@ use tokio_util::sync::CancellationToken;
 pub struct ExecutionScope {
     deadline: Instant,
     cancellation: CancellationToken,
+    runtime_state_namespace: Option<Arc<str>>,
+    spending_request_id: Option<Arc<str>>,
 }
 
 impl ExecutionScope {
@@ -17,7 +20,29 @@ impl ExecutionScope {
         Self {
             deadline,
             cancellation,
+            runtime_state_namespace: None,
+            spending_request_id: None,
         }
+    }
+
+    /// The workspace/control epoch captured with this request's configuration.
+    pub fn with_runtime_state_namespace(mut self, namespace: impl Into<Arc<str>>) -> Self {
+        self.runtime_state_namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn runtime_state_namespace(&self) -> Option<&str> {
+        self.runtime_state_namespace.as_deref()
+    }
+
+    /// Explicit request correlation for pre-planner decision accounting, where
+    /// the execution observation task-local has not been entered yet.
+    pub(crate) fn with_spending_request_id(mut self, id: Option<&str>) -> Self {
+        self.spending_request_id = id.map(Arc::from);
+        self
+    }
+    pub(crate) fn spending_request_id(&self) -> Option<&str> {
+        self.spending_request_id.as_deref()
     }
 
     pub fn deadline(&self) -> Instant {

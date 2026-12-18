@@ -212,6 +212,11 @@ See the [Linux Web UI and CLI guide](https://hiroute.ai/en/docs/install-linux/) 
 
 ## Go further
 
+- **Enterprise Kubernetes deployment:** run one management service and two independent Gateways.
+  [Cluster startup (中文)](docs/enterprise-kubernetes.zh-CN.md) ·
+  [Linux container images (中文)](docs/enterprise-container-images.zh-CN.md) ·
+  [WAL registration (中文)](docs/enterprise-wal-registration.zh-CN.md) ·
+  [Acceptance scope](docs/enterprise-deployment-acceptance.md)
 - **Other routing modes:** fixed model, custom branches and free first, alongside difficulty
   routing. [Model routing](https://hiroute.ai/en/docs/model-routing/)
 - **Agent collaboration:** expose Worker plans for delegated tasks. [Task routing](https://hiroute.ai/en/docs/task-routing/)

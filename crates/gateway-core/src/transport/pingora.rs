@@ -17,7 +17,7 @@ use std::{future::Future, pin::Pin};
 use async_trait::async_trait;
 use bytes::Bytes;
 use pingora_core::apps::{
-    HttpPersistentSettings, HttpServerApp, HttpServerOptions, ReusedHttpStream,
+    HttpPersistentSettings, HttpServerApp, HttpServerOptions, ReusedHttpStream, ServerApp,
 };
 use pingora_core::listeners::ALPN;
 use pingora_core::protocols::http::ServerSession;
@@ -45,14 +45,18 @@ use crate::runtime::attempt::{
 };
 use crate::transport::{
     GatewayLifecycle, GatewayRequestHead, GatewayResponseHead, GatewaySession, HttpProtocol,
-    SessionReuse, TransportError,
+    ResponseWriteCompletion, SessionReuse, TransportError,
 };
 
-pub const PINNED_PINGORA_REVISION: &str = "0046038bd402bc82912da862dadf9a479f31e9f1";
+pub const PINNED_PINGORA_REVISION: &str = "050869a971214465a3f6c85a80b3beb510af0e07";
 const SHUTDOWN_REQUEST_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const UPSTREAM_READER_MAILBOX_CAPACITY: usize = 1;
 
 mod client;
+#[cfg(feature = "e2e-test-control")]
+mod completion_faults;
+mod completion_io;
+mod completion_witness;
 mod connector;
 mod proxy;
 mod server;

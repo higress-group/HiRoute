@@ -287,6 +287,40 @@ impl ObservationQueryService {
         self.port.get_value(&principal.workspace_id, query)
     }
 
+    pub fn tier1_loss_alerts(
+        &self,
+        principal: &ObservationPrincipalV1,
+        query: &hiroute_domain::Tier1LossQueryV1,
+    ) -> Result<hiroute_domain::Tier1LossPageV1, ObservationQueryError> {
+        require(principal, ObservationCapabilityV1::ReadFacts)?;
+        self.port.tier1_loss_alerts(&principal.workspace_id, query)
+    }
+
+    pub fn tier2_coverage(
+        &self,
+        principal: &ObservationPrincipalV1,
+        query: &hiroute_domain::Tier2CoverageQueryV1,
+        now_ms: i64,
+    ) -> Result<hiroute_domain::Tier2CoverageReportV1, ObservationQueryError> {
+        require(principal, ObservationCapabilityV1::ReadFacts)?;
+        if !(1..=200).contains(&query.limit) {
+            return Err(ObservationQueryError::InvalidQuery);
+        }
+        let budget = hiroute_domain::ObservationReaderContext::QUERY_BUDGET;
+        // The existing status principal is admitted by management/Local Control,
+        // never supplied by this query. Coverage carries no body or cursor grant.
+        let reader = hiroute_domain::ObservationReaderContext::local_user(
+            principal.workspace_id.clone(),
+            "protected-local-observer".into(),
+            0,
+            now_ms.saturating_add(budget.as_millis() as i64),
+            false,
+            false,
+        )?
+        .with_query_deadline(std::time::Instant::now() + budget);
+        self.port.tier2_coverage(&reader, query, now_ms)
+    }
+
     pub fn get_status(
         &self,
         principal: &ObservationPrincipalV1,
