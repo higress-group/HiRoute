@@ -36,6 +36,7 @@ class ManagementLayout(NamedTuple):
     selector: str = 'app.kubernetes.io/name=hiroute-management'
     runtime_config: str = '/run/pg-config/runtime.json'
     authority_volume: str = 'wal-authority'
+    expected_pod: str = ''
 
 
 DEFAULT_LAYOUT = ManagementLayout()
@@ -141,6 +142,7 @@ def management_epoch(workspace, *, layout=DEFAULT_LAYOUT):
     before = process_status(pods[0], 'management')
     name = (pods[0].get('metadata') or {}).get('name')
     require(name, 'Management Pod is missing its name')
+    require(not layout.expected_pod or name == layout.expected_pod, 'unexpected Management Pod')
     raw = kube(['exec', name, '-c', 'management', '--',
         '/usr/local/bin/hiroute-management-db', '--config', layout.runtime_config,
         'gateway-epoch', '--workspace', workspace])
@@ -773,6 +775,93 @@ def revoke(out, args):
         print(json.dumps({'wal_authority': 'unchanged', 'revision': value['revision']}))
 
 
+# The Helm registrar uses only its projected service account. Keep the token
+# file reference so each kubectl invocation sees kubelet's latest rotation.
+REGISTRAR_DIR = Path('/tmp/hiroute-wal-registrar')
+SERVICE_ACCOUNT = Path('/var/run/secrets/kubernetes.io/serviceaccount')
+
+
+def configure_registrar():
+    for name in ('NS', 'WORKSPACE', 'WAL_MANAGEMENT_POD', 'WAL_MANAGEMENT_UID',
+                 'WAL_GATEWAY_UID', 'WAL_AUTHORITY_UID'):
+        require_text(os.environ.get(name), f'missing registrar setting {name}')
+    require((SERVICE_ACCOUNT / 'namespace').read_text().strip() == os.environ['NS'],
+            'registrar namespace differs from its service account')
+    REGISTRAR_DIR.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(WAL_EVIDENCE=str(REGISTRAR_DIR), KUBE_CONTEXT='registrar',
+                      KUBECONFIG=str(REGISTRAR_DIR / 'kubeconfig'))
+    out = evidence_directory()
+    (out / 'ready').unlink(missing_ok=True)
+    save_json(out / 'kubeconfig', {
+        'apiVersion': 'v1', 'kind': 'Config', 'current-context': 'registrar',
+        'clusters': [{'name': 'local', 'cluster': {
+            'server': 'https://kubernetes.default.svc',
+            'certificate-authority': str(SERVICE_ACCOUNT / 'ca.crt')}}],
+        'users': [{'name': 'registrar', 'user': {'tokenFile': str(SERVICE_ACCOUNT / 'token')}}],
+        'contexts': [{'name': 'registrar', 'context': {
+            'cluster': 'local', 'user': 'registrar', 'namespace': os.environ['NS']}}],
+    })
+    return out
+
+
+def check_cluster_source(cm):
+    for resource, setting in (
+        (cm, 'WAL_AUTHORITY_UID'),
+        (get('statefulset', 'hiroute-gateway'), 'WAL_GATEWAY_UID'),
+        (get('deployment', 'hiroute-management'), 'WAL_MANAGEMENT_UID'),
+    ):
+        metadata = resource['metadata']
+        require(metadata['uid'] == os.environ[setting] and not metadata.get('deletionTimestamp'),
+                f'registrar identity changed: {setting}')
+    raw = cm['data'][AUTHORITY_KEY].encode()
+    pod = os.environ['WAL_MANAGEMENT_POD']
+    for label, path in [('projection', AUTHORITY_PATH),
+                        ('checkpoint', '/state/runtime/wal-authority-checkpoint.json')]:
+        mounted = kube(['exec', pod, '-c', 'management', '--', 'cat', path])
+        require(mounted == raw, f'wait for the Management {label}')
+
+
+def cluster_round(out, apply):
+    # Never initialize, revoke or supply takeover proof from a workload.
+    require(managed_projection(False) == AUTHORITY_KEY, 'unexpected registrar projection')
+    cm = get('configmap', AUTHORITY_CONFIGMAP)
+    check_cluster_source(cm)
+    layout = DEFAULT_LAYOUT._replace(expected_pod=os.environ['WAL_MANAGEMENT_POD'])
+    _, epoch = management_epoch(os.environ['WORKSPACE'], layout=layout)
+    raw, value, changed = plan_reconciliation(cm, epoch, layout=layout)
+    require(len(value['sessions']) == 2 and all(s['process_epoch'] for s in value['sessions']),
+            'registrar requires two active sessions')
+    if not changed:
+        return {'wal_authority': 'unchanged', 'revision': value['revision']}
+    require(managed_projection(False) == AUTHORITY_KEY, 'registrar projection changed')
+    check_cluster_source(cm)
+    return publish_authority(out, cm, raw, value, apply)
+
+
+def registrar_tick(out, apply, interval):
+    ready = out / 'ready'
+    try:
+        result = cluster_round(out, apply)
+    except (RegistrationError, OSError, AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+        ready.unlink(missing_ok=True)
+        # kubectl errors may include commands, authority data or API responses.
+        print(json.dumps({'wal_authority': 'blocked', 'error': type(error).__name__}), flush=True)
+        return
+    if result['wal_authority'] == 'unchanged':
+        save_json(ready, {'expires': time.monotonic() + max(90, 3 * interval)})
+        print(json.dumps(result), flush=True)
+    else:
+        # A successful PATCH still needs the receiver to accept the new revision.
+        ready.unlink(missing_ok=True)
+
+
+def registrar_ready():
+    try:
+        return time.monotonic() < load_json(REGISTRAR_DIR / 'ready')['expires']
+    except (OSError, RegistrationError, KeyError, TypeError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -783,6 +872,8 @@ def main():
     once.add_argument('--takeover-file', type=Path, help='operator-owned proof for one replacement holder')
     watch = commands.add_parser('watch', help='repeat reconciliation for same-holder restarts')
     watch.add_argument('--interval-seconds', type=int, required=True)
+    watch.add_argument('--in-cluster', action='store_true', help='use the chart registrar identity and checkpoint')
+    commands.add_parser('registrar-ready', help='check the in-cluster registrar heartbeat')
     revoke_parser = commands.add_parser('revoke', help='withdraw an existing claim or producer in the current epoch')
     target = revoke_parser.add_mutually_exclusive_group(required=True)
     target.add_argument('--claim-uid')
@@ -794,6 +885,18 @@ def main():
         from enterprise_wal_kind import add_commands
         add_commands(kind)
     args = parser.parse_args()
+    if args.action == 'registrar-ready':
+        sys.exit(0 if registrar_ready() else 1)
+    if args.action == 'watch' and args.in_cluster:
+        if not 10 <= args.interval_seconds <= 600:
+            parser.error('in-cluster interval must be 10 to 600 seconds')
+        try:
+            out = configure_registrar()
+        except (RegistrationError, OSError) as error:
+            parser.exit(1, f'cannot initialize WAL registrar: {error}\n')
+        while True:
+            registrar_tick(out, args.apply, args.interval_seconds)
+            time.sleep(args.interval_seconds)
     for key in ['NS', 'WORKSPACE', 'KUBE_CONTEXT', 'WAL_EVIDENCE']:
         if not os.environ.get(key):
             parser.error(f'{key} must be set; see the deployment guide')

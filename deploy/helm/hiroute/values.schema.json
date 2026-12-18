@@ -100,6 +100,23 @@
         "walAuthority": {"enum": ["sync-only", "static", "reload"]}
       }
     },
+    "walRegistrar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "apply", "image", "imagePullPolicy", "managementPod", "authorityUID", "gatewayStatefulSetUID", "managementDeploymentUID", "intervalSeconds", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "apply": {"type": "boolean"},
+        "image": {"type": "string", "pattern": "^([a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})?$"},
+        "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+        "managementPod": {"type": "string", "maxLength": 63, "pattern": "^(hiroute-management-[a-z0-9]{1,10}-[a-z0-9]{5})?$"},
+        "authorityUID": {"$ref": "#/definitions/optionalUID"},
+        "gatewayStatefulSetUID": {"$ref": "#/definitions/optionalUID"},
+        "managementDeploymentUID": {"$ref": "#/definitions/optionalUID"},
+        "intervalSeconds": {"type": "integer", "minimum": 10, "maximum": 600},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
     "gateway": {
       "type": "object",
       "additionalProperties": false,
@@ -145,6 +162,7 @@
   "definitions": {
     "empty": {"type": "object", "maxProperties": 0},
     "name": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"},
+    "optionalUID": {"type": "string", "pattern": "^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"},
     "optionalName": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/name"}]},
     "pgIdentifier": {
       "type": "string",

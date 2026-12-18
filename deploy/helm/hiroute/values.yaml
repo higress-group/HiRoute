@@ -46,6 +46,21 @@ management:
   # The trusted WAL tool owns the external hiroute-wal-authority ConfigMap.
   walAuthority: sync-only # sync-only, static, or reload
 
+# Optional trusted registrar. The image must contain python3, kubectl and the matching registration script.
+walRegistrar:
+  enabled: false
+  apply: false # Preview without permission to publish until explicitly enabled.
+  image: "" # Required immutable @sha256 reference when enabled.
+  imagePullPolicy: IfNotPresent
+  managementPod: "" # Exact current hiroute-management-<hash>-<suffix> Pod name.
+  authorityUID: ""
+  gatewayStatefulSetUID: ""
+  managementDeploymentUID: ""
+  intervalSeconds: 30
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
 gateway:
   image: ""
   imagePullPolicy: IfNotPresent

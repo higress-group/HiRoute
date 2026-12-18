@@ -1,0 +1,135 @@
+{{- $registrar := .Values.walRegistrar | default dict -}}
+{{- if $registrar.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hiroute-wal-registrar
+  namespace: {{ .Release.Namespace | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hiroute-wal-registrar
+  namespace: {{ .Release.Namespace | quote }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [hiroute-gateway-0, hiroute-gateway-1, {{ $registrar.managementPod | quote }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    resourceNames: [hiroute-gateway-0, hiroute-gateway-1, {{ $registrar.managementPod | quote }}]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    resourceNames: [wal-hiroute-gateway-0, wal-hiroute-gateway-1]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [hiroute-management]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [hiroute-gateway]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [hiroute-management-config, hiroute-wal-authority]
+    verbs: [get]
+  {{- if $registrar.apply }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [hiroute-wal-authority]
+    verbs: [patch]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hiroute-wal-registrar
+  namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hiroute-wal-registrar
+subjects:
+  - kind: ServiceAccount
+    name: hiroute-wal-registrar
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hiroute-wal-registrar
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hiroute-wal-registrar
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hiroute-wal-registrar
+    spec:
+      serviceAccountName: hiroute-wal-registrar
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 15
+      {{- include "hiroute.imagePullSecrets" . | trim | nindent 6 }}
+      containers:
+        - name: registrar
+          image: {{ $registrar.image | quote }}
+          imagePullPolicy: {{ $registrar.imagePullPolicy }}
+          securityContext:
+            {{- include "hiroute.containerSecurity" . | nindent 12 }}
+          command:
+            - python3
+            - -I
+            - -B
+            - -u
+            - /opt/hiroute/enterprise-wal-registration.py
+            - watch
+            - --in-cluster
+            - --interval-seconds
+            - {{ $registrar.intervalSeconds | quote }}
+            {{- if $registrar.apply }}
+            - --apply
+            {{- end }}
+          env:
+            - {name: HOME, value: /tmp}
+            - name: NS
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - {name: WORKSPACE, value: {{ .Values.workspace | quote }}}
+            - {name: WAL_MANAGEMENT_POD, value: {{ $registrar.managementPod | quote }}}
+            - {name: WAL_AUTHORITY_UID, value: {{ $registrar.authorityUID | quote }}}
+            - {name: WAL_GATEWAY_UID, value: {{ $registrar.gatewayStatefulSetUID | quote }}}
+            - {name: WAL_MANAGEMENT_UID, value: {{ $registrar.managementDeploymentUID | quote }}}
+          readinessProbe:
+            exec:
+              command: [python3, -I, -B, /opt/hiroute/enterprise-wal-registration.py, registrar-ready]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml $registrar.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+{{- end }}

@@ -351,6 +351,115 @@ class ChartTest(unittest.TestCase):
             self.assertEqual(volumes[volume]["persistentVolumeClaim"]["claimName"], claim)
         self.assertIn(("ClusterRole", "other-namespace-hiroute-tokenreview"), stage)
 
+    def registrar_values(self):
+        return self.values("external", "workloads") + list(IMAGES) + [
+            "--is-upgrade", "--set", "phase=gateway,management.walAuthority=reload,walRegistrar.enabled=true",
+            "--set", "walRegistrar.image=example.invalid/render/registrar@sha256:" + "e" * 64,
+            "--set", "walRegistrar.managementPod=hiroute-management-abcdef1234-abcde",
+            "--set", "walRegistrar.authorityUID=00000000-0000-0000-0000-000000000001",
+            "--set", "walRegistrar.gatewayStatefulSetUID=00000000-0000-0000-0000-000000000002",
+            "--set", "walRegistrar.managementDeploymentUID=00000000-0000-0000-0000-000000000003",
+        ]
+
+    def test_registrar_is_opt_in_and_does_not_change_business_workloads(self):
+        base = self.values("external", "workloads") + list(IMAGES) + [
+            "--is-upgrade", "--set", "phase=gateway,management.walAuthority=reload"]
+        disabled = self.render(*base)
+        legacy = self.render(*base, "--set", "walRegistrar=null")
+        self.assertEqual(disabled, legacy)
+        self.assertFalse(any(name == "hiroute-wal-registrar" for _, name in disabled))
+        preview = self.render(*self.registrar_values())
+        self.assertEqual(set(preview) - set(disabled), {
+            (kind, "hiroute-wal-registrar") for kind in ("Deployment", "ServiceAccount", "Role", "RoleBinding")})
+        for key, document in disabled.items():
+            self.assertEqual(preview[key], document, key)
+        self.assertNotIn(("ConfigMap", "hiroute-wal-authority"), preview)
+
+    def test_registrar_has_scoped_rbac_and_fixed_nonroot_runtime(self):
+        base = self.registrar_values()
+        preview = self.render(*base, "--set", "securityContext.runAsNonRoot=false")
+        name = "hiroute-wal-registrar"
+        workload = preview["Deployment", name]
+        self.assertEqual(workload["spec"]["replicas"], 1)
+        self.assertEqual(workload["spec"]["strategy"], {"type": "Recreate"})
+        spec = pod(workload)
+        self.assert_hardened(spec, 10001)
+        self.assertTrue(spec["automountServiceAccountToken"])
+        self.assertFalse(spec["enableServiceLinks"])
+        self.assertEqual(spec["serviceAccountName"], name)
+        self.assertEqual(spec["volumes"], [{"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}}])
+        container, = spec["containers"]
+        self.assertEqual(container["volumeMounts"], [{"name": "tmp", "mountPath": "/tmp"}])
+        self.assertEqual(container["command"], ["python3", "-I", "-B", "-u",
+            "/opt/hiroute/enterprise-wal-registration.py", "watch", "--in-cluster",
+            "--interval-seconds", "30"])
+        self.assertEqual(container["readinessProbe"]["exec"]["command"], ["python3", "-I", "-B",
+            "/opt/hiroute/enterprise-wal-registration.py", "registrar-ready"])
+        env = by_name(container["env"])
+        self.assertEqual(env["NS"]["valueFrom"], {"fieldRef": {"fieldPath": "metadata.namespace"}})
+        self.assertEqual(env["WORKSPACE"]["value"], "enterprise/main")
+        self.assertEqual(env["WAL_MANAGEMENT_POD"]["value"], "hiroute-management-abcdef1234-abcde")
+        for key, suffix in (("WAL_AUTHORITY_UID", 1), ("WAL_GATEWAY_UID", 2), ("WAL_MANAGEMENT_UID", 3)):
+            self.assertEqual(env[key]["value"], f"00000000-0000-0000-0000-{suffix:012d}")
+        self.assertEqual(env["HOME"]["value"], "/tmp")
+        self.assertFalse(set(env) & {"KUBECONFIG", "KUBE_CONTEXT", "GOOGLE_APPLICATION_CREDENTIALS"})
+        self.assertFalse(preview["ServiceAccount", name]["automountServiceAccountToken"])
+        binding = preview["RoleBinding", name]
+        self.assertEqual(binding["roleRef"], {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name})
+        self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", "name": name, "namespace": NAMESPACE}])
+        rules = preview["Role", name]["rules"]
+        targets = ["hiroute-gateway-0", "hiroute-gateway-1", "hiroute-management-abcdef1234-abcde"]
+        self.assertEqual(rules, [
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
+            {"apiGroups": [""], "resources": ["pods"], "resourceNames": targets, "verbs": ["get"]},
+            {"apiGroups": [""], "resources": ["pods/exec"], "resourceNames": targets, "verbs": ["get", "create"]},
+            {"apiGroups": [""], "resources": ["persistentvolumeclaims"],
+             "resourceNames": ["wal-hiroute-gateway-0", "wal-hiroute-gateway-1"], "verbs": ["get"]},
+            {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["hiroute-management"], "verbs": ["get"]},
+            {"apiGroups": ["apps"], "resources": ["statefulsets"], "resourceNames": ["hiroute-gateway"], "verbs": ["get"]},
+            {"apiGroups": [""], "resources": ["configmaps"],
+             "resourceNames": ["hiroute-management-config", "hiroute-wal-authority"], "verbs": ["get"]},
+        ])
+        active = self.render(*base, "--set", "walRegistrar.apply=true,walRegistrar.intervalSeconds=60")
+        self.assertEqual(active["Role", name]["rules"], rules + [{"apiGroups": [""], "resources": ["configmaps"],
+            "resourceNames": ["hiroute-wal-authority"], "verbs": ["patch"]}])
+        self.assertEqual(pod(active["Deployment", name])["containers"][0]["command"][-3:],
+                         ["--interval-seconds", "60", "--apply"])
+        self.assert_no_secret_documents(active)
+
+    def test_registrar_rejects_unqualified_settings(self):
+        base = self.registrar_values()
+        cases = [
+            ("phase=management", "gateway or serving phase"),
+            ("phase=database", "gateway or serving phase"),
+            ("management.walAuthority=static", "reload WAL authority"),
+            ("management.walAuthority=sync-only", "reload WAL authority"),
+            ("management.paused=true", "active Management"),
+            ("walRegistrar.image=", "set walRegistrar.image"),
+            ("walRegistrar.image=example.invalid/registrar:latest", "walRegistrar.image"),
+            ("walRegistrar.managementPod=", "set walRegistrar.managementPod"),
+            ("walRegistrar.managementPod=hiroute-postgres-0", "walRegistrar.managementPod"),
+            ("walRegistrar.managementPod=hiroute-management-*", "walRegistrar.managementPod"),
+            ("walRegistrar.authorityUID=", "set walRegistrar.authorityUID"),
+            ("walRegistrar.gatewayStatefulSetUID=", "set walRegistrar.gatewayStatefulSetUID"),
+            ("walRegistrar.managementDeploymentUID=", "set walRegistrar.managementDeploymentUID"),
+            ("walRegistrar.authorityUID=not-a-uid", "walRegistrar.authorityUID"),
+            ("walRegistrar.intervalSeconds=9", "walRegistrar.intervalSeconds"),
+            ("walRegistrar.intervalSeconds=601", "walRegistrar.intervalSeconds"),
+            ("walRegistrar.unknown=true", "Additional property unknown"),
+        ]
+        for value, error in cases:
+            with self.subTest(value=value):
+                result = self.template(*base, "--set", value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, "")
+        for key in ("enabled", "apply"):
+            with self.subTest(key=key):
+                result = self.template(*base, "--set-string", f"walRegistrar.{key}=false")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"walRegistrar.{key}", result.stderr)
+
     def test_invalid_values_fail_closed(self):
         base = self.values("external", "workloads") + list(IMAGES)
         cases = [

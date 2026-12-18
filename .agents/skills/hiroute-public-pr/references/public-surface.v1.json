@@ -30,6 +30,7 @@
     "deploy/helm/hiroute/templates/management.yaml",
     "deploy/helm/hiroute/templates/postgres.yaml",
     "deploy/helm/hiroute/templates/validate.yaml",
+    "deploy/helm/hiroute/templates/wal-registrar.yaml",
     "deploy/helm/hiroute/values.schema.json",
     "deploy/helm/hiroute/values.yaml",
     "deploy/kubernetes/README.md",

@@ -285,6 +285,11 @@ class WalRegistrationTests(unittest.TestCase):
                 self.assertEqual(destination.read_bytes(), b'previous')
                 self.assertEqual(list(self.out.iterdir()), [destination])
 
+    def test_pinned_management_pod_checked_before_epoch_exec(self):
+        with self.assertRaisesRegex(HELPER.RegistrationError, 'unexpected Management Pod'):
+            HELPER.management_epoch('enterprise/main', layout=HELPER.ManagementLayout(expected_pod='other'))
+        self.assertFalse(any(call[0] == 'exec' for call in self.calls))
+
     def test_prepare_refuses_terminating_or_unready_management_before_exec(self):
         HELPER.capture()
         metadata, status = self.management['metadata'], self.management['status']
@@ -445,6 +450,116 @@ class WalLiveRegistrationTests(unittest.TestCase):
         raw, _ = self.registration(epoch)
         current.update(epoch=epoch, registration=raw,
                        filename='producer-' + hashlib.sha256(raw).hexdigest() + '.json')
+
+    def cluster_fixture(self):
+        pod = 'hiroute-management-abcdef1234-abcde'
+        self.enterContext(patch.dict(os.environ, {
+            'WAL_MANAGEMENT_POD': pod, 'WAL_AUTHORITY_UID': 'configmap-uid',
+            'WAL_GATEWAY_UID': 'controller-uid', 'WAL_MANAGEMENT_UID': 'deployment-uid'}))
+        self.checkpoint = self.cm['data'][HELPER.AUTHORITY_KEY].encode()
+        self.projected = self.checkpoint
+
+        def get(kind, name):
+            if kind == 'deployment':
+                return {'metadata': {'uid': 'deployment-uid'}}
+            return self.get(kind, name)
+
+        def kube(args):
+            if args[:2] == ['exec', pod]:
+                self.assertEqual(args[2:6], ['-c', 'management', '--', 'cat'])
+                if args[-1] == HELPER.AUTHORITY_PATH:
+                    return self.projected
+                self.assertEqual(args[-1], '/state/runtime/wal-authority-checkpoint.json')
+                return self.checkpoint
+            return self.kube(args)
+
+        HELPER.get.side_effect = get
+        HELPER.kube.side_effect = kube
+
+    def test_cluster_registration_waits_for_management_and_never_replays_a_patch(self):
+        self.cluster_fixture()
+        self.restart('hiroute-gateway-0', 'fresh-process')
+        self.assertEqual(HELPER.cluster_round(self.out, False)['wal_authority'], 'preview')
+        self.assertEqual(self.writes, [])
+        self.assertEqual(HELPER.cluster_round(self.out, True)['wal_authority'], 'published')
+        self.assertEqual(len(self.installed()['registrations']['producers']), 9)
+        with self.assertRaisesRegex(HELPER.RegistrationError, 'projection'):
+            HELPER.cluster_round(self.out, True)
+        self.projected = self.cm['data'][HELPER.AUTHORITY_KEY].encode()
+        with self.assertRaisesRegex(HELPER.RegistrationError, 'checkpoint'):
+            HELPER.cluster_round(self.out, True)
+        self.checkpoint = self.projected
+        self.assertEqual(HELPER.cluster_round(self.out, True), {'wal_authority': 'unchanged', 'revision': 2})
+        self.assertEqual(len(self.writes), 1)
+
+    def test_cluster_refuses_recreated_objects_and_unapproved_takeover(self):
+        self.cluster_fixture()
+        self.restart('hiroute-gateway-0', 'fresh-process')
+        for key in ('WAL_AUTHORITY_UID', 'WAL_GATEWAY_UID', 'WAL_MANAGEMENT_UID'):
+            with self.subTest(key=key), patch.dict(os.environ, {key: 'replacement'}):
+                with self.assertRaises(HELPER.RegistrationError):
+                    HELPER.cluster_round(self.out, True)
+        self.current['hiroute-gateway-0']['holder']['pod_uid'] = 'replacement'
+        with self.assertRaisesRegex(HELPER.RegistrationError, 'takeover proof required'):
+            HELPER.cluster_round(self.out, True)
+        self.assertEqual(self.writes, [])
+
+    def test_cluster_conflict_never_marks_a_pending_registration_ready(self):
+        self.cluster_fixture()
+        self.restart('hiroute-gateway-0', 'fresh-process')
+        self.reject_cas = True
+        with self.assertRaisesRegex(HELPER.RegistrationError, 'compare-and-swap'):
+            HELPER.cluster_round(self.out, True)
+        self.assertEqual(self.writes, [])
+
+    def test_cluster_ready_requires_confirmation_and_fresh_heartbeat(self):
+        self.cluster_fixture()
+        with patch.object(HELPER, 'REGISTRAR_DIR', self.out), patch.object(HELPER.time, 'monotonic') as clock:
+            clock.return_value = 10
+            self.assertFalse(HELPER.registrar_ready())
+            HELPER.registrar_tick(self.out, False, 30)
+            self.assertTrue(HELPER.registrar_ready())
+            clock.return_value = 101
+            self.assertFalse(HELPER.registrar_ready())
+            HELPER.registrar_tick(self.out, True, 30)
+            self.assertTrue(HELPER.registrar_ready())
+            self.restart('hiroute-gateway-0', 'new-process')
+            HELPER.registrar_tick(self.out, True, 30)
+            self.assertFalse(HELPER.registrar_ready())
+            self.checkpoint = self.projected = self.cm['data'][HELPER.AUTHORITY_KEY].encode()
+            HELPER.registrar_tick(self.out, True, 30)
+            self.assertTrue(HELPER.registrar_ready())
+            self.assertEqual(len(self.writes), 1)
+            with patch.object(HELPER, 'cluster_round', side_effect=HELPER.RegistrationError('private sentinel')), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                HELPER.registrar_tick(self.out, True, 30)
+            self.assertFalse(HELPER.registrar_ready())
+            self.assertNotIn('private sentinel', output.getvalue())
+            self.assertEqual(json.loads(output.getvalue())['wal_authority'], 'blocked')
+
+    def test_cluster_uses_projected_identity_and_rejects_namespace_drift(self):
+        self.cluster_fixture()
+        sa = self.out / 'serviceaccount'
+        sa.mkdir()
+        (sa / 'namespace').write_text('other')
+        (sa / 'token').write_text('private sentinel')
+        scratch = self.out / 'scratch'
+        with patch.object(HELPER, 'SERVICE_ACCOUNT', sa), patch.object(HELPER, 'REGISTRAR_DIR', scratch):
+            with self.assertRaisesRegex(HELPER.RegistrationError, 'namespace'):
+                HELPER.configure_registrar()
+            self.assertFalse(scratch.exists())
+            (sa / 'namespace').write_text(os.environ['NS'])
+            self.assertEqual(HELPER.configure_registrar(), scratch)
+            config = HELPER.load_json(Path(os.environ['KUBECONFIG']))
+            self.assertEqual(config['users'][0]['user'], {'tokenFile': str(sa / 'token')})
+            self.assertEqual(config['clusters'][0]['cluster'], {
+                'server': 'https://kubernetes.default.svc', 'certificate-authority': str(sa / 'ca.crt')})
+            self.assertEqual(config['current-context'], os.environ['KUBE_CONTEXT'])
+            self.assertNotIn('private sentinel', json.dumps(config))
+            self.assertEqual(stat.S_IMODE(scratch.stat().st_mode), 0o700)
+            (scratch / 'ready').write_text('stale')
+            HELPER.configure_registrar()
+            self.assertFalse((scratch / 'ready').exists())
 
     def test_same_pod_restart_retains_old_registrations_and_retry_is_idempotent(self):
         self.restart('hiroute-gateway-0', 'restart-a')

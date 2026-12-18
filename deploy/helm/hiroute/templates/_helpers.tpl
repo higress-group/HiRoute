@@ -52,6 +52,15 @@
 {{- if ne (len $secrets) (len (uniq $secrets)) -}}
   {{- fail "use separate Secret objects for each credential mount" -}}
 {{- end -}}
+{{- $registrar := .Values.walRegistrar | default dict -}}
+{{- if $registrar.enabled -}}
+  {{- if or (not $gateway) .Values.management.paused (ne .Values.management.walAuthority "reload") -}}
+    {{- fail "walRegistrar requires gateway or serving phase, active Management and reload WAL authority" -}}
+  {{- end -}}
+  {{- range $field := list "image" "managementPod" "authorityUID" "gatewayStatefulSetUID" "managementDeploymentUID" -}}
+    {{- $_ := required (printf "set walRegistrar.%s before enabling the registrar" $field) (get $registrar $field) -}}
+  {{- end -}}
+{{- end -}}
 {{- if and (eq $phase "serving") (or .Values.management.paused (eq .Values.management.walAuthority "sync-only")) -}}
   {{- fail "serving requires active Management and installed WAL authority" -}}
 {{- end -}}

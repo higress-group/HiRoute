@@ -136,6 +136,68 @@ k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
 
 需要持续跟踪同 Pod 重启时，按[受信执行器流程](enterprise-wal-registration.zh-CN.md#4-启用自动登记与热刷新)把外部权威 ConfigMap 转为 v2。在关闭流量的窗口内以 `phase=gateway,management.walAuthority=reload` 启用热刷新，保留 `/state/runtime/wal-authority-checkpoint.json` 所在卷。仅受信执行器可以运行 registrar `watch`。v2 权威发布、热刷新、替换 holder 的围栏与接管以及恢复后的持久 ACK 都应验收。更换 Pod 前保留旧进程、PVC/PV、控制代和必要的独立接管证明。
 
+### 可选的集群内 WAL 登记器
+
+`walRegistrar.enabled` 默认为 `false`。仅在 `gateway` 或 `serving` 阶段、Management 正常运行且
+`management.walAuthority=reload` 时启用。先按上节完成 v2 初始化和接收端验收。登记器只处理
+原 Pod UID 和原 PVC 内的进程重启，不初始化权限、不接管新 Pod，也不替代持久 ACK 验收。
+
+使用经过审核的 Linux 镜像，包含 Python 3.11+、与集群版本兼容的 kubectl 和同一提交的
+`scripts/enterprise-wal-registration.py`。例如，从仓库根目录用下列 Dockerfile 构建。
+两个基础镜像均由运维方指定完整摘要，kubectl 镜像须在 `/usr/local/bin/kubectl` 提供可独立执行的二进制。
+将成品推送到部署方镜像仓库，使用成品的 `@sha256` 引用。
+
+```dockerfile
+ARG KUBECTL_IMAGE
+ARG PYTHON_IMAGE
+FROM ${KUBECTL_IMAGE} AS client
+FROM ${PYTHON_IMAGE}
+COPY --from=client /usr/local/bin/kubectl /usr/local/bin/kubectl
+COPY --chmod=0444 scripts/enterprise-wal-registration.py /opt/hiroute/enterprise-wal-registration.py
+USER 10001:10001
+```
+
+在关闭业务流量的窗口内，确认唯一的 Management Pod 就绪，将下列命令取得的名称和 UID
+与可信部署记录逐项核对。在 `SITE_VALUES` 中保存经核对的值，后续升级继续使用。
+
+```sh
+k get pods -l app.kubernetes.io/name=hiroute-management
+k get configmap hiroute-wal-authority -o jsonpath='{.metadata.uid}{"\n"}'
+k get statefulset hiroute-gateway -o jsonpath='{.metadata.uid}{"\n"}'
+k get deployment hiroute-management -o jsonpath='{.metadata.uid}{"\n"}'
+```
+
+```yaml
+walRegistrar:
+  enabled: true
+  apply: false
+  image: ""                     # 填入成品镜像摘要引用
+  managementPod: ""             # 唯一的 Management Pod 全名
+  authorityUID: ""              # ConfigMap UID
+  gatewayStatefulSetUID: ""
+  managementDeploymentUID: ""
+  intervalSeconds: 30
+```
+
+```sh
+apply_phase --set phase=gateway,management.walAuthority=reload
+k logs deployment/hiroute-wal-registrar --tail=10
+```
+
+预览模式不授予 ConfigMap 写权限。`unchanged` 表示本次核验通过且不需更新，`preview`
+表示存在待登记项。核对进程、卷、原登记和控制代，停掉原外部登记写入者，再将
+`walRegistrar.apply` 改为 `true` 并重新执行上面的升级命令。等待 `published` 后的
+`unchanged` 和登记器就绪，再分别核对两个 Gateway 的真实请求与持久 ACK 后开流。
+没有进程变化时不会发布新修订。`blocked` 或就绪失败时核对 Management Pod 名、对象 UID、
+当前投影、检查点与权限，保留原 WAL。更换 Management Pod 后须复核并更新 `managementPod`。
+更换 Gateway Pod 必须先停用登记器并按[接管流程](enterprise-wal-registration.zh-CN.md#5-接管撤销与异常恢复)
+核验围栏与独占转移。暂停管理端或回退部署阶段前设置 `walRegistrar.enabled=false`。
+
+独立 ServiceAccount 使用 Pod 投射的短期令牌。Role 可列出本命名空间 Pod 来检查卷独占性，
+可在两个指定 Gateway 和指定 Management Pod 执行命令。即使是预览，`pods/exec` 也允许在这些
+Pod 中执行任意命令，必须像保护部署执行器一样保护该镜像、工作负载和账号。写入模式仅额外授予
+对 `hiroute-wal-authority` 的 `patch`。不要将该身份共享给 Gateway 或其他业务容器。
+
 ## 升级、回滚与凭据轮换
 
 1. 保存匹配的旧镜像 digest、部署 values、PG 备份、Management/PVC 与 WAL 证据。先停止外部入流并切回 `phase=gateway`，保留当前 WAL 模式。确认客户端 Service 无 endpoint，排空在途请求和接收，停掉并行部署/登记写入者。撤回旧 Pod 的流量标签。

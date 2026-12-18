@@ -16,6 +16,14 @@ to pick up same-Pod restarts automatically. A replacement Pod on an existing cla
 requires a fenced holder transfer and a scoped takeover proof. Retain previous
 producer bindings and verify durable receipts before reopening traffic.
 
+The [Helm registrar](../../docs/enterprise-helm.zh-CN.md#可选的集群内-wal-登记器)
+can run in the cluster after the v2 receiver has accepted its initial checkpoint.
+It is disabled by default. Start with `walRegistrar.enabled=true` and
+`walRegistrar.apply=false`. Verify the pinned workload identities and stop any
+external writer before enabling updates. Even preview requires trusted command
+execution in the two Gateway Pods and the named Management Pod. A Management Pod
+replacement requires an updated name in the release values.
+
 For an existing kind deployment, adapt the [example migration profile](local-kind/wal-registration.json)
 to the trusted deployment baseline, then follow the [staged cutover runbook](../../docs/enterprise-wal-local-kind.zh-CN.md).
 Set its context, namespace, workspace and minimum retained producer count from the operator inventory before use.
