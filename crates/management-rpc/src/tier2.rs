@@ -1,7 +1,8 @@
 //! Tier2 business adapter for a fresh T09-reviewed caller. Its separate optional
 //! wire service never returns Tier1 accounting watermarks.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -13,7 +14,7 @@ use hiroute_management_storage::observation_query::tier2::{
 use tokio::sync::{RwLock, Semaphore};
 use tonic::Status;
 
-use crate::WorkloadIdentity;
+use crate::{WorkloadIdentity, usage::registration::WalMount};
 pub mod wire;
 
 /// Management-owned admission, not a declaration supplied in a content batch.
@@ -41,8 +42,9 @@ pub struct InvalidTier2Configuration;
 #[derive(Clone)]
 pub struct Tier2Receiver {
     store: Arc<PgTier2Store>,
-    admission: Arc<RwLock<Option<Authority>>>,
+    admission: Arc<RwLock<Admission>>,
     limits: Arc<Limits>,
+    live_managed: bool,
 }
 
 struct Limits {
@@ -61,6 +63,35 @@ struct Authority {
     epoch: String,
     assignments: HashMap<StreamKey, WorkloadIdentity>,
     holders: HashMap<HolderKey, Tier2HolderGrant>,
+}
+
+enum Admission {
+    Active(Authority),
+    Paused,
+    Fenced,
+}
+
+impl Admission {
+    fn authority(&self) -> Result<&Authority, Status> {
+        match self {
+            Self::Active(authority) => Ok(authority),
+            Self::Paused | Self::Fenced => Err(quarantined()),
+        }
+    }
+
+    async fn refresh(
+        &mut self,
+        update: impl Future<Output = Result<Option<Authority>, InvalidTier2Configuration>>,
+    ) -> Result<(), InvalidTier2Configuration> {
+        if matches!(self, Self::Fenced) {
+            return Err(InvalidTier2Configuration);
+        }
+        *self = Self::Paused;
+        if let Some(authority) = update.await? {
+            *self = Self::Active(authority);
+        }
+        Ok(())
+    }
 }
 
 impl Tier2Receiver {
@@ -85,7 +116,7 @@ impl Tier2Receiver {
         )?;
         Ok(Self {
             store,
-            admission: Arc::new(RwLock::new(Some(authority))),
+            admission: Arc::new(RwLock::new(Admission::Active(authority))),
             limits: Arc::new(Limits {
                 records: limits.max_batch_records,
                 bytes: limits.max_batch_bytes,
@@ -93,13 +124,14 @@ impl Tier2Receiver {
                 capacity: limits.max_in_flight,
                 permits: Semaphore::new(limits.max_in_flight),
             }),
+            live_managed: false,
         })
     }
 
     /// Withdraw all local clones and wait for their admitted commits to finish.
     /// Recovery must also fence other processes before replacing the PG epoch.
     pub async fn fence(&self) {
-        *self.admission.write().await = None;
+        *self.admission.write().await = Admission::Fenced;
     }
 
     pub fn in_flight(&self) -> usize {
@@ -174,7 +206,7 @@ impl Tier2Receiver {
             // Tokio's writer-preferring lock prevents new batches barging past
             // a queued generation withdrawal. Keep this read guard through commit.
             let guard = self.admission.read().await;
-            let authority = guard.as_ref().ok_or_else(quarantined)?;
+            let authority = guard.authority()?;
             let grants = authority.authorize_managed(&caller, &records, deadline)?;
             let result = self
                 .store
@@ -388,7 +420,7 @@ impl Tier2Receiver {
                 .try_acquire()
                 .map_err(|_| Status::resource_exhausted("Tier2 receiver busy"))?;
             let guard = self.admission.read().await;
-            let authority = guard.as_ref().ok_or_else(quarantined)?;
+            let authority = guard.authority()?;
             if anchor.workspace_id != authority.workspace || anchor.control_epoch != authority.epoch
             {
                 return Err(quarantined());
@@ -441,43 +473,47 @@ impl Tier2Receiver {
             .map_err(|_| deadline_elapsed())??;
         check_deadline(deadline)
     }
-}
-
-impl Tier2Receiver {
     pub fn new_managed(
         store: Arc<PgTier2Store>,
-        mounts: &[crate::usage::registration::WalMount],
+        mounts: &[WalMount],
         limits: Tier2ReceiverLimits,
+        live: bool,
     ) -> Result<Self, InvalidTier2Configuration> {
-        let grants = mounts
-            .iter()
-            .map(|mount| {
-                if mount.volume.workspace_id != store.workspace().as_str()
-                    || mount.volume.control_epoch != store.control_epoch()
-                {
-                    return Err(InvalidTier2Configuration);
-                }
-                let holder = &mount.holder;
-                let digest = hiroute_domain::CanonicalDigest::of(&(
-                    &mount.volume.claim_uid,
-                    &holder.namespace,
-                    &holder.service_account,
-                    &holder.pod_name,
-                    &holder.pod_uid,
-                ))
-                .map_err(|_| InvalidTier2Configuration)?;
-                Ok(Tier2HolderGrant {
-                    authorization_id: format!("managed-wal:{digest}"),
-                    claim_uid: mount.volume.claim_uid.clone(),
-                    namespace: holder.namespace.clone(),
-                    service_account: holder.service_account.clone(),
-                    pod_name: holder.pod_name.clone(),
-                    pod_uid: holder.pod_uid.clone(),
-                    channels: vec![Tier2Channel::ConversationContent, Tier2Channel::Lifecycle],
-                })
+        let grants = managed_grants(store.workspace().as_str(), store.control_epoch(), mounts)?;
+        let mut receiver = Self::new(store, Vec::new(), limits)?;
+        receiver.live_managed = live;
+        receiver.install_initial_grants(grants, Vec::new())?;
+        Ok(receiver)
+    }
+
+    /// Apply a complete live WAL mount snapshot after draining admitted writes.
+    /// An absent or failed update withdraws local authority until a valid retry.
+    pub async fn refresh_managed(
+        &self,
+        mounts: Option<&[WalMount]>,
+    ) -> Result<(), InvalidTier2Configuration> {
+        if !self.live_managed {
+            return Err(InvalidTier2Configuration);
+        }
+        self.admission
+            .write()
+            .await
+            .refresh(async {
+                let Some(mounts) = mounts else {
+                    return Ok(None);
+                };
+                let workspace = self.store.workspace().as_str();
+                let epoch = self.store.control_epoch();
+                let grants = managed_grants(workspace, epoch, mounts)?;
+                let mut authority = Authority::new(workspace, epoch, Vec::new())?;
+                authority.set_holders(&grants)?;
+                self.store
+                    .replace_managed_holder_grants(&grants)
+                    .await
+                    .map_err(|_| InvalidTier2Configuration)?;
+                Ok(Some(authority))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::new_with_holder_grants(store, Vec::new(), grants, Vec::new(), limits)
+            .await
     }
 
     /// The policy and its volume/holder join come only from management. The
@@ -491,9 +527,73 @@ impl Tier2Receiver {
         limits: Tier2ReceiverLimits,
     ) -> Result<Self, InvalidTier2Configuration> {
         let receiver = Self::new(store, assignments, limits)?;
-        let mut holders = std::collections::HashSet::new();
-        let mut ids = std::collections::HashSet::new();
-        for grant in &grants {
+        receiver.install_initial_grants(grants, revoked)?;
+        Ok(receiver)
+    }
+
+    fn install_initial_grants(
+        &self,
+        grants: Vec<Tier2HolderGrant>,
+        revoked: Vec<String>,
+    ) -> Result<(), InvalidTier2Configuration> {
+        if revoked.iter().any(|id| !portable(id)) {
+            return Err(InvalidTier2Configuration);
+        }
+        let mut admission = self
+            .admission
+            .try_write()
+            .map_err(|_| InvalidTier2Configuration)?;
+        let Admission::Active(authority) = &mut *admission else {
+            return Err(InvalidTier2Configuration);
+        };
+        authority.set_holders(&grants)?;
+        self.store
+            .install_holder_grants_blocking(grants, revoked, self.live_managed)
+            .map_err(|_| InvalidTier2Configuration)
+    }
+}
+
+fn managed_grants(
+    workspace: &str,
+    epoch: &str,
+    mounts: &[WalMount],
+) -> Result<Vec<Tier2HolderGrant>, InvalidTier2Configuration> {
+    mounts
+        .iter()
+        .map(|mount| {
+            if mount.volume.workspace_id != workspace || mount.volume.control_epoch != epoch {
+                return Err(InvalidTier2Configuration);
+            }
+            let holder = &mount.holder;
+            let digest = hiroute_domain::CanonicalDigest::of(&(
+                &mount.volume.claim_uid,
+                &holder.namespace,
+                &holder.service_account,
+                &holder.pod_name,
+                &holder.pod_uid,
+            ))
+            .map_err(|_| InvalidTier2Configuration)?;
+            Ok(Tier2HolderGrant {
+                authorization_id: format!("managed-wal:{digest}"),
+                claim_uid: mount.volume.claim_uid.clone(),
+                namespace: holder.namespace.clone(),
+                service_account: holder.service_account.clone(),
+                pod_name: holder.pod_name.clone(),
+                pod_uid: holder.pod_uid.clone(),
+                channels: vec![Tier2Channel::ConversationContent, Tier2Channel::Lifecycle],
+            })
+        })
+        .collect()
+}
+
+impl Authority {
+    fn set_holders(
+        &mut self,
+        grants: &[Tier2HolderGrant],
+    ) -> Result<(), InvalidTier2Configuration> {
+        let mut holders = HashMap::new();
+        let mut ids = HashSet::new();
+        for grant in grants {
             if [
                 &grant.authorization_id,
                 &grant.claim_uid,
@@ -504,59 +604,29 @@ impl Tier2Receiver {
             ]
             .into_iter()
             .any(|value| !portable(value))
-                || !ids.insert(grant.authorization_id.clone())
+                || !ids.insert(&grant.authorization_id)
                 || grant.channels.is_empty()
                 || grant.channels.len() > 2
             {
                 return Err(InvalidTier2Configuration);
             }
             for channel in &grant.channels {
-                if !holders.insert((
+                let key = (
                     grant.namespace.clone(),
                     grant.service_account.clone(),
                     grant.pod_name.clone(),
                     grant.pod_uid.clone(),
                     *channel,
-                )) {
+                );
+                if holders.insert(key, grant.clone()).is_some() {
                     return Err(InvalidTier2Configuration);
                 }
             }
         }
-        if revoked.iter().any(|id| !portable(id)) {
-            return Err(InvalidTier2Configuration);
-        }
-        receiver
-            .store
-            .install_holder_grants_blocking(grants.clone(), revoked)
-            .map_err(|_| InvalidTier2Configuration)?;
-        receiver
-            .admission
-            .try_write()
-            .map_err(|_| InvalidTier2Configuration)?
-            .as_mut()
-            .ok_or(InvalidTier2Configuration)?
-            .holders = grants
-            .into_iter()
-            .flat_map(|grant| {
-                grant.channels.clone().into_iter().map(move |channel| {
-                    (
-                        (
-                            grant.namespace.clone(),
-                            grant.service_account.clone(),
-                            grant.pod_name.clone(),
-                            grant.pod_uid.clone(),
-                            channel,
-                        ),
-                        grant.clone(),
-                    )
-                })
-            })
-            .collect();
-        Ok(receiver)
+        self.holders = holders;
+        Ok(())
     }
-}
 
-impl Authority {
     fn authorize_or_holder(
         &self,
         caller: &WorkloadIdentity,

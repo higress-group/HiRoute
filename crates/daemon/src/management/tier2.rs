@@ -4,7 +4,9 @@ use hiroute_management_rpc::tier2::{Tier2ProducerAssignment, Tier2Receiver, Tier
 use hiroute_management_storage::{
     observation_query::tier2::PgTier2Store, snapshot::PgGatewaySnapshots,
 };
-use std::sync::Arc;
+use std::{io::Read, sync::Arc};
+
+const MAX_BYTES: u64 = 1024 * 1024;
 
 /// Optional management-owned policy; absence registers no Tier 2 service.
 #[derive(serde::Deserialize)]
@@ -65,6 +67,7 @@ pub(super) fn read_receiver(
     namespace: &str,
     service_account: &str,
     mounts: &[hiroute_management_rpc::usage::registration::WalMount],
+    live_wal_authority: bool,
 ) -> Result<Tier2Receiver, String> {
     let limits = Tier2ReceiverLimits {
         max_batch_records: config.max_batch_records,
@@ -80,7 +83,7 @@ pub(super) fn read_receiver(
             PgTier2Store::new_managed(snapshots)
                 .map_err(|_| "management Tier2 storage unavailable")?,
         );
-        return Tier2Receiver::new_managed(store, mounts, limits)
+        return Tier2Receiver::new_managed(store, mounts, limits, live_wal_authority)
             .map_err(|_| "management Tier2 WAL mount policy invalid".into());
     }
     let path = config
@@ -94,8 +97,7 @@ pub(super) fn read_receiver(
     let file = std::fs::canonicalize(path)
         .and_then(|path| hiroute_platform::private_fs::open_regular_file(&path))
         .map_err(|_| "management Tier2 authority unavailable")?;
-    let authority: AuthorityFile =
-        serde_json::from_reader(file).map_err(|_| "management Tier2 authority invalid")?;
+    let authority = read_authority(file)?;
     let store = Arc::new(
         PgTier2Store::new(snapshots, capture_content)
             .map_err(|_| "management Tier2 storage unavailable")?,
@@ -172,9 +174,20 @@ pub(super) fn read_receiver(
     .map_err(|_| "management Tier2 policy invalid".into())
 }
 
+fn read_authority(file: impl Read) -> Result<AuthorityFile, &'static str> {
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "management Tier2 authority unavailable")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("management Tier2 authority is too large");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "management Tier2 authority invalid")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Tier2Deployment;
+    use super::{MAX_BYTES, Tier2Deployment, read_authority};
     use serde_json::json;
 
     #[test]
@@ -200,5 +213,19 @@ mod tests {
         assert!(managed.managed_capture);
         assert!(managed.capture_content.is_none());
         assert!(managed.authority_file.is_none());
+    }
+
+    #[test]
+    fn static_authority_rejects_input_beyond_the_read_limit() {
+        let mut input = br#"{"schema":"hiroute.management-tier2-registrations/v1","workspace_id":"workspace","control_epoch":"epoch"}"#.to_vec();
+        input.resize(MAX_BYTES as usize, b' ');
+        assert!(read_authority(input.as_slice()).is_ok());
+        input.extend_from_slice(b" \n");
+        let mut input = std::io::Cursor::new(input);
+        assert_eq!(
+            read_authority(&mut input).err(),
+            Some("management Tier2 authority is too large")
+        );
+        assert_eq!(input.position(), MAX_BYTES + 1);
     }
 }

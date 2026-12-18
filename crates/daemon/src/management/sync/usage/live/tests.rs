@@ -123,6 +123,46 @@ fn reload_checks_projected_replacements_and_persists_the_revision_floor() {
 }
 
 #[test]
+#[cfg(unix)]
+fn live_snapshots_replace_managed_tier2_mounts_and_drop_revoked_claims_on_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let source = root.join("projection.json");
+    let config = || WalAuthorityReloadDeployment {
+        interval_ms: 50,
+        checkpoint_file: root.join("checkpoint.json"),
+    };
+    let write = |value: &Value| {
+        durable::write_private_atomic(&source, &serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    write(&projection(1));
+    let (mut refresh, _, initial) = Refresh::open(config(), source.clone(), scope()).unwrap();
+    assert_eq!(initial[0].holder.pod_uid, "uid-a");
+
+    let mut replacement = projection(2);
+    replacement["registrations"]["mounts"][0]["holder"]["pod_uid"] = json!("uid-b");
+    replacement["sessions"][0]["process_epoch"] = json!("process-b");
+    write(&replacement);
+    let (_, mounts, revision) = refresh.refresh().unwrap().unwrap();
+    assert_eq!(revision, 2);
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[0].volume.claim_uid, initial[0].volume.claim_uid);
+    assert_eq!(mounts[0].holder.pod_uid, "uid-b");
+
+    replacement["revision"] = json!(3);
+    replacement["sessions"][0]["process_epoch"] = Value::Null;
+    write(&replacement);
+    assert!(refresh.refresh().unwrap().unwrap().1.is_empty());
+    drop(refresh);
+    assert!(
+        Refresh::open(config(), source, scope())
+            .unwrap()
+            .2
+            .is_empty()
+    );
+}
+
+#[test]
 fn malformed_sessions_cannot_implicitly_revoke_or_merge_claims() {
     let mut missing = projection(1);
     missing["sessions"][0]

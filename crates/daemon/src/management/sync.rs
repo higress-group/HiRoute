@@ -3,15 +3,16 @@ mod usage;
 pub use crate::control::runtime::enterprise_sync::{GatewaySyncPolicy, ManagementSync};
 use hiroute_management_rpc::{
     AllowedServiceAccount, AuthBoundary, KubeReviewConfig, KubeTokenReviewer, ProjectedTls,
+    TlsEvent,
 };
 use hiroute_management_storage::snapshot::SnapshotProtectionKey;
 use serde::Deserialize;
 use std::{
-    io::Read,
+    io::{Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 pub use usage::live::WalAuthorityReloadDeployment;
 
@@ -73,6 +74,27 @@ fn read_mount(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn tls_alerts() -> Arc<dyn Fn(TlsEvent) + Send + Sync> {
+    let last_handshake_rejected = Mutex::new(None::<Instant>);
+    let last_reload_rejected = Mutex::new(None::<Instant>);
+    Arc::new(move |event| {
+        let (name, last) = match event {
+            TlsEvent::Reloaded { .. } => ("reloaded", None),
+            TlsEvent::ReloadRejected => ("reload_rejected", Some(&last_reload_rejected)),
+            TlsEvent::CertificateExpired => ("certificate_expired", None),
+            TlsEvent::HandshakeRejected => ("handshake_rejected", Some(&last_handshake_rejected)),
+        };
+        if let Some(last) = last {
+            let Ok(mut last) = last.lock() else { return };
+            if last.is_some_and(|time| time.elapsed() < Duration::from_secs(60)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let _ = writeln!(std::io::stderr().lock(), "management RPC TLS event={name}");
+    })
+}
+
 impl super::ManagementHandle {
     /// Open T07 against this exact management workspace/repository. T12 composes
     /// this service's sync_config method with its durable usage receiver.
@@ -111,7 +133,7 @@ impl super::ManagementHandle {
         let key = SnapshotProtectionKey::read(&config.protection_key_file)
             .map_err(|_| "management protection key unavailable")?;
         let service = self.gateway_sync(key, config.policy)?;
-        let tls = ProjectedTls::load(&config.tls_directory, Arc::new(|_| {}))
+        let tls = ProjectedTls::load(&config.tls_directory, tls_alerts())
             .map_err(|_| "management RPC TLS unavailable")?;
         let reviewer = KubeTokenReviewer::new(KubeReviewConfig {
             api_server: config.kube_api_server,
@@ -195,6 +217,7 @@ impl super::ManagementHandle {
                     &config.gateway_namespace,
                     &config.gateway_service_account,
                     &mounts,
+                    refresh.is_some(),
                 )
             })
             .transpose()?;
@@ -223,6 +246,7 @@ impl super::ManagementHandle {
                 .is_some_and(|tier2| tier2.managed_capture);
         let address = match receiver {
             Some(receiver) => {
+                let refresh_tier2 = tier2.clone().filter(|_| managed_capture);
                 let internal = hiroute_management_rpc::InternalServices {
                     loss: Some(Arc::new(receiver.clone())),
                     tier2,
@@ -240,7 +264,7 @@ impl super::ManagementHandle {
                     }),
                     (internal, async move {
                         if let Some(refresh) = refresh {
-                            refresh.run(refresh_receiver).await;
+                            refresh.run(refresh_receiver, refresh_tier2).await;
                         }
                         std::future::pending::<()>().await;
                     }),

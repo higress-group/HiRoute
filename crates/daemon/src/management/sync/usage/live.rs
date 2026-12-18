@@ -2,12 +2,18 @@
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Read},
+    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
-use hiroute_diagnostics::files::{PrivateDir, VerifiedFile};
-use hiroute_management_rpc::usage::{UsageAuthority, UsageReceiver, registration::WalMount};
+use futures::FutureExt;
+use hiroute_diagnostics::files::{ExclusiveFileLock, PrivateDir};
+use hiroute_management_rpc::{
+    tier2::Tier2Receiver,
+    usage::{UsageAuthority, UsageReceiver, registration::WalMount},
+};
 use hiroute_platform::{durable, private_fs};
 use serde::Deserialize;
 
@@ -218,7 +224,7 @@ pub(in crate::management) struct Refresh {
     path: PathBuf,
     checkpoint: PathBuf,
     directory: PrivateDir,
-    _lock: VerifiedFile,
+    lock: Arc<ExclusiveFileLock>,
     interval: Duration,
     scope: Scope,
     applied_bytes: Option<Vec<u8>>,
@@ -257,13 +263,13 @@ impl Refresh {
         let lock = directory
             .open_lock("wal-authority-reload.lock")
             .map_err(|_| "WAL registration reload lock unavailable")?;
-        lock.try_lock_exclusive()
+        let lock = ExclusiveFileLock::acquire(lock)
             .map_err(|_| "WAL registration reload already owned")?;
         let mut owner = Self {
             path,
             checkpoint,
             directory,
-            _lock: lock,
+            lock: Arc::new(lock),
             interval,
             scope,
             applied_bytes: None,
@@ -331,30 +337,51 @@ impl Refresh {
         Ok(Some((authority, mounts, revision)))
     }
 
-    pub(in crate::management) async fn run(mut self, receiver: UsageReceiver) {
+    pub(in crate::management) async fn run(
+        self,
+        receiver: UsageReceiver,
+        tier2: Option<Tier2Receiver>,
+    ) {
+        // Retain ownership until both receivers have drained and fenced,
+        // even if a panic drops the refresh state on another thread.
+        let _lock = Arc::clone(&self.lock);
+        let _ = AssertUnwindSafe(self.poll(&receiver, tier2.as_ref()))
+            .catch_unwind()
+            .await;
+        tokio::join!(receiver.fence(), async {
+            if let Some(tier2) = &tier2 {
+                tier2.fence().await;
+            }
+        });
+        eprintln!("management WAL authority reload worker failed; receivers fenced");
+    }
+
+    async fn poll(mut self, receiver: &UsageReceiver, tier2: Option<&Tier2Receiver>) {
         let mut last_failure = None;
         loop {
             tokio::time::sleep(self.interval).await;
-            let (owner, result) = match tokio::task::spawn_blocking(move || {
+            let Ok((owner, result)) = tokio::task::spawn_blocking(move || {
                 let result = self.refresh();
                 (self, result)
             })
             .await
-            {
-                Ok(attempt) => attempt,
-                Err(_) => {
-                    receiver.fence().await;
-                    eprintln!("management WAL authority reload worker failed; usage fenced");
-                    return;
-                }
+            else {
+                return;
             };
             self = owner;
-            match result {
+            let result = match result {
                 Ok(Some((authority, mounts, revision))) => {
-                    receiver.refresh_authority(Some(authority)).await;
+                    apply_receivers(receiver, tier2, authority, &mounts)
+                        .await
+                        .map(|()| Some((revision, mounts.len())))
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(Some((revision, mounts))) => {
                     eprintln!(
-                        "management WAL authority applied revision={revision} mounts={}",
-                        mounts.len()
+                        "management WAL authority applied revision={revision} mounts={mounts}"
                     );
                     last_failure = None;
                 }
@@ -362,8 +389,8 @@ impl Refresh {
                 Err(error) => {
                     // Retain the durable floor. Revalidate even identical bytes when projection recovers.
                     self.applied_bytes = None;
+                    pause_receivers(receiver, tier2).await;
                     if last_failure.as_ref() != Some(&error) {
-                        receiver.refresh_authority(None).await;
                         eprintln!("management WAL authority fenced: {error}");
                         last_failure = Some(error);
                     }
@@ -371,6 +398,32 @@ impl Refresh {
             }
         }
     }
+}
+
+async fn pause_receivers(receiver: &UsageReceiver, tier2: Option<&Tier2Receiver>) {
+    tokio::join!(receiver.refresh_authority(None), async {
+        if let Some(tier2) = tier2 {
+            // A terminally fenced receiver is already paused for this purpose.
+            let _ = tier2.refresh_managed(None).await;
+        }
+    });
+}
+
+async fn apply_receivers(
+    receiver: &UsageReceiver,
+    tier2: Option<&Tier2Receiver>,
+    authority: UsageAuthority,
+    mounts: &[WalMount],
+) -> Result<(), String> {
+    if let Some(tier2) = tier2 {
+        pause_receivers(receiver, Some(tier2)).await;
+        tier2
+            .refresh_managed(Some(mounts))
+            .await
+            .map_err(|_| "Tier2 WAL holder policy could not be installed")?;
+    }
+    receiver.refresh_authority(Some(authority)).await;
+    Ok(())
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {

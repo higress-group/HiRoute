@@ -245,3 +245,124 @@ fn holder_grants_limit_channels_and_do_not_override_another_exact_owner() {
     );
     assert!(authority.assignments.len() == 1); // Holder lookup never installs a tuple grant.
 }
+
+fn managed_authority(uid: Option<&str>) -> Authority {
+    let mounts: Vec<_> = uid
+        .map(|uid| WalMount {
+            volume: crate::usage::registration::WalVolume {
+                workspace_id: "workspace".into(),
+                control_epoch: "accounting".into(),
+                claim_uid: "claim-a".into(),
+            },
+            holder: pod(uid),
+        })
+        .into_iter()
+        .collect();
+    let grants = managed_grants("workspace", "accounting", &mounts).unwrap();
+    let mut authority = Authority::new("workspace", "accounting", Vec::new()).unwrap();
+    authority.set_holders(&grants).unwrap();
+    authority
+}
+
+fn check_holder<'a>(admission: &'a Admission, uid: &str) -> Result<&'a str, Code> {
+    admission
+        .authority()
+        .and_then(|authority| {
+            authority.authorize_or_holder(
+                &pod(uid),
+                Tier2Channel::Lifecycle,
+                "producer",
+                "producer-epoch",
+                "stream",
+            )
+        })
+        .map(|grant| grant.unwrap().authorization_id.as_str())
+        .map_err(|status| status.code())
+}
+
+#[tokio::test]
+async fn managed_reload_replaces_pod_uid_and_withdraws_revoked_claim() {
+    let mut admission = Admission::Active(managed_authority(Some("uid-a")));
+    let original = check_holder(&admission, "uid-a").unwrap().to_owned();
+    assert_eq!(
+        check_holder(&admission, "uid-b"),
+        Err(Code::PermissionDenied)
+    );
+
+    admission
+        .refresh(async { Ok(Some(managed_authority(Some("uid-b")))) })
+        .await
+        .unwrap();
+    assert_eq!(
+        check_holder(&admission, "uid-a"),
+        Err(Code::PermissionDenied)
+    );
+    assert_ne!(check_holder(&admission, "uid-b").unwrap(), original);
+
+    admission
+        .refresh(async { Ok(Some(managed_authority(None))) })
+        .await
+        .unwrap();
+    assert_eq!(
+        check_holder(&admission, "uid-b"),
+        Err(Code::PermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn managed_reload_fences_on_invalid_projection_or_install_and_can_recover() {
+    let mut admission = Admission::Active(managed_authority(Some("uid-a")));
+    admission.refresh(async { Ok(None) }).await.unwrap();
+    assert_eq!(
+        check_holder(&admission, "uid-a"),
+        Err(Code::FailedPrecondition)
+    );
+    admission
+        .refresh(async { Ok(Some(managed_authority(Some("uid-a")))) })
+        .await
+        .unwrap();
+    assert!(check_holder(&admission, "uid-a").is_ok());
+
+    assert!(
+        admission
+            .refresh(async { Err(InvalidTier2Configuration) })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        check_holder(&admission, "uid-a"),
+        Err(Code::FailedPrecondition)
+    );
+
+    admission
+        .refresh(async { Ok(Some(managed_authority(Some("uid-b")))) })
+        .await
+        .unwrap();
+    assert!(check_holder(&admission, "uid-b").is_ok());
+
+    admission = Admission::Fenced;
+    assert!(
+        admission
+            .refresh(async { Ok(Some(managed_authority(Some("uid-b")))) })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        check_holder(&admission, "uid-b"),
+        Err(Code::FailedPrecondition)
+    );
+}
+
+#[tokio::test]
+async fn cancelled_managed_reload_leaves_the_previous_holder_fenced() {
+    let mut admission = Admission::Active(managed_authority(Some("uid-a")));
+    {
+        let refresh = admission.refresh(std::future::pending());
+        tokio::pin!(refresh);
+        assert!(futures::poll!(&mut refresh).is_pending());
+    }
+    assert_eq!(
+        check_holder(&admission, "uid-a"),
+        Err(Code::FailedPrecondition)
+    );
+}
