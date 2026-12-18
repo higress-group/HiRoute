@@ -136,6 +136,18 @@ k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
 
 需要持续跟踪同 Pod 重启时，按[受信执行器流程](enterprise-wal-registration.zh-CN.md#4-启用自动登记与热刷新)把外部权威 ConfigMap 转为 v2。在关闭流量的窗口内以 `phase=gateway,management.walAuthority=reload` 启用热刷新，保留 `/state/runtime/wal-authority-checkpoint.json` 所在卷。仅受信执行器可以运行 registrar `watch`。v2 权威发布、热刷新、替换 holder 的围栏与接管以及恢复后的持久 ACK 都应验收。更换 Pod 前保留旧进程、PVC/PV、控制代和必要的独立接管证明。
 
+### 可选的 WAL 用量指标
+
+`gateway.wal.metricsPort` 默认值为 `0`，不会创建监听。启用前先核实网络策略实际生效，
+只允许可信采集端连接。设置为 `9090` 时，Gateway 通过独立的 `0.0.0.0:9090`
+提供无认证的 `GET /metrics`。可选择 1024–65535 中除业务端口 8317 外的端口。
+Chart 只声明名为 `wal-metrics` 的容器端口，两个 Service 的端口均不变。
+使用 PodMonitor 按 Pod 采集，保留实例标签。已有 OnDelete Pod 不会自动套用模板，
+更换 Pod 前需按下文执行卷归属交接。
+
+同时观察 `hiroute_wal_metrics_ready`、待确认数量及最老段年龄。
+[指标定义](../crates/gateway/README.md#optional-wal-delivery-metrics)说明部分确认、积压和进程重启的计数方式。
+
 ### 可选的集群内 WAL 登记器
 
 `walRegistrar.enabled` 默认为 `false`。仅在 `gateway` 或 `serving` 阶段、Management 正常运行且

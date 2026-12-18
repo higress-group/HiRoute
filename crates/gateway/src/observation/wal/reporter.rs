@@ -161,7 +161,9 @@ async fn report_generation(
                 _ = generations.changed() => return Ok(()),
                 result = timeout(RPC_TIMEOUT, port.report_usage_batch(request)) => result,
             };
+            let timed_out = receipt.is_err();
             let Ok(Ok(receipt)) = receipt else {
+                wal.wal.metrics.failed_report(timed_out);
                 // A persistently refused segment must not prevent independent streams
                 // from reporting. Bound retries even under continuous WAL appends.
                 if final_pass.is_none() && !drain.pending() {

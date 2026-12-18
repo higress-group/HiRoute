@@ -1230,6 +1230,30 @@ Recovered records beyond an unresolved sequence hole remain in WAL even when PG 
 See [contract 2](../../docs/gateway-enterprise-state.md)
 for PVC, shared-state, ACK, tail uncertainty and deletion rules.
 
+#### Optional WAL delivery metrics
+
+In authenticated control-plane mode with a retained WAL, add
+`--wal-metrics-listen 127.0.0.1:9090` to serve Prometheus text at `GET /metrics`
+on a dedicated listener. It is disabled by default. The listener has no TLS or
+authentication. Restrict access before binding a Pod address. The model port
+and its readiness response are independent of delivery health.
+
+| Metric | Meaning |
+| --- | --- |
+| `hiroute_wal_metrics_ready` | 1 when the inventory is available. Pending gauges are omitted during recovery, after an inventory error or when a snapshot cannot be taken. |
+| `hiroute_wal_pending_records` | Usage records without a validated, durably recorded remote ACK. Retained gap evidence uses a separate protocol and is excluded. |
+| `hiroute_wal_pending_segments` | Segments containing at least one such record. |
+| `hiroute_wal_pending_bytes` | Full encoded size of those segments. A partial ACK does not shrink the file. This excludes sidecars and filesystem overhead. |
+| `hiroute_wal_oldest_pending_seconds` | Age of the oldest pending segment, using its modification time during recovery. Zero when caught up. |
+| `hiroute_wal_report_failures_total` | Failed usage RPC attempts, including retries. The fixed reasons are `timeout` for the reporter deadline and `unavailable` for other RPC failures. |
+| `hiroute_wal_last_ack_timestamp_seconds` | Unix time of the last advancing durable ACK in this process. Zero until the first advance. |
+
+The Gateway rebuilds pending gauges from verified segments and their per-record
+ACKs in the background, then updates them on durable writes and acknowledgements.
+Scrapes read only cached metadata. Failure counters and the last ACK time reset
+on restart. Evaluate pending age alongside backlog and collector readiness.
+An idle Gateway can have an old ACK without any pending work.
+
 ### 企业共享身份
 
 企业模式复用既有可靠头/正文标识解析，以请求固定的共享 HMAC 生成上下文、推理及历史
@@ -1257,3 +1281,10 @@ WAL 目录通过内核锁只允许一个写入者，与 Replay/Content 临时盘
 使用独立的测试分帧端口验证存储算法，不代替生产认证通道。未获连续确认的空洞后记录即使已存 PG，也继续保留。
 PVC、共享状态、ACK、未知尾部和删除规则由
 [契约 2](../../docs/gateway-enterprise-state.md)统一定义。
+
+启用认证控制面与持久 WAL 后，可通过 `--wal-metrics-listen 127.0.0.1:9090` 开启独立的
+`GET /metrics`，默认关闭。端口没有认证或 TLS，绑定 Pod 地址前须限制访问来源。
+[指标说明](#optional-wal-delivery-metrics)列出统计口径。只统计需要用量确认的记录，
+排除独立保留的缺口证据。部分确认后仍按整段字节数计算。后台从磁盘重建，抓取只读内存。
+恢复中或快照不可用时，`hiroute_wal_metrics_ready` 为 0，积压指标暂不输出。
+上报失败次数和最后确认时间随进程重启清零。空闲时仅凭上次确认时间不能判定积压。

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod wal_metrics_http;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -67,6 +69,9 @@ struct Cli {
     /// Exclusive retained Tier 1 WAL directory; never a configuration cache.
     #[arg(long, requires = "control_plane")]
     wal_directory: Option<PathBuf>,
+    /// Optional private Prometheus listener for durable WAL delivery statistics.
+    #[arg(long, requires_all = ["control_plane_ca_file", "wal_directory"])]
+    wal_metrics_listen: Option<SocketAddr>,
     /// Enable optional telemetry with a separate exclusive Content emptyDir.
     #[arg(long, requires_all = ["control_plane_ca_file", "wal_directory", "tier2_timeout_ms"])]
     tier2_content_directory: Option<PathBuf>,
@@ -234,6 +239,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )?),
         None => None,
     };
+    let _wal_metrics = match (cli.wal_metrics_listen, wal.as_ref()) {
+        (Some(listen), Some(wal)) => Some(wal_metrics_http::WalMetricsListener::start(
+            listen,
+            wal.metrics()?,
+        )?),
+        (Some(_), None) => return Err("WAL metrics require an exclusive WAL".into()),
+        (None, _) => None,
+    };
     let diagnostics = cli.diagnostics_root.as_ref().map(|root| {
         DiagnosticRuntime::start(RuntimeConfig {
             root: root.clone(),
@@ -337,6 +350,59 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn wal_metrics_listener_is_opt_in_and_requires_authenticated_wal_mode() {
+        assert!(
+            Cli::try_parse_from(["hirouted"])
+                .unwrap()
+                .wal_metrics_listen
+                .is_none()
+        );
+        assert!(
+            Cli::try_parse_from(["hirouted", "--wal-metrics-listen", "127.0.0.1:9090"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "hirouted",
+                "--control-plane",
+                "https://control.example",
+                "--wal-directory",
+                "/gateway/wal",
+                "--wal-metrics-listen",
+                "127.0.0.1:9090",
+            ])
+            .is_err()
+        );
+        let remote = [
+            "hirouted",
+            "--control-plane",
+            "https://control.example",
+            "--control-plane-ca-file",
+            "ca.pem",
+            "--control-plane-token-file",
+            "token",
+            "--pod-name",
+            "gateway-0",
+            "--pod-uid",
+            "pod",
+            "--pod-namespace",
+            "ns",
+            "--service-account",
+            "gateway",
+            "--wal-directory",
+            "/gateway/wal",
+            "--wal-metrics-listen",
+            "127.0.0.1:9090",
+        ];
+        assert_eq!(
+            Cli::try_parse_from(remote).unwrap().wal_metrics_listen,
+            Some("127.0.0.1:9090".parse().unwrap())
+        );
+        assert!(
+            Cli::try_parse_from(remote.into_iter().chain(["--fixture", "fixture.json"])).is_err()
+        );
+    }
 
     #[test]
     fn redis_configuration_is_complete_secure_and_opt_in() {

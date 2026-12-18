@@ -96,6 +96,17 @@ class ChartTest(unittest.TestCase):
                 "capabilities": {"drop": ["ALL"]},
             })
 
+    def assert_chart_error(self, result, expected):
+        # Helm 3.18 reports schema locations as JSON pointers. Older Helm
+        # versions use dotted paths and a singular additional-property error.
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        if expected.startswith("Additional property "):
+            alternative = "additional properties '" + expected.split()[-1] + "' not allowed"
+        else:
+            alternative = "at '/" + expected.replace(".", "/") + "'"
+        self.assertTrue(expected in result.stderr or alternative in result.stderr, result.stderr)
+
     def test_lint_typical_values(self):
         for mode in ("bundled", "external"):
             with self.subTest(mode=mode):
@@ -196,6 +207,28 @@ class ChartTest(unittest.TestCase):
                 if mode == "external":
                     self.assertTrue(all("hiroute-postgres" not in name for _, name in first))
                 self.assert_no_secret_documents(first)
+
+    def test_wal_scrape_port_is_optional_and_never_changes_service_routing(self):
+        base = self.values("external", "workloads") + list(IMAGES) + [
+            "--is-upgrade", "--set", "phase=serving,management.walAuthority=reload"]
+        default = self.render(*base)
+        self.assertEqual(default, self.render(*base, "--set", "gateway.wal.metricsPort=null"))
+        enabled = self.render(*base, "--set", "gateway.wal.metricsPort=9090")
+        key = ("StatefulSet", "hiroute-gateway")
+        gateway = by_name(pod(default[key])["containers"])["gateway"]
+        self.assertNotIn("--wal-metrics-listen", gateway["args"])
+        self.assertNotIn("wal-metrics", by_name(gateway["ports"]))
+        observed = by_name(pod(enabled[key])["containers"])["gateway"]
+        index = observed["args"].index("--wal-metrics-listen")
+        self.assertEqual(observed["args"][index + 1], "0.0.0.0:9090")
+        self.assertEqual(by_name(observed["ports"])["wal-metrics"]["containerPort"], 9090)
+        for resource, obj in default.items():
+            if resource[0] == "Service":
+                self.assertEqual(enabled[resource], obj)
+        for port in ("-1", "80", "8317", "65536"):
+            with self.subTest(port=port):
+                result = self.template(*base, "--set", f"gateway.wal.metricsPort={port}")
+                self.assert_chart_error(result, "gateway.wal.metricsPort")
 
     def test_gateway_and_wal_staging(self):
         base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
@@ -451,14 +484,11 @@ class ChartTest(unittest.TestCase):
         for value, error in cases:
             with self.subTest(value=value):
                 result = self.template(*base, "--set", value)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(result.stdout, "")
+                self.assert_chart_error(result, error)
         for key in ("enabled", "apply"):
             with self.subTest(key=key):
                 result = self.template(*base, "--set-string", f"walRegistrar.{key}=false")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"walRegistrar.{key}", result.stderr)
+                self.assert_chart_error(result, f"walRegistrar.{key}")
 
     def test_invalid_values_fail_closed(self):
         base = self.values("external", "workloads") + list(IMAGES)
@@ -502,9 +532,7 @@ class ChartTest(unittest.TestCase):
         for description, args, error in cases:
             with self.subTest(case=description):
                 result = self.template(*args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(result.stdout, "")
+                self.assert_chart_error(result, error)
 
 
 if __name__ == "__main__":

@@ -183,6 +183,32 @@ fn loss_receipt_never_reclaims_persisted_gap_or_changes_usage_prefix() {
 }
 
 #[test]
+fn retained_loss_evidence_is_not_a_usage_backlog() {
+    let root = PrivateWalRoot::new();
+    let wal = Tier1Wal::open(root.path()).unwrap();
+    let registration = registration("boot");
+    wal.write_segment(vec![gap(&registration, 1, 3)]).unwrap();
+    let metrics = wal.metrics().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !metrics
+        .render_prometheus()
+        .contains("hiroute_wal_metrics_ready 1")
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    wal.write_segment(vec![gap(&registration, 4, 7)]).unwrap();
+    let snapshot = metrics.render_prometheus();
+    for name in ["records", "segments", "bytes"] {
+        assert!(
+            snapshot.contains(&format!("hiroute_wal_pending_{name} 0\n")),
+            "{snapshot}"
+        );
+    }
+    assert_eq!(wal.pending_segments().unwrap().len(), 2);
+}
+
+#[test]
 fn wrong_batch_and_epoch_receipts_preserve_live_declarations() {
     let root = PrivateWalRoot::new();
     let wal = Tier1Wal::open(root.path()).unwrap();

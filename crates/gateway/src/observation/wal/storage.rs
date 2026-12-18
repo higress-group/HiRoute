@@ -17,6 +17,24 @@ pub(super) struct PendingSegment {
     pub acknowledged: BTreeSet<usize>,
     path: PathBuf,
     identity: FileIdentity,
+    encoded_bytes: usize,
+    created: Option<std::time::SystemTime>,
+}
+
+impl PendingSegment {
+    pub(super) fn metric(&self, ack: &BTreeSet<usize>) -> Option<super::metrics::SegmentMetrics> {
+        let pending = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(index, record)| !record.gap && !ack.contains(index))
+            .count();
+        Some(super::metrics::SegmentMetrics::new(
+            pending,
+            self.encoded_bytes,
+            self.created?,
+        ))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,6 +72,11 @@ impl Tier1Wal {
     }
 
     pub(super) fn read_segment(&self, path: &Path) -> Result<PendingSegment, WalError> {
+        self.read_segment_inner(path)
+            .inspect_err(|_| self.metrics.invalidate())
+    }
+
+    fn read_segment_inner(&self, path: &Path) -> Result<PendingSegment, WalError> {
         self.check_root()?;
         if path.parent() != Some(self.root.as_path()) {
             return Err(invalid());
@@ -78,6 +101,17 @@ impl Tier1Wal {
             record.validate()?;
         }
         let acknowledged = self.read_ack(name, segment.records.len())?;
+        let created = if self.metrics.is_enabled() {
+            fs::symlink_metadata(path)
+                .ok()
+                .filter(|info| info.is_file())
+                .and_then(|info| info.modified().ok())
+        } else {
+            None
+        };
+        if self.metrics.is_enabled() && created.is_none() {
+            self.metrics.invalidate();
+        }
         held.recheck().map_err(|_| invalid())?;
         self.check_root()?;
         Ok(PendingSegment {
@@ -85,12 +119,23 @@ impl Tier1Wal {
             acknowledged,
             path: path.into(),
             identity: held.identity(),
+            encoded_bytes: bytes.len(),
+            created,
         })
     }
 
     /// The caller passes only indices covered by the validated response for this
     /// exact segment. Persist them before any destructive filesystem operation.
     pub(super) fn acknowledge_segment(
+        &self,
+        sent: &PendingSegment,
+        acknowledged: &BTreeSet<usize>,
+    ) -> Result<(), WalError> {
+        self.acknowledge_segment_inner(sent, acknowledged)
+            .inspect_err(|_| self.metrics.invalidate())
+    }
+
+    fn acknowledge_segment_inner(
         &self,
         sent: &PendingSegment,
         acknowledged: &BTreeSet<usize>,
@@ -105,6 +150,7 @@ impl Tier1Wal {
         {
             return Err(invalid());
         }
+        let previously_acked = current.acknowledged.len();
         let mut combined = current.acknowledged;
         combined.extend(acknowledged);
         if combined.is_empty() {
@@ -125,6 +171,14 @@ impl Tier1Wal {
         ack.sha256 = ack.checksum()?;
         let bytes = serde_json::to_vec(&ack).map_err(|_| invalid())?;
         self.publish_ack(&ack_name, &bytes)?;
+        if ack.acknowledged.len() == sent.records.len() {
+            self.metrics.update(&sent.path, None);
+        } else if self.metrics.is_enabled() {
+            self.metrics
+                .update(&sent.path, sent.metric(&ack.acknowledged));
+        }
+        self.metrics
+            .acknowledge(ack.acknowledged.len() > previously_acked);
         if ack.acknowledged.len() == sent.records.len() {
             self.check_root()?;
             self.directory

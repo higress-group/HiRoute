@@ -175,6 +175,9 @@ impl GatewayControl for Peer {
                 "controlled peer rejected projected token",
             ));
         }
+        if self.root.join("refuse-usage").exists() {
+            return Err(Status::unavailable("controlled accounting outage"));
+        }
         let mut watermarks = std::collections::BTreeMap::new();
         for row in request.records {
             watermarks

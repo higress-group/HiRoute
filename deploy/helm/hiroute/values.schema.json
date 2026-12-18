@@ -129,6 +129,7 @@
           "additionalProperties": false,
           "required": ["storageClassName", "size"],
           "properties": {
+            "metricsPort": {"type": "integer", "anyOf": [{"const": 0}, {"minimum": 1024, "maximum": 65535, "not": {"const": 8317}}]},
             "storageClassName": {"$ref": "#/definitions/optionalName"},
             "size": {"$ref": "#/definitions/capacity"}
           }

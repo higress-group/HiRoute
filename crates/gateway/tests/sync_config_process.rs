@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 #[path = "sync_config_process/drain.rs"]
 mod drain;
+#[path = "sync_config_process/metrics.rs"]
+mod metrics;
 #[path = "sync_config_process/peer.rs"]
 mod peer;
 
@@ -312,6 +314,17 @@ fn start_gateway(
     uid: &str,
     ca: &str,
 ) -> Process {
+    start_gateway_with_metrics(root, peer, listen, uid, ca, None)
+}
+
+fn start_gateway_with_metrics(
+    root: &Path,
+    peer: SocketAddr,
+    listen: SocketAddr,
+    uid: &str,
+    ca: &str,
+    metrics: Option<SocketAddr>,
+) -> Process {
     let state = root.join(format!("gateway-{uid}"));
     fs::create_dir_all(&state).unwrap();
     let state = state.canonicalize().unwrap();
@@ -340,6 +353,7 @@ fn start_gateway(
                 "--wal-directory",
                 wal.to_str().unwrap(),
             ])
+            .args(metrics.map(|addr| format!("--wal-metrics-listen={addr}")))
             .env("HIROUTE_REPLAY_ROOT", state.join("replay"))
             .current_dir(state)
             .env_remove("HIROUTE_LAUNCHER_EXECUTABLE_SHA256")

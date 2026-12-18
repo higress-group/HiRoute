@@ -1,6 +1,9 @@
 //! Immutable Tier 1 spool. Local fsync ACKs never authorize remote reclamation.
 #[path = "wal/loss.rs"]
 pub mod loss;
+#[path = "wal/metrics.rs"]
+mod metrics;
+pub use metrics::WalMetrics;
 #[path = "wal/model.rs"]
 mod model;
 pub use model::{ProducerRegistration, WalBundleVersion, WalRecord};
@@ -44,6 +47,7 @@ fn invalid() -> WalError {
 }
 
 pub struct Tier1Wal {
+    metrics: Arc<WalMetrics>,
     root: PathBuf,
     root_identity: [u64; 2],
     _writer_lock: ExclusiveFileLock,
@@ -104,6 +108,7 @@ impl Tier1Wal {
         // Historical payload decoding belongs to the background reporter, not
         // model startup. Recovery readers validate every segment before use.
         Ok(Arc::new(Self {
+            metrics: Arc::default(),
             root: root.into(),
             root_identity,
             _writer_lock: lock,
@@ -130,6 +135,11 @@ impl Tier1Wal {
     }
 
     fn write_segment(&self, records: Vec<WalRecord>) -> Result<(), WalError> {
+        self.write_segment_inner(records)
+            .inspect_err(|_| self.metrics.invalidate())
+    }
+
+    fn write_segment_inner(&self, records: Vec<WalRecord>) -> Result<(), WalError> {
         if records.is_empty() {
             return Err(invalid());
         }
@@ -137,7 +147,9 @@ impl Tier1Wal {
         if let Some(gate) = &self.write_gate {
             gate.wait()?;
         }
-        let has_loss = records.iter().any(|record| record.gap);
+        // Gap heartbeats use a separate evidence RPC and are retained even after its ACK.
+        let gaps = records.iter().filter(|record| record.gap).count();
+        let pending = records.len() - gaps;
         let bytes = serde_json::to_vec(&Segment {
             schema_version: SCHEMA.into(),
             records,
@@ -147,6 +159,16 @@ impl Tier1Wal {
             return Err(invalid());
         }
         let mut next = self.next_segment.lock().map_err(|_| invalid())?;
+        let metric_publication = if self.metrics.is_enabled() {
+            // Recovery visitors may append while holding a recursive read lock.
+            // Never wait for reclamation while owning the ordinal mutex.
+            drop(next);
+            let publication = self.reclamation.read_recursive();
+            next = self.next_segment.lock().map_err(|_| invalid())?;
+            Some(publication)
+        } else {
+            None
+        };
         self.check_root()?;
         let ordinal = *next;
         *next = ordinal.checked_add(1).ok_or_else(invalid)?;
@@ -159,8 +181,18 @@ impl Tier1Wal {
         }
         durable::write_private_atomic(&path, &bytes)?;
         self.check_root()?;
+        if metric_publication.is_some() {
+            self.metrics.update(
+                &path,
+                Some(metrics::SegmentMetrics::new(
+                    pending,
+                    bytes.len(),
+                    std::time::SystemTime::now(),
+                )),
+            );
+        }
         self.reporter_wake.notify_one();
-        if has_loss {
+        if gaps != 0 {
             self.loss_wake.notify_one();
         }
         Ok(())

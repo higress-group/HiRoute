@@ -22,6 +22,22 @@ pub fn full_response(
     credential_ttl_ms: u64,
     proxy_url: Option<&str>,
 ) -> v1::SyncConfigResponse {
+    response_for_target(revision, now_ms, credential_ttl_ms, proxy_url, None)
+}
+
+/// Send synthetic requests to a loopback Responses server without an external supplier.
+pub fn loopback_response(now_ms: u64, address: std::net::SocketAddr) -> v1::SyncConfigResponse {
+    assert!(address.ip().is_loopback());
+    response_for_target(1, now_ms, 120_000, None, Some(address))
+}
+
+fn response_for_target(
+    revision: u64,
+    now_ms: u64,
+    credential_ttl_ms: u64,
+    proxy_url: Option<&str>,
+    loopback: Option<std::net::SocketAddr>,
+) -> v1::SyncConfigResponse {
     let workspace = WorkspaceId::default();
     let protocol = IngressProtocol::Responses;
     let mut candidates = Vec::new();
@@ -36,8 +52,13 @@ pub fn full_response(
         let model = format!("model-{name}");
         let native_model = format!("{name}-v{revision}");
         let offer = format!("offer-{name}-v{revision}");
-        let target = GatewayOperationalTargetV1::RegisteredHttps {
-            uri: format!("https://t08-{name}.invalid/v1/responses"),
+        let target = match loopback {
+            Some(address) => GatewayOperationalTargetV1::UserConfiguredNative {
+                uri: format!("http://{address}/v1/responses"),
+            },
+            None => GatewayOperationalTargetV1::RegisteredHttps {
+                uri: format!("https://t08-{name}.invalid/v1/responses"),
+            },
         };
         let mut profile = CandidateProtocolProfile::exact_portable_path(
             protocol,

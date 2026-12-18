@@ -98,6 +98,10 @@ spec:
             - {{ .Values.workspace | quote }}
             - --wal-directory
             - /var/lib/hiroute/wal/records
+            {{- with .Values.gateway.wal.metricsPort }}
+            - --wal-metrics-listen
+            - {{ printf "0.0.0.0:%d" (int .) | quote }}
+            {{- end }}
             - --tier2-managed-content
             - --tier2-content-directory
             - /run/hiroute-content/spill
@@ -130,6 +134,9 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
           ports:
             - {name: http, containerPort: 8317}
+            {{- with .Values.gateway.wal.metricsPort }}
+            - {name: wal-metrics, containerPort: {{ . }}}
+            {{- end }}
           lifecycle:
             preStop:
               exec:

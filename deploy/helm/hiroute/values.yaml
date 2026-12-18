@@ -65,6 +65,8 @@ gateway:
   image: ""
   imagePullPolicy: IfNotPresent
   wal:
+    # Disabled at zero. A nonzero port binds /metrics on the Pod only. Restrict scrape access first.
+    metricsPort: 0
     storageClassName: ""
     size: 1Gi
   replaySizeLimit: 512Mi
