@@ -64,6 +64,14 @@ fn publication(workspace: &WorkspaceId, revision: u64) -> PublicationRecordV1 {
 }
 
 fn publish(store: &PgGatewaySnapshots, now: u64) -> v1::BundleVersion {
+    publish_with_credentials(store, now, vec![]).unwrap()
+}
+
+fn publish_with_credentials(
+    store: &PgGatewaySnapshots,
+    now: u64,
+    credentials: Vec<v1::CredentialLease>,
+) -> PortResult<v1::BundleVersion> {
     let context = store.current_context().unwrap();
     let workspace = store.workspace();
     let payload =
@@ -115,10 +123,11 @@ fn publish(store: &PgGatewaySnapshots, now: u64) -> v1::BundleVersion {
         managed_content_capture_enabled: context.stamp.content_capture_enabled.then_some(true),
         managed_upstream_capture_enabled: context.stamp.upstream_capture_enabled.then_some(true),
         upstream_capture_limits: context.stamp.upstream_capture_limits.to_wire(),
+        credentials,
         ..Default::default()
     };
     manifest.version.as_mut().unwrap().bundle_sha256 = manifest_sha256(&manifest).to_vec();
-    store.publish_bundle(&context.stamp, &manifest).unwrap()
+    store.publish_bundle(&context.stamp, &manifest)
 }
 
 fn request(workspace: &WorkspaceId, process: &str) -> v1::SyncConfigRequest {
@@ -197,11 +206,12 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
         1,
     )
     .unwrap();
+    let cap = 100_000;
     store
-        .put_credential(&reference, &secret, None, None)
+        .put_credential(&reference, &secret, None, Some(cap))
         .unwrap();
     store
-        .put_credential(&reference, &secret, None, None)
+        .put_credential(&reference, &secret, None, Some(cap))
         .unwrap();
     assert!(
         store
@@ -217,7 +227,78 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     repository
         .mark_publication_active(&workspace, first.publication_revision, &first.digest)
         .unwrap();
-    let version = publish(&store, 1000);
+    let second_reference = CredentialRefV1::new(
+        "key-two",
+        "source/source-one",
+        "hirouted",
+        "provider-auth",
+        ["target/one".into()],
+        u64::MAX,
+    )
+    .unwrap();
+    let lease = |reference: &CredentialRefV1, authorization_value| v1::CredentialLease {
+        key_id: reference.credential_id().into(),
+        generation: reference.generation(),
+        authorization_value,
+        validity: Some(v1::Validity {
+            issued_at_unix_ms: 1000,
+            expires_at_unix_ms: cap,
+        }),
+        ..Default::default()
+    };
+    // Wire order differs from verification order. The later missing row must
+    // not mask an earlier material, validity, revocation or AAD error.
+    let mut leases = vec![
+        lease(&second_reference, secret.expose().to_vec()),
+        lease(&reference, b"incorrect-material".to_vec()),
+    ];
+    let failure = |leases: &[v1::CredentialLease]| {
+        publish_with_credentials(&store, 1000, leases.to_vec())
+            .err()
+            .expect("invalid material must prevent publication")
+    };
+    assert_eq!(
+        failure(&leases),
+        PortError::new(
+            PortErrorCode::InvalidData,
+            "snapshot.bundle.credential_material"
+        )
+    );
+    leases[1].authorization_value = [b"Bearer ".as_slice(), secret.expose()].concat();
+    leases[1].validity.as_mut().unwrap().expires_at_unix_ms = cap + 1;
+    assert_eq!(
+        failure(&leases),
+        PortError::new(
+            PortErrorCode::InvalidData,
+            "snapshot.bundle.credential_validity"
+        )
+    );
+    leases[1].validity.as_mut().unwrap().expires_at_unix_ms = cap;
+    fixture.operator_sql("UPDATE hiroute.gateway_protected_materials SET reference_json=reference_json||'x', revoked=true WHERE workspace_id='t07/repository' AND kind='provider' AND material_id='key-one';");
+    assert_eq!(
+        failure(&leases),
+        PortError::new(
+            PortErrorCode::Unavailable,
+            "snapshot.bundle.material_revoked"
+        )
+    );
+    fixture.operator_sql("UPDATE hiroute.gateway_protected_materials SET revoked=false WHERE workspace_id='t07/repository' AND kind='provider' AND material_id='key-one';");
+    assert_eq!(
+        failure(&leases),
+        PortError::new(PortErrorCode::Crypto, "snapshot.protected_material")
+    );
+    fixture.operator_sql("UPDATE hiroute.gateway_protected_materials SET reference_json=left(reference_json,-1) WHERE workspace_id='t07/repository' AND kind='provider' AND material_id='key-one';");
+    assert_eq!(
+        failure(&leases),
+        PortError::new(
+            PortErrorCode::Unavailable,
+            "snapshot.bundle.material_missing"
+        )
+    );
+    store
+        .put_credential(&second_reference, &secret, None, Some(cap))
+        .unwrap();
+    let version = publish_with_credentials(&store, 1000, leases).unwrap();
     let mut req = request(&workspace, "process-1");
     req.confirmed_version = Some(version.clone());
     let initial = store.sync_reply(&req, "pod-uid", 1500, 2000, 2).unwrap();

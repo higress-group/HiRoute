@@ -209,7 +209,7 @@ async fn deletion_failure_rolls_back_body_tombstones_outbox_and_cursor_then_repl
             .apply_session_deletion_v2(&case.principal, &preview, &preview.change_digest, 2001)
             .is_err()
     );
-    let db = case.pool.get().await.unwrap();
+    let mut db = case.pool.get().await.unwrap();
     let row=db.query_one("SELECT (SELECT count(*) FROM observation_query_content WHERE workspace=$1 AND control_epoch=$2),(SELECT count(*) FROM observation_query_tombstone WHERE workspace=$1 AND control_epoch=$2),(SELECT count(*) FROM deletion_compensation WHERE workspace=$1 AND control_epoch=$2),deletion_head::text FROM gateway_sync_workspaces WHERE workspace_id=$1",&[&case.workspace.as_str(),&case.epoch]).await.unwrap();
     assert_eq!(row.get::<_, i64>(0), 1);
     assert_eq!(row.get::<_, i64>(1), 0);
@@ -237,10 +237,28 @@ async fn deletion_failure_rolls_back_body_tombstones_outbox_and_cursor_then_repl
     assert_eq!(rows.len(), 5);
     let xid: String = rows[0].get(0);
     assert!(rows.iter().all(|row| row.get::<_, String>(0) == xid));
+    // Both production reads must complete alongside an existing reader fence.
+    let reader = db.transaction().await.unwrap();
+    reader
+        .query_one(
+            "SELECT revision FROM workspace_revision_heads WHERE workspace_id=$1 FOR SHARE",
+            &[&case.workspace.as_str()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        case.store
+            .session_deletion_progress(&case.principal, &operation)
+            .unwrap()
+            .unwrap()
+            .operation_id,
+        operation
+    );
     let jobs = case
         .store
         .pending_shared_deletions(&case.principal, 0, 32)
         .unwrap();
+    reader.rollback().await.unwrap();
     assert_eq!(jobs.len(), 1);
     case.store
         .confirm_shared_deletion(&case.principal, &jobs[0], "explicit-component-receipt")

@@ -214,14 +214,44 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
     key: &SnapshotProtectionKey,
     manifest: &BundleManifest,
 ) -> PortResult<()> {
-    for (kind, id, generation) in references(manifest) {
-        let row=db.query_opt(&format!("SELECT reference_json,fingerprint,nonce,ciphertext,valid_until_ms,revoked FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind=$2 AND material_id=$3 AND generation=$4::text::numeric"),&[&workspace,&kind,&id,&generation.to_string()]).await.map_err(database)?.ok_or_else(||unavailable("snapshot.bundle.material_missing"))?;
-        if field::<bool>(&row, 5)? {
+    let references = references(manifest);
+    if references.is_empty() {
+        return Ok(());
+    }
+    let mut kinds = Vec::with_capacity(references.len());
+    let mut ids = Vec::with_capacity(references.len());
+    let mut generations = Vec::with_capacity(references.len());
+    for (kind, id, generation) in &references {
+        kinds.push(kind.as_str());
+        ids.push(id.as_str());
+        generations.push(generation.to_string());
+    }
+    // Preserve BTreeSet order and keep a row for each missing reference so
+    // the first failure is reported at the same point in verification.
+    let rows = db
+        .query(
+            &format!(
+                "SELECT m.reference_json,m.fingerprint,m.nonce,m.ciphertext,m.valid_until_ms,m.revoked
+                 FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY
+                      AS r(kind, material_id, generation, ordinal)
+                 LEFT JOIN \"{schema}\".gateway_protected_materials m
+                   ON m.workspace_id=$1 AND m.kind=r.kind AND m.material_id=r.material_id
+                  AND m.generation=r.generation::numeric
+                 ORDER BY r.ordinal"
+            ),
+            &[&workspace, &kinds, &ids, &generations],
+        )
+        .await
+        .map_err(database)?;
+    for ((kind, id, generation), row) in references.into_iter().zip(&rows) {
+        let revoked = field::<Option<bool>>(row, 5)?
+            .ok_or_else(|| unavailable("snapshot.bundle.material_missing"))?;
+        if revoked {
             return Err(unavailable("snapshot.bundle.material_revoked"));
         }
-        let reference: String = field(&row, 0)?;
-        let fingerprint: String = field(&row, 1)?;
-        let cap = field::<Option<i64>>(&row, 4)?.map(unsigned).transpose()?;
+        let reference: String = field(row, 0)?;
+        let fingerprint: String = field(row, 1)?;
+        let cap = field::<Option<i64>>(row, 4)?.map(unsigned).transpose()?;
         let raw = key.open(
             &state::material_aad(
                 workspace,
@@ -232,8 +262,8 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
                 &fingerprint,
                 cap,
             )?,
-            &field::<Vec<u8>>(&row, 2)?,
-            &field::<Vec<u8>>(&row, 3)?,
+            &field::<Vec<u8>>(row, 2)?,
+            &field::<Vec<u8>>(row, 3)?,
         )?;
         if kind == "hmac" {
             let supplied = [

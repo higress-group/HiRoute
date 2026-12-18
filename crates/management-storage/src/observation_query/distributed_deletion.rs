@@ -157,7 +157,7 @@ impl PgObservationStore {
                 .start()
                 .await
                 .map_err(storage)?;
-            production::lock_workspace(
+            production::share_workspace(
                 &tx,
                 Scope {
                     workspace: &ws,
@@ -216,7 +216,7 @@ impl PgObservationStore {
                 workspace: &ws,
                 control_epoch: &epoch,
             };
-            production::lock_workspace(&tx, scope)
+            production::share_workspace(&tx, scope)
                 .await
                 .map_err(map_compensation)?;
             let result = compensation::pending_shared(&tx, scope, after, limit)

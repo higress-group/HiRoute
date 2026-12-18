@@ -82,15 +82,28 @@ pub(crate) async fn current_epoch(tx: &Transaction<'_>, scope: Scope<'_>) -> Res
 }
 
 pub(crate) async fn lock_workspace(tx: &Transaction<'_>, scope: Scope<'_>) -> Result<(), Error> {
+    fence_workspace(
+        tx,
+        scope,
+        "SELECT revision FROM workspace_revision_heads WHERE workspace_id=$1 FOR UPDATE",
+    )
+    .await
+}
+
+pub(crate) async fn share_workspace(tx: &Transaction<'_>, scope: Scope<'_>) -> Result<(), Error> {
+    fence_workspace(
+        tx,
+        scope,
+        "SELECT revision FROM workspace_revision_heads WHERE workspace_id=$1 FOR SHARE",
+    )
+    .await
+}
+
+async fn fence_workspace(tx: &Transaction<'_>, scope: Scope<'_>, lock: &str) -> Result<(), Error> {
     scope.validate()?;
     // Identical row and order to repository::records::lock_workspace, without a
     // nested transaction or a separate advisory lock domain.
-    let row = tx
-        .query_opt(
-            "SELECT revision FROM workspace_revision_heads WHERE workspace_id=$1 FOR UPDATE",
-            &[&scope.workspace],
-        )
-        .await?;
+    let row = tx.query_opt(lock, &[&scope.workspace]).await?;
     if row.is_none() {
         return Err(Error::WrongScope);
     }

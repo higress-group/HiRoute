@@ -50,4 +50,20 @@ fn real_management_freeze_blocks_new_writes_and_requires_explicit_boot_drain() {
         .unwrap();
     boot.finish_drained(std::time::Duration::from_secs(5))
         .unwrap();
+
+    let mut disconnected = fixture
+        .repository(common::workspace())
+        .backup_participant()
+        .unwrap();
+    fixture.operator_sql("SELECT pg_terminate_backend(backend_pid) FROM hiroute.management_backup_participant WHERE NOT drained;");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !disconnected.freeze_requested() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        disconnected.finish_drained(std::time::Duration::from_secs(5)),
+        Err(hiroute_management_storage::PgError::Connection)
+    );
+    fixture.operator_sql("DO $$BEGIN IF NOT EXISTS(SELECT FROM hiroute.management_backup_participant WHERE NOT drained) THEN RAISE EXCEPTION 'disconnected boot was drained';END IF;END$$;");
 }

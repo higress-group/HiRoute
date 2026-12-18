@@ -9,12 +9,13 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
+use tokio::{sync::mpsc as async_mpsc, time::timeout};
 
 type DrainReply = mpsc::SyncSender<Result<(), PgError>>;
 
 pub struct BackupParticipant {
     freeze: Arc<AtomicBool>,
-    finish: mpsc::Sender<DrainReply>,
+    finish: async_mpsc::UnboundedSender<DrainReply>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -30,7 +31,7 @@ impl BackupParticipant {
         let freeze = Arc::new(AtomicBool::new(false));
         let observed = freeze.clone();
         let (ready, started) = mpsc::sync_channel(1);
-        let (finish, commands) = mpsc::channel();
+        let (finish, commands) = async_mpsc::unbounded_channel();
         let worker = std::thread::Builder::new()
             .name("hiroute-backup-participant".into())
             .spawn(move || {
@@ -79,7 +80,7 @@ async fn participate(
     config: PgConfig,
     observed: Arc<AtomicBool>,
     ready: mpsc::SyncSender<Result<(), PgError>>,
-    commands: mpsc::Receiver<DrainReply>,
+    mut commands: async_mpsc::UnboundedReceiver<DrainReply>,
 ) {
     let pool = match PgPool::open(config).await {
         Ok(pool) => pool,
@@ -134,8 +135,9 @@ async fn participate(
     }
     let mut failed = false;
     loop {
-        match commands.recv_timeout(Duration::from_millis(250)) {
-            Ok(reply) => {
+        // Leave the connection task runnable between polls on this runtime.
+        match timeout(Duration::from_millis(250), commands.recv()).await {
+            Ok(Some(reply)) => {
                 let result = if failed {
                     Err(PgError::Connection)
                 } else {
@@ -148,8 +150,8 @@ async fn participate(
                 let _ = reply.send(result);
                 break;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            Ok(None) => break,
+            Err(_) => {
                 if !failed {
                     match session.query_one(
                         &format!("SELECT freeze_id IS NOT NULL FROM \"{schema}\".management_backup_gate WHERE singleton"), &[],
@@ -256,4 +258,31 @@ pub(crate) async fn admit_schema(
         return Err(PgError::Schema);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_requires_a_reply_before_the_deadline() {
+        let (finish, mut commands) = async_mpsc::unbounded_channel();
+        let mut participant = BackupParticipant {
+            freeze: Arc::new(AtomicBool::new(false)),
+            finish,
+            worker: None,
+        };
+
+        assert_eq!(
+            participant.finish_drained(Duration::ZERO),
+            Err(PgError::AcquireTimeout)
+        );
+        let reply = commands.try_recv().unwrap();
+        assert!(reply.send(Ok(())).is_err());
+        drop(commands);
+        assert_eq!(
+            participant.finish_drained(Duration::ZERO),
+            Err(PgError::Connection)
+        );
+    }
 }
