@@ -1,19 +1,25 @@
+import { useEffect, useState } from 'react';
+import { safeDiagnosticCode } from '../error-code';
+import { invoke } from '../host/index.ts';
 import { ProductPage, UiIcon, type Language } from '../ui';
 import {
-  clusterState, configurationState, rejectionLabel, validVersion,
-  type ClusterVersion, type ClusterView, type GatewayObservation,
+  clusterState, configurationState, readClusterView, rejectionLabel, validVersion,
+  type ClusterVersion, type ClusterView, type GatewayInstancesReply, type GatewayObservation,
 } from './gateway-cluster';
 import './gateway-cluster.css';
 
-function versionLabel(version: ClusterVersion | null, unknown: string) {
+function versionLabel(version: ClusterVersion | null, unknown: string, sharedEpoch?: string) {
   if (!version || !validVersion(version)) return unknown;
-  return <bdi className="mono">{version.controlEpoch} / {version.revision}</bdi>;
+  return <bdi className="mono">{!sharedEpoch && `${version.controlEpoch} / `}{version.revision}</bdi>;
 }
 
 function InstanceRow({ instance, language }: { instance: GatewayObservation; language: Language }) {
   const zh = language === 'zh';
   const unknown = zh ? '未知' : 'Unknown';
   const state = configurationState(instance);
+  const epoch = instance.target?.controlEpoch;
+  const sharedEpoch = [instance.confirmed, instance.rejected].every(v => !v || v.controlEpoch === epoch)
+    ? epoch : undefined;
   const [label, tone] = {
     consistent: [zh ? '配置一致' : 'In sync', 'good'],
     rejected: [zh ? '已拒绝' : 'Rejected', 'bad'],
@@ -28,15 +34,16 @@ function InstanceRow({ instance, language }: { instance: GatewayObservation; lan
       <h3><bdi>{instance.instance || unknown}</bdi></h3>
       <span className={`badge ${tone}`}>{label}</span>
     </header>
-    {instance.pod && <div className="muted">Pod · <bdi>{instance.pod}</bdi></div>}
+    {instance.pod && !instance.instance.endsWith(`/${instance.pod}`) && <div className="muted">Pod · <bdi>{instance.pod}</bdi></div>}
+    {sharedEpoch && <div className="muted">{zh ? '控制纪元' : 'Control epoch'} · <bdi className="mono">{sharedEpoch}</bdi></div>}
     <dl>
       <div>
         <dt>{zh ? '目标版本' : 'Target version'}</dt>
-        <dd>{versionLabel(instance.target, unknown)}</dd>
+        <dd>{versionLabel(instance.target, unknown, sharedEpoch)}</dd>
       </div>
       <div>
         <dt>{zh ? '已确认版本' : 'Confirmed version'}</dt>
-        <dd>{instance.confirmed ? versionLabel(instance.confirmed, unknown) : (zh ? '尚未确认' : 'Unconfirmed')}</dd>
+        <dd>{instance.confirmed ? versionLabel(instance.confirmed, unknown, sharedEpoch) : (zh ? '尚未确认' : 'Unconfirmed')}</dd>
       </div>
       <div>
         <dt>{zh ? '最近联系' : 'Last contact'}</dt>
@@ -48,9 +55,30 @@ function InstanceRow({ instance, language }: { instance: GatewayObservation; lan
       </div>
     </dl>
     {instance.rejected && <p className="gateway-rejection">
-      {zh ? '拒绝版本' : 'Rejected version'} {versionLabel(instance.rejected, unknown)} · {rejectionLabel(instance.rejectionReason, language)}
+      {zh ? '拒绝版本' : 'Rejected version'} {versionLabel(instance.rejected, unknown, sharedEpoch)} · {rejectionLabel(instance.rejectionReason, language)}
     </p>}
   </li>;
+}
+
+export function GatewayCluster({ title, language }: { title: string; language: Language }) {
+  const [view, setView] = useState<ClusterView>({ state: 'loading' });
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void invoke<GatewayInstancesReply>('workspace_gateway_instances_read')
+      .then(readClusterView)
+      .then(next => { if (current) setView(next); })
+      .catch(error => {
+        if (!current) return;
+        const unsupported = safeDiagnosticCode(error, '') === 'COMMAND_UNKNOWN';
+        setView({ state: unsupported ? 'disconnected' : 'failed' });
+      });
+    return () => { current = false; };
+  }, [refresh]);
+  return <GatewayClusterPage title={title} language={language} view={view} onRefresh={() => {
+    setView({ state: 'loading' });
+    setRefresh(count => count + 1);
+  }} />;
 }
 
 export function GatewayClusterPage({ title, language, view, onRefresh }: {
@@ -81,8 +109,10 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
             <h2 className="surface-title" id="gateway-instances">{message}</h2>
           </header>
           <p className="muted">{zh
-            ? '版本按「控制纪元 / 修订号」显示。最近联系时间仅反映同步活动，超时的实例仍会保留在列表中。'
-            : 'Versions show control epoch / revision. Last contact does not indicate readiness. Instances with stale contact remain listed.'}</p>
+            ? '超过 60 秒未成功同步会标记为联系超时。请在 Kubernetes 中确认 Pod 是否就绪。'
+            : 'Contact is stale after 60 seconds without a successful sync. Check Pod readiness in Kubernetes.'}</p>
+          {view.truncated && <p role="status" className="muted">{zh
+            ? '仅显示最近联系的 100 个实例。' : 'Showing the 100 most recently contacted instances.'}</p>}
           <ul>{view.instances.map(instance => <InstanceRow key={instance.instance} instance={instance} language={language} />)}</ul>
         </section>
       : <div className="surface v3-ready" role={view.state === 'failed' ? 'alert' : 'status'}>
@@ -90,8 +120,8 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
           <div>
             <strong>{message}</strong>
             {view.state === 'disconnected' && <p>{zh
-              ? '接入后可查看各实例的配置同步状态和最近联系时间。'
-              : 'Once connected, this page will show configuration sync and last contact for each instance.'}</p>}
+              ? '当前管理服务不支持查询网关实例，请检查服务版本。'
+              : 'Check the management service version. It does not support gateway instance queries.'}</p>}
           </div>
         </div>}
   </ProductPage>;

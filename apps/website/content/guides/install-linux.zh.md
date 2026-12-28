@@ -90,6 +90,8 @@ hiroute console init --mode loopback --port 5838
 
 企业构建可用前台管理角色连接 PostgreSQL 工作区。通过反代登录时，在管理进程环境的 `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` 中配置精确 origin，再用控制台具名 token 登录。[企业管理进程启动说明](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.zh-CN.md#企业管理进程)
 
+在管理控制台打开**网关集群**并选择**刷新**，对比各网关的目标版本与已确认版本，查看拒绝原因和最近联系时间。超过 60 秒未成功同步会标记为联系超时。请在 Kubernetes 中确认 Pod 就绪状态。
+
 在已部署受管采集的环境中，管理员可通过**网关配置 → 工作区内容采集**开启或关闭请求与响应正文采集。工作区策略默认关闭，保存时无需注册 Gateway 或重启服务。Gateway 同步后应用策略，控制台显示已保存状态，尚未确认各 Gateway 是否已应用。静态部署下切换不可用。[工作区内容采集](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#workspace-content-capture)
 
 如需保留原始上游正文，使用**网关配置 → 上游原始正文采集 → 开启采集**。此开关独立于会话内容采集且默认关闭，开启后持续记录每次上游尝试，包括回退与 SSE。进入**会话 → 选择请求 → 运行记录 → 上游原始正文**，分别展开请求或响应。请求和响应各自显示保留字节数、已观察字节数，以及完整、未完成或截断状态。可查看格式化 JSON 或逐条查看 SSE 事件，也可切换到**原始文本**查看原始分帧。二进制或非 UTF-8 正文提供十六进制预览。点击**下载保留字节**可原样保存仍可用的字节，包括二进制数据和截断后保留的部分。缺少正文可能是未采集、待送达、已过期或已删除。关闭后已有正文仍受保留和会话删除规则管理。正文可能包含敏感内容。[上游原始正文采集](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#upstream-raw-body-capture)

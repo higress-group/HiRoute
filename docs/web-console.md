@@ -120,6 +120,23 @@ In the enterprise **Models** page, select the saved Direct API connection to che
 
 The save uses the source revision captured for the check. If another administrator edits the source, reopen its current configuration and check again. If a check fails, the saved configuration remains in effect. For a provider with a bundled model list, a configuration check alone cannot confirm a successful inference call.
 
+## Gateway cluster
+
+In a trusted Management Console session, open **Gateway cluster** and use
+**Refresh** to read the latest observations for this workspace. Compare the
+target version with each Gateway's last confirmed version. A rejection shows
+the affected version and a reason. A different control epoch cannot be ranked
+by revision alone. Contact becomes stale after 60 seconds without a successful
+sync. A stale row can belong to a replaced Pod. Check Kubernetes separately
+for readiness and expected replicas.
+
+The owner-authenticated JSON POST to `/api/console/v1/workspace/gateway-instances/read`
+accepts only `{}`. The server selects the workspace. The response contains
+`instances` and `truncated`. Only the 100 most recently contacted sessions are
+shown. Each version includes a control epoch, decimal-string revision and digest.
+An empty list means no sessions were observed. A failed read offers retry, while
+older services without this endpoint show an unsupported-version message.
+
 ## Workspace content capture
 
 In an enterprise management Console, open **Gateway configuration → Workspace content capture**. An administrator signed in with a management

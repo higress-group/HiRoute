@@ -867,13 +867,12 @@ schema，运行身份只做查询和有界后台保留清理。定时维护先�
 
 ## Gateway instance registry
 
-Management reads the committed active bundle revision and current process sessions in one
-workspace-scoped query. Each row identifies the namespace, Pod name, UID and process epoch.
-Compare the target and confirmed revisions together with their respective control epochs.
-A recently contacted process has status `unconfirmed` until its first accepted installation
-confirmation, then `contacted`. When the elapsed server time exceeds the supplied positive
-contact window, the query returns `unknown` and preserves the last contact, confirmation
-and deletion cursors. A Pod first appears after a successful SyncConfig transaction.
+A Gateway first appears after a successful SyncConfig transaction. The
+[Gateway cluster page](web-console.md#gateway-cluster) reads the active bundle
+and up to 100 recent, non-superseded sessions in a single workspace-scoped
+query. It compares control epoch, revision and digest. Only the latest rejection
+reported for the current target takes precedence over confirmation. The 60-second
+contact indicator is independent of configuration state and uses the database clock.
 
 T09 authenticates the caller. The production `PgGatewaySnapshots::sync_reply`
 explicitly opens READ COMMITTED, takes the existing workspace row lock, then applies
@@ -888,17 +887,17 @@ and sticky reset completion before committing. Its accepted confirmation, retire
 fence, contact time and deletion progress share the same transaction. Superseded
 rows remain present; retirement alone is not evidence that a deletion obligation
 was completed or that a process was destroyed.
-The list requires SELECT on its two source tables and no Kubernetes Pod permissions.
+The list requires SELECT on `gateway_sync_workspaces`, `gateway_sync_sessions`
+and `gateway_bundle_versions`. It needs no Kubernetes Pod permissions.
 
-The [PG instance registry suite](../crates/management-storage/tests/instance_registry.rs)
-and [snapshot session tests](../crates/management-storage/tests/snapshot/instance_registry.rs)
-exercise session retirement, replacement rollback, and contact expiry against PostgreSQL.
+The [snapshot session tests](../crates/management-storage/tests/snapshot/instance_registry.rs)
+exercise session retirement, replacement rollback, confirmation and rejection against PostgreSQL.
 
 ### Gateway 实例查询
 
-管理侧按 workspace 一次读取目标配置版本和当前进程会话。实例首次成功同步后出现，
-首次确认安装前为 `unconfirmed`。超过服务端联系窗口时显示 `unknown`，保留已确认
-版本、联系时间和删除游标。比较版本时应同时比较控制代次。同名新 Pod 或同 UID
+管理端按工作区查询最近联系的 100 个未被替代的实例。实例首次成功同步后出现。
+目标版本、确认版本和拒绝版本按控制代次、修订号和摘要比较。超过 60 秒没有同步的
+实例标记为联系超时，保留最后确认的配置。同名新 Pod 或同 UID
 的新进程从未确认状态开始；已替换的 UID 或进程不能刷新联系时间。围栏和 T07 的
 会话写入在真实 `sync_reply` 的同一个 READ COMMITTED 工作区事务提交；联系时间
 仅取 PG 服务端毫秒，清单和凭据的有效期仍使用原服务时钟。保留已退役身份记录

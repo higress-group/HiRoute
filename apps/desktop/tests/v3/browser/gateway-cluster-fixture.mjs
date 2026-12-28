@@ -1,4 +1,4 @@
-const target = { controlEpoch: 'east', revision: '9007199254740993' };
+const target = { controlEpoch: 'east', digest: 'a'.repeat(64), revision: '9007199254740993' };
 const first = {
   instance: 'gateway-a',
   pod: 'gateway-east-0',

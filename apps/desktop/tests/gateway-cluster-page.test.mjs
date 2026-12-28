@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  canViewGatewayCluster, clusterState, configurationState, rejectionLabel,
+  canViewGatewayCluster, clusterState, configurationState, readClusterView, rejectionLabel,
 } from '../src/features/gateway-cluster.ts';
 import { deriveHomeServiceStatus } from '../src/features/home/state.ts';
 import { instances } from './v3/browser/gateway-cluster-fixture.mjs';
@@ -84,4 +84,16 @@ test('only a successful empty observation is an empty list', () => {
     assert.equal(clusterState({ state }), state);
   }
   assert.equal(clusterState({ state: 'ready', instances: [] }), 'empty');
+});
+
+test('the console accepts complete observations and rejects malformed versions or contact times', () => {
+  const reply = { instances, truncated: true };
+  assert.deepEqual(readClusterView(reply), { state: 'ready', ...reply });
+  const [first] = instances;
+  for (const bad of [null, {}, { ...reply, truncated: 'false' }, ...[
+    { confirmed: { ...first.target, revision: 123 } }, { rejected: {} },
+    { lastContactMs: 'unknown' }, { target: { ...first.target, digest: 'short' } },
+  ].map(patch => ({ ...reply, instances: [{ ...first, ...patch }] }))]) {
+    assert.throws(() => readClusterView(bad), /RESPONSE_DATA_INVALID/);
+  }
 });

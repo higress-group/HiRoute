@@ -17,7 +17,7 @@ export type GatewayObservation = {
   target: ClusterVersion | null;
   confirmed: ClusterVersion | null;
   rejected: ClusterVersion | null;
-  rejectionReason?: string;
+  rejectionReason?: string | null;
   lastContactMs: number | null;
   // The view does not choose a heartbeat timeout or infer membership.
   contact: 'recent' | 'stale' | 'unknown';
@@ -25,7 +25,7 @@ export type GatewayObservation = {
 
 export type ClusterView =
   | { state: 'disconnected' | 'loading' | 'failed' | 'unknown' }
-  | { state: 'ready'; instances: GatewayObservation[] };
+  | { state: 'ready'; instances: GatewayObservation[]; truncated?: boolean };
 
 export function clusterState(view: ClusterView) {
   if (view.state !== 'ready') return view.state;
@@ -36,6 +36,25 @@ export function validVersion(version: ClusterVersion) {
   return version.controlEpoch.trim() !== ''
     && /^[1-9]\d{0,19}$/.test(version.revision)
     && BigInt(version.revision) <= 0xffff_ffff_ffff_ffffn;
+}
+
+function wireVersion(value: ClusterVersion | null) {
+  return value === null || (typeof value?.controlEpoch === 'string' && typeof value.revision === 'string'
+    && validVersion(value) && typeof value.digest === 'string' && /^[0-9a-f]{64}$/.test(value.digest));
+}
+
+export type GatewayInstancesReply = { instances: GatewayObservation[]; truncated: boolean };
+
+export function readClusterView(value: GatewayInstancesReply): ClusterView {
+  if (!Array.isArray(value?.instances) || typeof value.truncated !== 'boolean'
+    || value.instances.some(row => !row || typeof row.instance !== 'string' || !row.instance
+      || typeof row.pod !== 'string' || !row.pod || !wireVersion(row.target)
+      || !wireVersion(row.confirmed) || !wireVersion(row.rejected)
+      || (row.contact !== 'recent' && row.contact !== 'stale')
+      || !Number.isSafeInteger(row.lastContactMs) || (row.lastContactMs ?? 0) <= 0)) {
+    throw new Error('RESPONSE_DATA_INVALID');
+  }
+  return { state: 'ready', instances: value.instances, truncated: value.truncated };
 }
 
 function matches(version: ClusterVersion, target: ClusterVersion) {
@@ -61,7 +80,7 @@ const rejectionReasons = new Map([
   ['UNSUPPORTED_SCHEMA', ['不支持的配置格式', 'Unsupported schema']],
 ]);
 
-export function rejectionLabel(reason: string | undefined, language: 'zh' | 'en') {
+export function rejectionLabel(reason: string | null | undefined, language: 'zh' | 'en') {
   return rejectionReasons.get(reason ?? '')?.[language === 'zh' ? 0 : 1]
     ?? (language === 'zh' ? '原因未知' : 'Unknown reason');
 }

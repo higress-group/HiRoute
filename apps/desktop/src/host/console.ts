@@ -75,6 +75,9 @@ export const consoleTransport: HostTransport = {
       await readConsoleSession();
       return { state: 'ready', recovery_available: false } as T;
     }
+    if (command === 'workspace_gateway_instances_read') {
+      return request<T>('/workspace/gateway-instances/read', { method: 'POST', body: JSON.stringify(args) }, true, false);
+    }
     if (['workspace_content_capture_read', 'workspace_content_capture_set', 'workspace_upstream_capture_read', 'workspace_upstream_capture_set'].includes(command)) {
       const action = command.endsWith('_read') ? 'read' : 'set';
       const policy = command.startsWith('workspace_upstream_') ? 'upstream-capture' : 'content-capture';

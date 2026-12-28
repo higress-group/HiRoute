@@ -53,7 +53,7 @@ import {
 } from './home-projections';
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
-import { GatewayClusterPage } from '../features/GatewayClusterPage';
+import { GatewayCluster } from '../features/GatewayClusterPage';
 import { canViewGatewayCluster } from '../features/gateway-cluster';
 import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
@@ -1000,7 +1000,7 @@ export function DesktopApp() {
             onOpenAgents={() => void openPageSafely('agents')}
           />}</div>}
         {!trialOpen && page === 'cluster' && <div>{showGatewayCluster
-          ? <GatewayClusterPage title={text.pages.cluster} language={language} view={{ state: 'disconnected' }} />
+          ? <GatewayCluster title={text.pages.cluster} language={language} />
           : <p role="status">{text.checkingRole}</p>}
         </div>}
         {!trialOpen && page === 'gateway' && <div>

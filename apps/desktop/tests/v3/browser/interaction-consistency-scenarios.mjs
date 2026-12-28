@@ -140,10 +140,27 @@ export const interactionConsistencyScenarios = [
         assert(!entry(), 'Native host exposed the cluster');
         continue;
       }
+      const { instances } = await import('./gateway-cluster-fixture.mjs');
+      const command = 'workspace_gateway_instances_read';
+      const refresh = () => all('.gateway-cluster button')[0];
+      assert(!c.commands.some(call => call.command === command), 'Cluster read before navigation');
+      c.handlers[command] = () => ({ instances, truncated: false });
       await until(entry, 'Cluster entry');
       entry().click();
-      await until(() => all('.gateway-cluster [role="status"]').length, 'Disconnected cluster view');
-      assert(!all('.gateway-cluster li, .gateway-cluster button').length, 'Unexpected instance data or actions');
+      await until(() => all('.gateway-cluster li').length === 2, 'Two observed gateways');
+      assert(all('.gateway-rejection')[0]?.textContent.includes(language === 'zh' ? '摘要不匹配' : 'Digest mismatch'),
+        'Rejected configuration reason missing');
+      c.handlers[command] = () => { throw { code: 'GATEWAY_INSTANCES_UNAVAILABLE' }; };
+      refresh().click();
+      await until(() => all('.gateway-cluster [role="alert"]').length, 'Read failure');
+      assert(!all('.gateway-cluster li').length, 'Failure retained previous instances');
+      c.handlers[command] = () => ({ instances: [], truncated: false });
+      refresh().click();
+      await until(() => all('.gateway-cluster [role="status"]')[0]?.textContent.includes(
+        language === 'zh' ? '尚未观测到' : 'No gateway instances'), 'Empty response after retry');
+      c.handlers[command] = () => { throw { code: 'COMMAND_UNKNOWN' }; };
+      refresh().click();
+      await until(() => !refresh() && all('.gateway-cluster [role="status"]').length, 'Older management version');
       c.desktop.trusted_authority = false;
       window.dispatchEvent(new Event('focus'));
       await until(() => !entry() && !all('.gateway-cluster').length && all('.home-wrap').length,
