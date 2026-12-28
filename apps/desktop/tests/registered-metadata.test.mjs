@@ -338,9 +338,12 @@ test('Qwen4-Max metadata prepares editable drafts on PAYG and Token Plan', async
   for (const connection of ['bailian.payg.cn.v1', 'bailian.token-plan.cn.v1']) {
     const registered = option(connection);
     for (const endpoint of registered.endpoints) {
-      const candidates = registeredModelCandidates({ ...registered, endpoints: [endpoint] }, bundle.metadata_catalog)
-        .filter(candidate => candidate.upstream_model_id === 'qwen4-max');
-      assert.deepEqual(candidates.map(candidate => candidate.upstream_model_id), ['qwen4-max']);
+      const family = registeredModelCandidates({ ...registered, endpoints: [endpoint] }, bundle.metadata_catalog)
+        .filter(candidate => candidate.upstream_model_id.startsWith('qwen4'));
+      const has35B = connection === 'bailian.payg.cn.v1' || endpoint.protocol === 'chat_completions';
+      assert.deepEqual(family.map(candidate => candidate.upstream_model_id).sort(),
+        has35B ? ['qwen4-35b-a3b', 'qwen4-max'] : ['qwen4-max']);
+      const candidates = family.filter(candidate => candidate.upstream_model_id === 'qwen4-max');
       const [draft] = withRegisteredModels([], candidates);
       assert.equal(draft.membership, 'user_declared');
       assert.equal(draft.catalog_configuration_id, null);
@@ -496,6 +499,26 @@ test('Claude 5.6 Messages and GLM 5.4 declarations retain their own efforts and 
     for (const endpoint of registered.endpoints) {
       await checkPrefill({ ...registered, endpoints: [endpoint] }, 'glm-5.4', 200_000, 32_768, discrete(['low', 'high', 'max'], 'max'));
     }
+  }
+});
+
+test('direct rolling Flash and saved Bailian snapshots keep separate identities in Check', async () => {
+  const { withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
+  const direct = option('deepseek.official.global.v1');
+  for (const endpoint of direct.endpoints) {
+    const selected = { ...direct, endpoints: [endpoint] };
+    assert.ok(!ids(null, selected).includes('deepseek-v4.1-flash-1214'));
+    await checkPrefill(selected, 'deepseek-flash', 1_000_000, 393_216, discrete(['low', 'high', 'max'], 'high'));
+  }
+  for (const connection of ['bailian.payg.cn.v1', 'bailian.token-plan.cn.v1']) {
+    const snapshots = registeredModelCandidates(option(connection), bundle.metadata_catalog)
+      .filter(candidate => ['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214'].includes(candidate.upstream_model_id));
+    const [saved] = withRegisteredModels([], snapshots.filter(candidate => candidate.upstream_model_id.endsWith('1017')));
+    saved.capabilities.context_tokens = { value: 120_000, basis: 'user_declared' };
+    const models = withRegisteredModels([saved], snapshots);
+    const draft = buildCheckDraft({ provenance: { kind: 'user_configured', configuration_revision: 3 }, models });
+    assert.deepEqual(draft.models.map(m => m.upstream_model_id), ['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214']);
+    assert.deepEqual(draft.models[0].capabilities, saved.capabilities);
   }
 });
 

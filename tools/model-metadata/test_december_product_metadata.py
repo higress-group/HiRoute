@@ -118,7 +118,15 @@ class DecemberMetadataTests(unittest.TestCase):
             self.assertEqual({s['condition']['service_tier'] for s in cloud.values()}, {'standard', 'priority', 'batch'})
             for row in cloud.values():
                 self.assertEqual(row['condition']['entitlement'], 'verified-enterprise-customer')
+            global_rates, regional_rates = {
+                'gemini-helium': (('1.50', '7.50', '0.075'), ('1.65', '8.25', '0.0825')),
+                'gemini-4-neon': (('3', '15', '0.15'), ('3.30', '16.50', '0.165')),
+            }[key]
+            components = ('input', 'output', 'cache-read')
+            self.assertEqual(dev['standard']['rates'], dict(zip(components, global_rates)))
             for region, rate in zip(locations, writes):
+                expected = global_rates if region == 'global' else regional_rates
+                self.assertEqual(cloud[f'standard-{region}']['rates'], dict(zip(components, expected)))
                 self.assertEqual(cloud[f'standard-{region}-cache-write-from-20270112']['rates'], {'cache-write': rate})
             for table, count in [(dev, 3), (cloud, len(locations) * 3)]:
                 future = [s for s in table.values() if 'cache-write' in s['rates']]
@@ -152,6 +160,28 @@ class DecemberMetadataTests(unittest.TestCase):
                                   for s in rows.values()}, expected)
         for product in ['zhipu-general-cn', 'zhipu-coding-cn', 'zai-devpack-global']:
             self.assertNotIn((product, 'glm-5.4'), self.prices)
+
+    def test_direct_deprecations_do_not_retire_hosted_models(self):
+        for product in ['kimi-platform-cn', 'kimi-platform-global']:
+            direct = [b for b in self.bindings if b['product_key'] == product and b.get('lifecycle') == 'deprecated'
+                      and b['model_key'] in ('kimi-k2-6', 'kimi-k2-7-code')]
+            self.assertEqual({b['upstream_model_id'] for b in direct},
+                             {'kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed'})
+            for binding in direct:
+                self.assertEqual(binding['availability']['state'], 'conditional')
+                self.assertIn('before 2026-11-01', binding['availability']['condition'])
+                self.assertIn('exact date unknown', binding['availability']['condition'])
+        hosted = [b for b in self.bindings if b['product_key'] in ('bailian-payg-cn', 'kimi-code-subscription')
+                  and b['model_key'] in ('kimi-k2-6', 'kimi-k2-7-code')]
+        self.assertEqual({b['upstream_model_id'] for b in hosted},
+                         {'kimi-k2.6', 'kimi-k2.7-code', 'kimi-for-coding-highspeed'})
+        for binding in hosted:
+            self.assertNotIn(binding.get('lifecycle'), ('deprecated', 'retired'))
+        argon, = [b for b in self.bindings if b['product_key'] == 'gemini-api' and b['model_key'] == 'gemini-4-argon']
+        self.assertEqual(argon['lifecycle'], 'deprecated')
+        self.assertIn('gemini-4-carbon', argon['availability']['condition'])
+        prices = self.rows('gemini-api', 'gemini-4-argon', 'USD')
+        self.assertEqual(max(s['condition']['end_date_inclusive'] for s in prices.values()), '2026-12-14')
 
     def test_subscription_and_decision_history_are_separate(self):
         for tier in ['personal', 'team']:
