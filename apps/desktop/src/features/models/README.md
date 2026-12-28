@@ -7,7 +7,10 @@ Trials remain in their own product flow.
 In the management Console, connection check details distinguish the latest check
 in the current page from the saved configuration and Gateway health. Connection
 forms, network impact, key entry and lifecycle confirmations can be opened for
-review. A missing check or reference preview is shown as unknown. Supported
+review. Check details appear only after a check on the selected connection.
+A missing Gateway runtime status has no badge and never enables routing.
+Model capabilities and network drafts start collapsed. A missing reference
+preview stays unknown. Supported
 Direct recheck and edit, saved-Key allowance policies and model pricing still
 use their normal operations.
 

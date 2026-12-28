@@ -116,8 +116,6 @@ export function NewModels(props: NewModelsProps) {
       onClose={() => setConfiguring(undefined)} />}
     {props.browseOnly && props.onTry && active && configuring && <RecommendationInspection model={configuring} language={language} catalog={props.catalog}
       onTry={props.onTry} onClose={() => setConfiguring(undefined)} />}
-    {!error && data && !entries.length && <p className="field-help">{workstation
-      ? t('暂无推荐；仍可从目录选择模型试用。', 'No featured models. You can still choose a model from the catalog.')
-      : t('当前目录暂无推荐。', 'No featured models in this catalog.')}</p>}
+    {workstation && !error && data && !entries.length && <p className="field-help">{t('暂无推荐；仍可从目录选择模型试用。', 'No featured models. You can still choose a model from the catalog.')}</p>}
   </section>;
 }

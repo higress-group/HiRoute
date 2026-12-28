@@ -4,7 +4,7 @@ import { confirmDiscard } from '../../ui/discard-guard';
 import { saveFailureDefinitelyPreAdmission } from '../subscriptions/model';
 import { clientIdempotencyKey } from './state';
 import { safeConnectionErrorCode } from './copy';
-import { NativeNetworkImpact, NativeNetworkReview, NativeNetworkSettings } from './NativeNetworkSettings';
+import { NativeNetworkImpact, NativeNetworkSettings } from './NativeNetworkSettings';
 import { manualProxyError, networkDraft, networkEdit, networkPolicyEqual, networkSummary, reconcileNetworkDraft, type NativeNetworkDraft, type NativeNetworkPolicy, type NativeSourceNetwork } from './native-network';
 import type { ComputeSavePreview, ComputeSaveResult, OperationReference } from './types';
 
@@ -123,12 +123,15 @@ export function NativeSourceNetworkEditor({ sourceId, language, mutable, onSaved
     working.current = true; setAttempt(value => value + 1);
   }
   if (!supported) return <section className="native-source-network" aria-label={zh ? '接入网络设置' : 'Connection network settings'}>
-    <p className="field-help" role="status">{mode
-      ? `${zh ? '已保存的连接方式' : 'Saved connection mode'} · ${networkSummary({ mode }, zh)}`
-      : zh ? '已保存的网络策略详情暂不可读。' : 'Saved network policy details are unavailable.'}</p>
-    <p className="field-help">{zh ? '下方表单是审阅草稿。网络路由预览和保存暂不可用。' : 'The form below is a review draft. Network route preview and saving are unavailable.'}</p>
-    <NativeNetworkSettings reveal={reveal} value={draft} onChange={setDraft} language={language} target={{ kind: 'draft', endpoint_url: '' }} previewSupported={false} />
-    <NativeNetworkReview before={mode && mode !== 'manual' ? { mode } : undefined} after={networkEdit(draft).policy} models={models} language={language} />
+    <NativeNetworkSettings reveal={reveal} value={draft} onChange={setDraft} language={language}
+      target={{ kind: 'draft', endpoint_url: '' }} previewSupported={false}
+      reviewNotice={<p className="field-help" role="status">
+        {mode ? `${zh ? '已保存的连接方式' : 'Saved connection mode'} · ${networkSummary({ mode }, zh)}${zh ? '。' : '. '}`
+          : zh ? '已保存的网络策略详情暂不可读。' : 'Saved network policy details are unavailable. '}
+        {zh ? '下方为审阅草稿，无法预览路由或保存。' : 'Review draft only. Route preview and saving are unavailable.'}
+      </p>}>
+      <NativeNetworkImpact review before={mode && mode !== 'manual' ? { mode } : undefined} after={networkEdit(draft).policy} models={models} language={language} />
+    </NativeNetworkSettings>
   </section>;
   return <section className="native-source-network" aria-label={zh ? '接入网络设置' : 'Connection network settings'}>
     {loading && <p role="status">{zh ? '正在读取网络设置…' : 'Reading network settings…'}</p>}

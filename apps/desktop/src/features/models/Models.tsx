@@ -22,7 +22,7 @@ import type { PriceDisplay } from '../model-reference/types';
 import { clientOperationId } from '../model-connections/state';
 import { addDraftKey, buildCredentialEdits, buildKeyBudgetEdits, validateDraftBudgets, clearSecrets, createDraft, maskEnteredKey, moveDraftKey, type ModelDraft } from './model-draft';
 import { subscriptionAttentionCopy } from './subscription-copy';
-import { managementIssueText, managementStatus, savedConfigurationLabel } from './management-status';
+import { managementIssueText, managementStatus, savedIssue } from './management-status';
 import { ConnectionLifecycleDialog } from './ConnectionLifecycleDialog';
 import type {
   ManagedModel,
@@ -391,6 +391,8 @@ export function Models(props: Props) {
   const clusterStatus = !workstationModelTools && source ? managementStatus(source, model) : undefined;
   const status = clusterStatus?.value ?? (source ? modelAvailability(source, model) : 'unknown');
   const clusterIssue = clusterStatus ? managementIssueText(clusterStatus, zh) : null;
+  const connectionIssue = clusterStatus && model && source ? savedIssue(source) : undefined;
+  const extraIssue = connectionIssue && connectionIssue.reason !== clusterStatus?.reason ? managementIssueText(connectionIssue, zh) : null;
   const billing = model?.presentation?.billing_class ?? 'unknown';
   const priceContexts = model?.presentation?.price_contexts ?? [];
   const canEditPrice = access === 'api'
@@ -405,6 +407,19 @@ export function Models(props: Props) {
   const sourceRecheckNotice = recheckNotice?.sourceId === source?.source_id ? recheckNotice?.message : null;
   const sourceNetworkFailure = networkFailure?.sourceId === source?.source_id ? networkFailure?.failure : null;
   const reason = clusterStatus ? clusterStatus.reason : model?.presentation?.reason_code;
+  const connectionNote = access === 'subscription'
+    ? subscriptionMode === 'cpa_managed'
+      ? text('独立登录 · 由 HiRoute 自动刷新登录凭据，不依赖原生客户端。', 'Independent sign-in · HiRoute automatically refreshes credentials without the native client.')
+      : subscriptionMode === 'native_borrowed'
+        ? text('复用本机登录 · 仅同步当前访问凭据，凭据刷新依赖原生客户端。', 'Local sign-in reuse · Syncs current access; credential refresh depends on the native client.')
+        : workstationModelTools ? text('使用订阅连接，无需重复填写 API Key。', 'Uses a subscription; no additional API key is needed.') : null
+    : connectorManaged
+      ? text('凭据由本机连接器管理，无需在 HiRoute 中填写 API Key。', 'Credentials are managed by the local connector; no API key is entered in HiRoute.')
+      : source?.authentication.kind === 'none'
+        ? text('此接入不需要用户提供 API Key。', 'No user-provided API key is required.')
+        : workstationModelTools ? sourceLabel : null;
+  const sourceCheck = checkEvidence?.sourceId === source?.source_id ? checkEvidence : null;
+  const providerName = source && connectionName(source.connection_identity?.connection_option_id, props.language, source.connection_identity?.product_label ?? '');
   const disabledKeyCount = !workstationModelTools && source ? source.keys.filter(key => !key.enabled).length : 0;
   const subscriptionAttention = access === 'subscription'
     ? subscriptionAttentionCopy(reason, props.language, subscriptionMode)
@@ -437,10 +452,12 @@ export function Models(props: Props) {
           {entries.map(item => {
             const active = source?.source_id === item.source.source_id && model?.model_ref === item.model?.model_ref;
             const itemClusterStatus = workstationModelTools ? undefined : managementStatus(item.source, item.model);
+            const product = view === 'connections' ? connectionName(item.source.connection_identity?.connection_option_id, props.language, item.source.connection_identity?.product_label ?? '') : '';
+            const showProduct = workstationModelTools || (product && product !== item.source.display_name);
             const itemStatus = itemClusterStatus?.value ?? modelAvailability(item.source, item.model);
             return <button ref={active ? activeRow : undefined} className={`list-row${active ? ' active' : ''}`} key={item.model?.binding_id ?? item.source.source_id} disabled={networkDirty} aria-current={active ? 'page' : undefined} onClick={() => selectEntry(item.source, item.model)}>
               <ProviderIcon optionId={item.source.display_template_id ?? item.source.connection_identity?.connection_option_id} language={props.language} />
-              <span className="row-main"><span className="row-title">{item.model?.display_name || nameLabel(item.source)}</span><span className="row-meta">{view === 'connections' ? `${connectionName(item.source.connection_identity?.connection_option_id, props.language, item.source.connection_identity?.product_label ?? '')} · ${item.source.models.length} ${text('个模型', 'models')}` : `${connectionLabel(item.source, props.language)}${duplicateName(item.source) ? ` · ${item.source.source_id.slice(-8)}` : ''}`}</span>{itemClusterStatus && <span className="row-meta">{savedConfigurationLabel(item.source, zh)}</span>}</span>
+              <span className="row-main"><span className="row-title">{item.model?.display_name || nameLabel(item.source)}</span><span className="row-meta">{view === 'connections' ? `${showProduct ? product + ' · ' : ''}${item.source.models.length} ${text('个模型', 'models')}` : `${connectionLabel(item.source, props.language)}${duplicateName(item.source) ? ` · ${item.source.source_id.slice(-8)}` : ''}`}</span></span>
               <StatusBadge value={itemStatus} reason={itemClusterStatus ? itemClusterStatus.reason : item.model?.presentation?.reason_code} subscription={sourceAccess(item.source) === 'subscription'} cluster={Boolean(itemClusterStatus)} compact language={props.language} />
             </button>;
           })}
@@ -452,7 +469,7 @@ export function Models(props: Props) {
         <div className="oc-model-back"><button className="btn btn-quiet" type="button" disabled={networkDirty} onClick={returnToList}><UiIcon name="arrowLeft" />{text('返回模型列表', 'Back to models')}</button></div>
         {source ? <div className="detail-inner">
           <div className="detail-hero">
-            <div className="detail-identity"><ProviderIcon optionId={source.display_template_id ?? source.connection_identity?.connection_option_id} language={props.language} /><div><h2>{model?.display_name ?? source.display_name}</h2><p>{sourceLabel}</p>{clusterStatus && <p>{savedConfigurationLabel(source, zh)}</p>}</div></div>
+            <div className="detail-identity"><ProviderIcon optionId={source.display_template_id ?? source.connection_identity?.connection_option_id} language={props.language} /><div><h2>{model?.display_name ?? (workstationModelTools ? source.display_name : nameLabel(source))}</h2>{workstationModelTools && <p>{sourceLabel}</p>}</div></div>
             <StatusBadge value={status} reason={reason} subscription={access === 'subscription'} cluster={Boolean(clusterStatus)} language={props.language} />
           </div>
 
@@ -460,7 +477,7 @@ export function Models(props: Props) {
 
           {props.renderSubscriptionApi?.(source)}
 
-          {model && (!workstationModelTools || model.catalog_configuration_id) && <ModelOriginDetails modelId={model.catalog_configuration_id} language={props.language} workstationModelTools={workstationModelTools} />}
+          {model?.catalog_configuration_id && <ModelOriginDetails modelId={model.catalog_configuration_id} language={props.language} workstationModelTools={workstationModelTools} />}
 
           {model && <ModelDefaultsEditor source={source} bindingId={model.binding_id} language={props.language} workstationModelTools={workstationModelTools} mutable={props.mutable && !networkDirty} onApply={props.onApply} onSaved={props.onRefresh} />}
 
@@ -469,9 +486,7 @@ export function Models(props: Props) {
           {!props.mutable && (workstationModelTools
             ? <div className="callout warn"><UiIcon name="warning" /><div><strong>{text('模型可以查看，暂时不能修改', 'Models are viewable but cannot be changed')}</strong><p>{text('本机服务尚未就绪，连接恢复后即可修改接入。', 'The local service is not ready. Reconnect before saving.')}</p></div></div>
             : <p className="field-help">{text('修改接入需要可写的管理服务连接。', 'Editing connections requires a writable connection to the management service.')}</p>)}
-          {props.snapshot.runtime_state === 'partial' && (workstationModelTools
-            ? <div className="callout warn" role="status"><UiIcon name="warning" /><div><strong>{text('部分状态暂无法确认', 'Some status is temporarily unavailable')}</strong><p>{text('已保存的模型仍会显示；未知状态不会按可用处理。', 'Saved models remain visible; unknown status is not treated as available.')}</p></div></div>
-            : <p className="field-help" role="status">{text('集群运行状态由网关管理，此处暂无法确认。', 'The gateway manages cluster health. Its status is unknown here.')}</p>)}
+          {workstationModelTools && props.snapshot.runtime_state === 'partial' && <div className="callout warn" role="status"><UiIcon name="warning" /><div><strong>{text('部分状态暂无法确认', 'Some status is temporarily unavailable')}</strong><p>{text('已保存的模型仍会显示；未知状态不会按可用处理。', 'Saved models remain visible; unknown status is not treated as available.')}</p></div></div>}
           {clusterIssue && <div className="callout warn"><UiIcon name="warning" /><span>{clusterIssue}</span></div>}
           {workstationModelTools && status !== 'available' && <div className="callout warn"><UiIcon name="warning" /><div><strong>{subscriptionAttention?.title ?? (status === 'needs_credentials' ? text('添加 API Key 后即可使用', 'Add an API key to use this model') : text('这个接入需要处理', 'This connection needs attention'))}</strong><p>{sourceRechecking ? text('正在使用已保存的接入信息重新检查。', 'Checking again with the saved connection details.') : subscriptionAttention?.detail ?? text('其他已连接模型不受影响。', 'Other connected models are unaffected.')}</p></div>{sourceRechecking
             ? <button className="btn" type="button" disabled={rechecking?.saving} onClick={cancelRecheck}>{rechecking?.saving ? text('正在保存…', 'Saving…') : text('取消检查', 'Cancel check')}</button>
@@ -489,35 +504,27 @@ export function Models(props: Props) {
           {!connectorManaged && <NativeSourceNetworkEditor key={source.source_id} sourceId={source.source_id} supported={workstationModelTools} mode={props.snapshot.source_network_modes?.[source.source_id]} models={source.models} language={props.language} mutable={props.mutable && !draft && !rechecking && !submitting} reveal={networkReveal} onDirty={setNetworkDirty} onSaved={async () => { setNetworkFailure(null); setRecheckError(null); setRecheckNotice({ sourceId: source.source_id, message: text('网络设置已更新，请重新检查接入。', 'Network settings changed. Check the connection again.') }); await props.onRefresh(); }} />}
           <section className="detail-section">
             <div className="detail-section-head"><h3>{text('接入来源', 'Connection')}</h3>{(canManageCredentials || (!workstationModelTools && credentialSource)) && <button className="btn btn-quiet" type="button" disabled={networkDirty || (!workstationModelTools && (submitting || Boolean(rechecking)))} onClick={() => setDraft(createDraft(source))}>{canManageCredentials ? text('管理 Key 与额度', 'Manage keys and allowances') : text('查看 Key 与额度', 'Review keys and allowances')}</button>}</div>
-            <strong>{source.display_name}</strong>
-            <p className="field-help">{connectionName(source.connection_identity?.connection_option_id, props.language, source.connection_identity?.product_label ?? '')}</p>
-            {disabledKeyCount > 0 && reason !== 'keys_disabled' && <p className="field-help">{text(`已停用 ${disabledKeyCount} 个 API Key`, `Disabled API keys: ${disabledKeyCount}`)}</p>}
+            {workstationModelTools ? <>
+              <strong>{source.display_name}</strong>
+              <p className="field-help">{providerName}</p>
+            </> : model ? <strong>{sourceLabel}</strong> : providerName && providerName !== source.display_name && <strong>{providerName}</strong>}
+            {extraIssue && <div className="callout warn"><UiIcon name="warning" /><span>{extraIssue}</span></div>}
+            {disabledKeyCount > 0 && connectionIssue?.reason !== 'keys_disabled' && reason !== 'keys_disabled' && <p className="field-help">{text(`已停用 ${disabledKeyCount} 个 API Key`, `Disabled API keys: ${disabledKeyCount}`)}</p>}
             <div className="actions"><button className="btn btn-quiet" type="button" disabled={!canReviewSource || submitting || networkDirty} onClick={() => setLifecycle({ source, action: 'rename' })}>{text('重命名', 'Rename')}</button>{props.onAppend && <button className="btn" type="button" disabled={!canReviewSource || submitting || networkDirty} onClick={() => props.onAppend?.(source)}>{text('向此接入添加模型', 'Add models to this connection')}</button>}</div>
-            {!workstationModelTools && <div className="actions">{sourceRechecking
+            {!workstationModelTools && (savedDirect || sourceRechecking) && <div className="actions">{sourceRechecking
               ? <button className="btn" type="button" disabled={rechecking?.saving} onClick={cancelRecheck}>{rechecking?.saving ? text('正在保存…', 'Saving…') : text('取消检查', 'Cancel check')}</button>
               : <button className="btn" type="button" disabled={!canRecheck} onClick={() => void recheckSource()}>{text('重新检查接入', 'Recheck connection')}</button>}
-              {sourceRechecking ? <span className="field-help" role="status">{rechecking?.saving ? text('正在保存检查结果。', 'Saving the check result.') : text('正在使用已保存的接入信息检查。', 'Checking with saved connection details.')}</span>
-                : !savedDirect && <span className="field-help">{text('重新检查仅适用于当前管理服务支持的直连 API 接入。', 'Recheck is available for Direct API connections supported by this management service.')}</span>}
+              {sourceRechecking && <span className="field-help" role="status">{rechecking?.saving ? text('正在保存检查结果。', 'Saving the check result.') : text('正在使用已保存的接入信息检查。', 'Checking with saved connection details.')}</span>}
             </div>}
-            {!workstationModelTools && access !== 'subscription' && <Disclosure key={source.source_id} language={props.language} label={text('连接检查详情', 'Connection check details')}>
-              {checkEvidence?.sourceId === source.source_id && <p className="field-help">{text(`本次查看期间检查的配置版本：${checkEvidence.revision}`, `Configuration revision checked during this visit: ${checkEvidence.revision}`)}</p>}
-              <ConnectionCheckDetails language={props.language} check={checkEvidence?.sourceId === source.source_id ? checkEvidence.evidence : null} />
+            {!workstationModelTools && access !== 'subscription' && sourceCheck && <Disclosure key={source.source_id} language={props.language} label={text('连接检查详情', 'Connection check details')}>
+              <p className="field-help">{text(`本次查看期间检查的配置版本：${sourceCheck.revision}`, `Configuration revision checked during this visit: ${sourceCheck.revision}`)}</p>
+              <ConnectionCheckDetails language={props.language} check={sourceCheck.evidence} />
             </Disclosure>}
-            <p className="field-help">{text(`此接入包含 ${source.models.length} 个模型。端点、Key 和启停操作作用于这份接入。`, `This connection has ${source.models.length} models. Endpoints, keys and enabled state belong to this connection.`)}</p>
-            <p className="muted">{access === 'subscription'
-              ? subscriptionMode === 'cpa_managed'
-                ? text('独立登录 · 由 HiRoute 自动刷新登录凭据，不依赖原生客户端。', 'Independent sign-in · HiRoute automatically refreshes sign-in credentials without the native client.')
-                : subscriptionMode === 'native_borrowed'
-                  ? text('复用本机登录 · 仅同步当前访问凭据，凭据刷新依赖原生客户端。', 'Local sign-in reuse · Syncs current access; credential refresh depends on the native client.')
-                  : workstationModelTools ? text('使用订阅连接，无需重复填写 API Key。', 'Uses a subscription; no additional API key is needed.') : text('订阅登录方式 · 未知', 'Subscription sign-in method · Unknown')
-              : connectorManaged
-                ? text('凭据由本机连接器管理，无需在 HiRoute 中填写 API Key。', 'Credentials are managed by the local connector; no API key is entered in HiRoute.')
-              : source.authentication.kind === 'none'
-                ? text('此接入不需要用户提供 API Key。', 'No user-provided API key is required.')
-                : sourceLabel}</p>
+            {(workstationModelTools || source.models.length > 1) && <p className="field-help">{text(`此接入包含 ${source.models.length} 个模型。端点、Key 和启停操作作用于这份接入。`, `This connection has ${source.models.length} models. Endpoints, keys and enabled state belong to this connection.`)}</p>}
+            {connectionNote && <p className="muted">{connectionNote}</p>}
             {access === 'subscription' && props.onManageSubscriptionLogin && <div className="actions"><button className="btn" type="button" disabled={!canReviewSource} onClick={props.onManageSubscriptionLogin}>{subscriptionMode === 'native_borrowed' ? text('改用独立登录', 'Use independent sign-in') : text('管理订阅登录', 'Manage subscription sign-ins')}</button></div>}
             {(source.provenance === 'user_configured' || (!workstationModelTools && source.provenance === 'registered')) && props.onReconnect && <div className="actions"><button className="btn" type="button" disabled={!canReviewSource || submitting || networkDirty || Boolean(rechecking)} onClick={() => props.onReconnect?.(source)}>{workstationModelTools ? text('编辑端点', 'Edit endpoints') : savedDirect && props.mutable ? text('编辑接入', 'Edit connection') : text('查看端点', 'Review endpoints')}</button><span className="field-help">{text('需要认证的端点共用一个 API Key。', 'Authenticated endpoints share one API key.')}</span></div>}
-            {source.provenance !== 'connector_owned' && <div className="actions"><button className="btn" type="button" disabled={!canChangeSavedSource || submitting || networkDirty || !source.actions.includes(source.state === 'disabled' ? 'enable' : 'disable')} onClick={() => void changeSourceState(source.state === 'disabled')}>{submitting ? text('正在保存…', 'Saving…') : source.state === 'disabled' ? text('启用接入', 'Enable connection') : text('停用接入', 'Disable connection')}</button></div>}
+            {workstationModelTools && source.provenance !== 'connector_owned' && <div className="actions"><button className="btn" type="button" disabled={!canChangeSavedSource || submitting || networkDirty || !source.actions.includes(source.state === 'disabled' ? 'enable' : 'disable')} onClick={() => void changeSourceState(source.state === 'disabled')}>{submitting ? text('正在保存…', 'Saving…') : source.state === 'disabled' ? text('启用接入', 'Enable connection') : text('停用接入', 'Disable connection')}</button></div>}
             {stateChangeError && <div className="callout bad" role="alert" data-error-code={stateChangeError}><UiIcon name="warning" /><span>{text('接入状态未修改；请刷新后重试。', 'The connection state was not changed. Refresh and try again.')}</span></div>}
             {view === 'connections' && <div>{source.models.map(member => {
               const memberStatus = workstationModelTools ? undefined : managementStatus(source, member);
@@ -528,11 +535,11 @@ export function Models(props: Props) {
 
           {model && <section className="detail-section">
             <div className="detail-section-head"><h3>{text('费用', 'Cost')}</h3>{canEditPrice && <button className="btn btn-quiet" type="button" disabled={networkDirty} onClick={() => props.onEditPrice?.(source, model)}>{props.mutable ? text('调整价格', 'Edit pricing') : text('查看价格', 'Review pricing')}</button>}</div>
-            <ModelPriceSummary language={props.language} model={model} billing={billing} contexts={priceContexts}
+            <ModelPriceSummary compact={!workstationModelTools} language={props.language} model={model} billing={billing} contexts={priceContexts}
               refreshVersion={props.priceRefresh?.get(JSON.stringify([source.source_id, model.binding_id])) ?? 0} />
           </section>}
 
-          {model && <section className="detail-section">
+          {model && (workstationModelTools || usedPlans.length > 0) && <section className="detail-section">
             <div className="detail-section-head"><h3>{text('用于这些路由', 'Used in these routes')}</h3></div>
             {usedPlans.length ? usedPlans.map(plan => <button className="list-row v3-linked" type="button" key={plan.agent_plan_id} onClick={() => props.onOpenPlan?.(plan.agent_plan_id)} disabled={!props.onOpenPlan || networkDirty}><UiIcon name="route" /><span className="row-main">{plan.desired.display_name}{plan.head.status === 'disabled' ? text('（已停用）', ' (disabled)') : ''}</span><UiIcon name="chevronRight" /></button>) : <><p className="muted">{text('还没有加入已发布的路由。', 'Not used by a published route yet.')}</p></>}
           </section>}
@@ -575,7 +582,8 @@ function connectionLabel(source: ManagedSource, language: 'zh' | 'en') {
 
 function StatusBadge({ value, reason, subscription = false, cluster = false, compact = false, language }: { value: ReturnType<typeof modelAvailability>; reason?: string | null; subscription?: boolean; cluster?: boolean; compact?: boolean; language: 'zh' | 'en' }) {
   const zh = language === 'zh';
-  const clusterLabel = cluster && value !== 'unknown' ? ({
+  if (cluster && value === 'unknown') return null;
+  const clusterLabel = cluster ? ({
     authentication_required: zh ? '需要授权' : 'Authorization required',
     binding_disabled: zh ? '绑定已停用' : 'Binding disabled',
     credentials_missing: zh ? '缺少凭据' : 'Credentials missing',
@@ -583,7 +591,7 @@ function StatusBadge({ value, reason, subscription = false, cluster = false, com
     model_not_allowed: zh ? '模型不可用' : 'Model not allowed',
     model_issues: zh ? '模型异常' : 'Model issues',
   } as Record<string, string>)[reason ?? ''] : undefined;
-  const subscriptionLabel = subscription && (!cluster || value !== 'unknown') ? ({
+  const subscriptionLabel = subscription ? ({
     subscription_updating: zh ? '更新中' : 'Updating',
     authentication_required: zh ? '需要登录' : 'Sign-in required',
     model_not_allowed: zh ? '当前不可用' : 'Not allowed',
@@ -595,12 +603,13 @@ function StatusBadge({ value, reason, subscription = false, cluster = false, com
     disabled: ['bad', zh ? '已停用' : 'Disabled'],
     needs_credentials: ['warn', subscription ? zh ? '需要登录' : 'Sign-in required' : zh ? '需要 API Key' : 'API key required'],
     unavailable: ['bad', zh ? '无法使用' : 'Unavailable'],
-    unknown: cluster ? ['', zh ? '运行状态未知' : 'Runtime unknown'] : ['warn', zh ? '状态待确认' : 'Status unknown'],
+    unknown: ['warn', zh ? '状态待确认' : 'Status unknown'],
   } as const)[value];
   return <span className={`badge${tone ? ` ${tone}` : ''}${compact ? ' no-dot' : ''}`}>{clusterLabel ?? subscriptionLabel ?? label}</span>;
 }
 
-function ModelPriceSummary({ language, model, billing, contexts, refreshVersion }: {
+function ModelPriceSummary({ language, model, billing, contexts, refreshVersion, compact }: {
+  compact: boolean;
   language: 'zh' | 'en';
   model: ManagedModel;
   billing: 'free' | 'subscription' | 'paid' | 'unknown';
@@ -642,11 +651,11 @@ function ModelPriceSummary({ language, model, billing, contexts, refreshVersion 
   }, [target, billing, revision, refreshVersion]);
   if (billing === 'subscription') return <div className="v3-price"><strong>{zh ? '订阅权益' : 'Subscription'}</strong><span>{zh ? '使用已有订阅权益，实际费用以供应商账单为准' : 'Uses your existing subscription; actual cost follows the provider bill'}</span></div>;
   if (billing === 'free') return <div className="v3-price"><strong>{zh ? '免费' : 'Free'}</strong><span>{zh ? '免费资格来自当前接入，不由手工费率决定' : 'Free eligibility comes from the connection, not a manual rate'}</span></div>;
-  if (!context) return <div className="v3-price"><strong>{zh ? '未计价' : 'Unpriced'}</strong><span>{zh ? '没有可核实的目录价格或人工费率' : 'No verified catalog or manual rate is available'}</span></div>;
+  if (!context) return <div className="v3-price"><strong>{zh ? '未计价' : 'Unpriced'}</strong>{!compact && <span>{zh ? '没有可核实的目录价格或人工费率' : 'No verified catalog or manual rate is available'}</span>}</div>;
   if (loading) return <div className="v3-price"><strong>{zh ? '正在读取价格…' : 'Reading pricing…'}</strong><span>{context.currency} · {context.valuation_kind === 'usage_estimate' ? (zh ? '用量估算' : 'Usage estimate') : (zh ? 'API 等价值' : 'API equivalent')}</span></div>;
   const rates = display?.display_rates[0];
   const trim = (value: string | null | undefined) => value ? value.replace(/(?:\.0+|(?:(\.\d*?)0+))$/, '$1') : '—';
-  if (!rates || rates[0] == null || rates[1] == null || failed) return <div className="v3-price"><strong>{zh ? '未计价' : 'Unpriced'}</strong><span>{failed ? (zh ? '当前价格暂时无法读取' : 'Pricing is temporarily unavailable') : (zh ? '当前口径没有可核实费率' : 'No verified rates are available for this context')}</span>{failed && <button className="btn" type="button" onClick={() => setRevision(current => current + 1)}>{zh ? '重试' : 'Retry'}</button>}</div>;
+  if (!rates || rates[0] == null || rates[1] == null || failed) return <div className="v3-price"><strong>{zh ? '未计价' : 'Unpriced'}</strong>{(failed || !compact) && <span>{failed ? (zh ? '当前价格暂时无法读取' : 'Pricing is temporarily unavailable') : (zh ? '当前口径没有可核实费率' : 'No verified rates are available for this context')}</span>}{failed && <button className="btn" type="button" onClick={() => setRevision(current => current + 1)}>{zh ? '重试' : 'Retry'}</button>}</div>;
   const origin = display?.result.items[0]?.quote.origin;
   const currency = context.currency === 'CNY' ? '¥' : context.currency === 'USD' ? '$' : `${context.currency} `;
   return <div className="v3-price"><strong>{currency}{trim(rates[0])} / {currency}{trim(rates[1])}</strong><span>{zh ? '输入 / 输出 · 每 100 万 tokens' : 'Input / output · per million tokens'} · {context.currency} · {origin === 'manual' ? (zh ? '人工费率' : 'Manual rates') : (zh ? '目录或参考费率' : 'Catalog or reference rates')}</span></div>;
@@ -761,7 +770,7 @@ function CredentialEditor({ language, source, model, draft, errorCode, onChange,
     {visibleKeys.map((key, index) => {
       const savedKey = source.keys.find(item => item.key_id === key.keyId);
       const availability = !credentialChangesSupported && savedKey?.enabled === false ? text('已停用', 'Disabled') :
-        summarizeAvailability(savedKey?.model_statuses.filter(item => !model || item.binding_id === model.binding_id).map(item => item.availability) ?? [], language);
+        summarizeAvailability(savedKey?.model_statuses.filter(item => !model || item.binding_id === model.binding_id).map(item => item.availability) ?? [], language, credentialChangesSupported);
       const current = allowances?.budgets.find(item => item.definition.budget_id === allowances.bindings[key.keyId ?? '']);
       return <div className="oc-key-budget" key={key.draftId}><div className="oc-key-row" onKeyDown={event => {
         if (!credentialChangesSupported) return;
@@ -769,12 +778,12 @@ function CredentialEditor({ language, source, model, draft, errorCode, onChange,
         if (event.altKey && event.key === 'ArrowDown') { event.preventDefault(); onChange(moveDraftKey(draft, key.draftId, 1)); }
       }}>
         <span className="candidate-index">{index + 1}</span>
-        <div className="row-main"><strong>{text(`Key ${index + 1}`, `Key ${index + 1}`)}</strong><p className="oc-key-mask" title={key.keyId ? text(`标识 ${key.keyId.slice(-8)}`, `ID ${key.keyId.slice(-8)}`) : undefined}>{keyLabel(key)}</p><p className="oc-meta">{key.keyId ? availability : text('新增，尚未保存', 'New, not saved')}</p></div>
+        <div className="row-main"><strong>{text(`Key ${index + 1}`, `Key ${index + 1}`)}</strong><p className="oc-key-mask" title={key.keyId ? text(`标识 ${key.keyId.slice(-8)}`, `ID ${key.keyId.slice(-8)}`) : undefined}>{keyLabel(key)}</p>{(!key.keyId || availability) && <p className="oc-meta">{key.keyId ? availability : text('新增，尚未保存', 'New, not saved')}</p>}</div>
         <div className="oc-key-actions">
-          <button className="icon-btn" type="button" aria-label={text('上移', 'Move up')} disabled={!credentialChangesSupported || index === 0} onClick={() => onChange(moveDraftKey(draft, key.draftId, -1))}><UiIcon name="arrowUp" /></button>
-          <button className="icon-btn" type="button" aria-label={text('下移', 'Move down')} disabled={!credentialChangesSupported || index === visibleKeys.length - 1} onClick={() => onChange(moveDraftKey(draft, key.draftId, 1))}><UiIcon name="arrowDown" /></button>
+          {credentialChangesSupported && <button className="icon-btn" type="button" aria-label={text('上移', 'Move up')} disabled={index === 0} onClick={() => onChange(moveDraftKey(draft, key.draftId, -1))}><UiIcon name="arrowUp" /></button>}
+          {credentialChangesSupported && <button className="icon-btn" type="button" aria-label={text('下移', 'Move down')} disabled={index === visibleKeys.length - 1} onClick={() => onChange(moveDraftKey(draft, key.draftId, 1))}><UiIcon name="arrowDown" /></button>}
           <button className="icon-btn" type="button" aria-label={credentialChangesSupported ? text('替换 Key', 'Replace key') : text('查看 Key 替换表单', 'Review key replacement')} onClick={() => { setEditing({ kind: 'replace', draftId: key.draftId }); setSecretError(''); if (credentialChangesSupported) { onEditingChange(true); updateKey(key.draftId, item => ({ ...item, replacement: '' })); } }}><UiIcon name="refresh" /></button>
-          <button className="icon-btn" type="button" aria-label={text('移除', 'Remove')} disabled={!credentialChangesSupported} onClick={() => removeKey(key.draftId)}><UiIcon name="trash" /></button>
+          {credentialChangesSupported && <button className="icon-btn" type="button" aria-label={text('移除', 'Remove')} onClick={() => removeKey(key.draftId)}><UiIcon name="trash" /></button>}
         </div>
       </div>
       {!budgetLoading && !budgetError && <KeyBudgetEditor language={language} value={key.budget ?? budgetDraft(current)} current={current} shared={shared} allowInitial={credentialChangesSupported} disabled={disabled || (!credentialChangesSupported && !budgetEditable)} onChange={budget => updateKey(key.draftId, item => ({ ...item, budget }))} />}
@@ -803,11 +812,11 @@ function CredentialEditor({ language, source, model, draft, errorCode, onChange,
   </fieldset>;
 }
 
-function summarizeAvailability(values: string[], language: 'zh' | 'en') {
+function summarizeAvailability(values: string[], language: 'zh' | 'en', showUnknown: boolean) {
   const zh = language === 'zh';
   if (values.includes('available')) return zh ? '可用' : 'Available';
   if (values.includes('cooling_down')) return zh ? '暂时冷却；可尝试其他可用凭据' : 'Cooling; other available credentials can be tried';
   if (values.includes('unavailable')) return zh ? '不可用' : 'Unavailable';
   if (values.includes('disabled')) return zh ? '已停用' : 'Disabled';
-  return zh ? '状态待确认' : 'Status unknown';
+  return showUnknown ? (zh ? '状态待确认' : 'Status unknown') : null;
 }

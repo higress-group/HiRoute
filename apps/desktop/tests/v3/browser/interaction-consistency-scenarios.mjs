@@ -14,6 +14,78 @@ async function fresh(state, language = 'zh') {
 const writes = () => window.productShell.commands.filter(({command}) => /save_decision|test_decision|cli_entry_(install|remove)|apply_compute|preview_plan_editor/.test(command));
 
 export const interactionConsistencyScenarios = [
+  scenario('desktop.interactions.management-model-summary', ['interaction-consistency', 'model-connections'], 'Management hides missing runtime details but retains model and connection failures', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    const hero = () => all('.models-feature .detail-hero')[0];
+    const row = () => all('.models-feature .master-list .list-row')[0];
+    const control = (selector, label) => all(selector).find(node => node.textContent.includes(label));
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      c.management.runtime_state = 'partial';
+      const source = c.management.sources.find(item => item.source_id === 'source/bailian/coding');
+      c.management.sources = [source];
+      source.state = 'ready';
+      source.connection_identity.product_label = source.display_name = 'Example connection';
+      const model = source.models[0];
+      model.display_name = 'group/free-models';
+      model.catalog_configuration_id = undefined;
+      model.presentation = { ...model.presentation, availability: 'unknown', reason_code: 'facts_unavailable' };
+      source.keys[0].model_statuses[0].availability = 'unknown';
+      const open = async () => {
+        const previous = document.querySelector('.nav');
+        c.remount();
+        await until(() => !previous?.isConnected && all('.sidebar-health .good').length, 'Management ready');
+        all('.nav button').find(node => node.getAttribute('aria-label') === t('模型', 'Models')).click();
+        await until(row, 'Model list');
+        assert(row().querySelector('.row-meta')?.textContent === source.display_name, 'Missing connection discriminator');
+        if (model.presentation.availability === 'unknown' && source.state === 'ready') {
+          assert(!row().innerText.includes(t('配置已保存', 'Configuration saved')), 'Saved label repeated in list');
+          assert(!row().querySelector('.badge'), 'Unknown list badge');
+        }
+        row().click();
+        await until(() => hero()?.textContent.includes(model.display_name), 'Model details');
+      };
+      await open();
+      assert(hero().innerText.trim() === model.display_name, 'Unexpected configuration or runtime placeholder in the header');
+      assert(!all('.models-feature .model-origin-details').length, 'Missing metadata displayed as an effective status');
+      assert(control('.models-feature button', t('查看路由候选', 'Review routing candidates')), 'Unknown model treated as available');
+      for (const selector of ['.model-defaults-editor', '.native-network']) {
+        const details = all('.models-feature details' + selector)[0];
+        assert(details && !details.open, 'Review form should be collapsed');
+        details.querySelector('summary').click();
+        await until(() => visible(details.querySelector('fieldset')), 'Review form available');
+        details.querySelector('summary').click();
+      }
+      control('.models-feature .detail-section-head button', t('Key 与额度', 'keys and allowances')).click();
+      await until(() => all('.oc-key-row').length, 'Key management');
+      assert(!all('.oc-key-row .oc-meta').length, 'Missing key status displayed');
+      control('[role="dialog"] button', t('取消', 'Cancel')).click();
+      await until(() => !all('.oc-key-row').length, 'Close key management');
+      all('.oc-model-back button')[0]?.click();
+      await until(row, 'Return to list');
+      control('.models-feature .segment', t('按接入', 'Connections')).click();
+      await until(() => row()?.querySelector('.row-title')?.textContent === source.display_name, 'Connection list');
+      assert(!row().querySelector('.row-meta').textContent.includes(source.display_name), 'Repeated connection name');
+
+      source.state = 'needs_credential';
+      source.keys = [];
+      await open();
+      assert(hero().innerText.includes(t('缺少凭据', 'Credentials missing')), 'Missing credentials badge lost');
+      source.state = 'disabled';
+      await open();
+      assert(hero().innerText.includes(t('已停用', 'Disabled')), 'Disabled connection lost');
+      source.state = 'needs_credential';
+      model.presentation = { ...model.presentation, availability: 'unavailable', reason_code: 'runtime_unavailable' };
+      await open();
+      const issues = all('.models-feature .callout.warn').map(node => node.innerText).join(' ');
+      assert(issues.includes(t('缺少所需凭据', 'missing required credentials')), 'Missing credential issue lost');
+      assert(issues.includes(t('运行服务暂不可用', 'runtime service is unavailable')), 'Runtime failure lost');
+      assert(!c.commands.some(({command}) => /^(apply_|save_|preview_compute_save)/.test(command)), 'Review submitted changes');
+    }
+  }),
   scenario('desktop.interactions.workspace-content-capture', ['interaction-consistency'], 'Management saves policy once and distinguishes persistence from Gateway application', async () => {
     if (window.fixtureTransport !== 'console') return;
     const c = window.productShell;

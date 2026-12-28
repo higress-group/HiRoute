@@ -5,7 +5,7 @@ type Status = {
   reason?: string | null;
 };
 
-function savedIssue(source: ManagedSource): Status | undefined {
+export function savedIssue(source: ManagedSource): Status | undefined {
   if (source.state === 'disabled') return { value: 'disabled', reason: 'source_disabled' };
   if (source.state === 'needs_authorization') return { value: 'needs_credentials', reason: 'authentication_required' };
   if (source.provenance !== 'connector_owned' && source.authentication.kind !== 'none') {
@@ -42,15 +42,6 @@ export function managementStatus(source: ManagedSource, model?: ManagedModel): S
   const first = members[0];
   return first && members.every(status => status.value === first.value && status.reason === first.reason)
     ? first : { value: 'unknown' };
-}
-
-export function savedConfigurationLabel(source: ManagedSource, zh: boolean) {
-  return {
-    ready: zh ? '配置已保存' : 'Configuration saved',
-    disabled: zh ? '接入已停用' : 'Connection disabled',
-    needs_credential: zh ? '配置缺少凭据' : 'Configuration missing credentials',
-    needs_authorization: zh ? '配置需要授权' : 'Configuration requires authorization',
-  }[source.state];
 }
 
 export function managementIssueText(status: Status, zh: boolean) {

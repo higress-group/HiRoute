@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { Disclosure } from '../../ui/Disclosure';
 import { invoke } from '../../host/index.ts';
 import { manualProxyError, networkEdit, networkFailureText, networkSummary, type NativeNetworkDraft, type NativeNetworkFailure, type NativeNetworkPolicy, type NativeNetworkRoute, type NativeNetworkTarget } from './native-network';
@@ -11,10 +11,10 @@ export function ClusterNetworkSummary({ mode, language }: { mode?: NativeNetwork
   return <p className="field-help">{zh ? '集群网络' : 'Cluster network'} · {label}</p>;
 }
 
-export function NativeNetworkSettings({ value, onChange, language, target, disabled, reveal = 0, failure, previewSupported = true }: {
+export function NativeNetworkSettings({ value, onChange, language, target, disabled, reveal = 0, failure, previewSupported = true, reviewNotice, children }: {
   value: NativeNetworkDraft; onChange(value: NativeNetworkDraft): void; language: 'zh' | 'en';
   target: NativeNetworkTarget; disabled?: boolean; reveal?: number; failure?: NativeNetworkFailure | null;
-  previewSupported?: boolean;
+  previewSupported?: boolean; reviewNotice?: ReactNode; children?: ReactNode;
 }) {
   const zh = language === 'zh', id = useId();
   const [open, setOpen] = useState(false), [route, setRoute] = useState<NativeNetworkRoute | null>(null), [previewFailed, setPreviewFailed] = useState(false);
@@ -33,7 +33,8 @@ export function NativeNetworkSettings({ value, onChange, language, target, disab
   }, [context, invalid, previewSupported]);
   useEffect(() => { if (reveal > 0) { setOpen(true); requestAnimationFrame(() => heading.current?.focus()); } }, [reveal]);
   const detail = invalid ? (zh ? '代理地址需要修正' : 'Proxy URL needs correction') : route?.failure ? networkFailureText(route.failure, zh) : route?.route === 'proxy' ? (zh ? '此地址将经过代理' : 'This destination will use the proxy') : route?.reason === 'no_proxy_configured' ? (zh ? '服务环境未配置此协议的代理，此地址将直连' : 'No service proxy is configured for this protocol; this destination will connect directly') : route?.reason === 'bypass_matched' || route?.reason === 'loopback' ? (zh ? '此地址匹配绕过规则，将直连' : 'This destination bypasses the proxy and connects directly') : route ? (zh ? '此地址将直连' : 'This destination will connect directly') : previewFailed ? (zh ? '暂时无法预览路由' : 'Route preview unavailable') : '';
-  return <Disclosure className="native-network" language={language} open={open} onOpenChange={setOpen} summaryRef={heading} label={<span><strong>{zh ? '网络与代理' : 'Network and proxy'}</strong><span className="field-help">{networkSummary(policy, zh)}{detail ? ` · ${detail}` : ''}</span></span>}>
+  return <Disclosure className="native-network" language={language} open={open} onOpenChange={setOpen} summaryRef={heading} label={<span><strong>{zh ? '网络与代理' : 'Network and proxy'}</strong>{!reviewNotice && <span className="field-help">{networkSummary(policy, zh)}{detail ? ` · ${detail}` : ''}</span>}</span>}>
+    {reviewNotice}
     <fieldset className="native-network-fields" disabled={disabled}>
       <legend className="sr-only">{zh ? '代理策略' : 'Proxy policy'}</legend>
       <label className="field" htmlFor={`${id}-mode`}><span className="field-label">{zh ? '连接方式' : 'Connection mode'}</span>
@@ -48,11 +49,12 @@ export function NativeNetworkSettings({ value, onChange, language, target, disab
         <label className="field" htmlFor={`${id}-bypass`}><span className="field-label">{zh ? '不经过代理的地址（可选）' : 'Bypass proxy for (optional)'}</span><textarea className="input" id={`${id}-bypass`} rows={2} maxLength={4096} aria-invalid={route?.failure?.code === 'native.network.bypass_invalid' || undefined} value={value.no_proxy} placeholder="example.com, 192.0.2.0/24" onChange={event => onChange({ ...value, no_proxy: event.target.value })} /><span className="field-help">{route?.failure?.code === 'native.network.bypass_invalid' ? (zh ? '绕过规则无效，请使用逗号分隔有效域名、IP、网段及可选端口。' : 'Invalid bypass rules. Use comma-separated domains, IPs or networks with optional ports.') : zh ? '用逗号分隔域名、IP 或网段，可指定端口。localhost 和回环地址始终直连。' : 'Comma-separated domains, IPs or networks, with optional ports. Localhost and loopback addresses always connect directly.'}</span></label>
       </>}
       {value.mode === 'manual' && <p className="field-help">{zh ? '代理地址指向 HiRoute 服务所在机器；远程控制台中的 127.0.0.1 不是浏览器所在机器。' : 'The proxy address is resolved on the HiRoute service machine. In a remote console, 127.0.0.1 refers to that machine, not the browser.'}</p>}
-      <p className="field-help">{zh ? '仅影响这份接入的请求；保存后对后续请求生效，在途请求继续使用原路径。' : 'Applies to this connection. Saving affects subsequent requests; requests in progress retain their route.'}</p>
+      {!reviewNotice && <p className="field-help">{zh ? '仅影响这份接入的请求；保存后对后续请求生效，在途请求继续使用原路径。' : 'Applies to this connection. Saving affects subsequent requests; requests in progress retain their route.'}</p>}
       {failure && <p className="callout warn" role="alert">{networkFailureText(failure, zh)}</p>}
       {route && <p className="field-help" role="status">{detail} · {zh ? '路由预览，尚未检测连通性' : 'Route preview; connectivity has not been checked'}</p>}
-      {!previewSupported && <p className="field-help">{zh ? '路由预览 · 未知' : 'Route preview · Unknown'}</p>}
+      {!previewSupported && !reviewNotice && <p className="field-help">{zh ? '路由预览 · 未知' : 'Route preview · Unknown'}</p>}
     </fieldset>
+    {children}
   </Disclosure>;
 }
 
@@ -69,7 +71,7 @@ export function NativeNetworkImpact({ before, after, models, decisions, language
   const unknown = zh ? '未知' : 'Unknown';
   const describe = (policy: NativeNetworkPolicy) => <>{networkSummary(policy, zh)}{policy.mode === 'manual' && <><code>{policy.proxy_url || unknown}</code><p className="field-help">{zh ? '绕过代理：' : 'Bypass proxy: '}<code>{policy.no_proxy || (zh ? '仅回环地址' : 'Loopback only')}</code></p></>}</>;
   return <section className="native-network-impact" aria-label={zh ? '代理变更影响' : 'Network change impact'}>
-    <h3>{zh ? '确认修改这份接入的网络设置' : 'Review this connection’s network change'}</h3>
+    <h3>{review ? (zh ? '网络变更影响' : 'Network change impact') : (zh ? '确认修改这份接入的网络设置' : 'Review this connection’s network change')}</h3>
     <dl><div><dt>{zh ? '保存前' : 'Before'}</dt><dd>{before ? describe(before) : unknown}</dd></div><div><dt>{zh ? review ? '本次草案' : '本次保存' : 'Proposed'}</dt><dd>{describe(after)}</dd></div></dl>
     {models ? <><p>{review ? (zh ? `此接入的 ${models.length} 个模型` : `${models.length} models on this connection`)
       : (zh ? `将影响此接入的 ${models.length} 个模型：` : `Affects ${models.length} models in this connection:`)}</p><ul>{models.map((model, i) => <li key={i}>{model.display_name}</li>)}</ul></>

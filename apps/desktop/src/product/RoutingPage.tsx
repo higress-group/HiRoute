@@ -234,10 +234,10 @@ export function RoutingPage({ language, active = true, refreshVersion = 0, snaps
       </nav></aside>
       <section className="detail-pane"><div className="oc-model-back"><button className="btn btn-quiet" type="button" onClick={() => setShowList(true)}><UiIcon name="arrowLeft" />{text('返回路由列表', 'Back to routes')}</button></div>
         {editor ? <>{editorView}
-          {editor.plan && (management || canRestoreName) && <div className="editor-section route-usage">
+          {editor.plan && canRestoreName && <div className="editor-section route-usage">
             {management ? <Disclosure className="native-details" language={language} label={text('恢复先前名称', 'Restore previous name')}>
               <div className="field"><span className="field-label">{text('当前名称', 'Current name')}</span><span>{editor.plan.desired.display_name}</span></div>
-              <div className="field"><span className="field-label">{text('先前名称', 'Previous name')}</span><span>{restoreName?.previous_name ?? text('当前会话没有可恢复的先前名称记录。', 'This session has no recoverable previous-name record.')}</span></div>
+              <div className="field"><span className="field-label">{text('先前名称', 'Previous name')}</span><span>{restoreName.previous_name}</span></div>
               <button className="btn" type="button" disabled={!canRestoreName || busy || localBusy || !mutable} onClick={() => void restore(editor.plan!.agent_plan_id)}>{text('恢复先前名称', 'Restore previous name')}</button>
             </Disclosure> : <button className="btn" type="button" disabled={!canRestoreName || busy || localBusy || !mutable} onClick={() => void restore(editor.plan!.agent_plan_id)}>{text('恢复先前名称', 'Restore previous name')}</button>}
           </div>}

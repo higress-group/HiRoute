@@ -165,7 +165,7 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
   const memory = useRef(editingMemory ?? {}).current;
   if (plan || draft || initialContent) memory.reasoningPolicyChosen = true;
   else memory.reasoningPolicyChosen ??= false;
-  const [moreSettingsOpen, setMoreSettingsOpen] = useState(editor.delegation_enabled);
+  const [moreSettingsOpen, setMoreSettingsOpen] = useState(usedByState !== 'workstation' && editor.delegation_enabled);
   const [inspectedWorker, setInspectedWorker] = useState<Work['harness'] | null>(null);
   const [inspectedProtocol, setInspectedProtocol] = useState<Work['protocol']>(editor.work?.protocol ?? 'responses');
   const workerHarness = allowLocalWorkers ? editor.work?.harness : inspectedWorker ?? editor.work?.harness;
@@ -556,13 +556,11 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
 
     <div hidden={!!plan && view !== 'configuration'}>
     {plan && <section className="editor-section">
-      <div className="editor-section-heading"><div><h3>{text('在哪里使用', 'Where it is used')}</h3><p>{usedByState === 'workstation'
-        ? text('请在 Agent 所在的工作站上查看、修改或恢复路由映射。', 'View, change, or restore route mappings on the workstation running the Agent.')
-        : text('在 Agent 页面调整模型路由。', 'Adjust model routing from the Agent page.')}</p></div></div>
-      {usedByState === 'workstation' ? <>
-        <p className="muted">{text('此管理控制台无法读取工作站上的 Agent 关联。下列入口用于查看接入与映射选项，关联状态尚未核实。', 'Workstation Agent associations are unavailable in this management Console. These entries open integration and mapping options; associations are unverified.')}</p>
+      {usedByState === 'workstation' ? <Disclosure language={language} label={text('Agent 接入与映射', 'Agent integrations and mappings')}>
+        <p className="muted">{text('下方仅列出接入选项。请在 Agent 所在工作站查看或修改实际映射。', 'These are integration options. View or change actual mappings on the workstation running the Agent.')}</p>
         <div className="agent-card-list">{agentPageEntries([]).filter(agent => agentSupportsModelRouting(agent.agent_id)).map(agent => <button className="agent-card" type="button" key={agent.agent_id} disabled={!onOpenAgent} onClick={() => onOpenAgent?.(agent.agent_id)}><BrandIcon kind={agentBrand(agent.agent_id)} label={`${agentDisplayName(agent.agent_id, language)} logo`} /><div className="agent-main"><strong>{agentDisplayName(agent.agent_id, language)}</strong><span>{text('查看接入与映射选项', 'View integration and mapping options')}</span></div><UiIcon name="chevronRight" /></button>)}</div>
-      </> : <>
+      </Disclosure> : <>
+        <div className="editor-section-heading"><div><h3>{text('在哪里使用', 'Where it is used')}</h3><p>{text('在 Agent 页面调整模型路由。', 'Adjust model routing from the Agent page.')}</p></div></div>
         {usedBy.length ? <div className="agent-card-list">{usedBy.map(agent => <button className="agent-card" type="button" key={agent.id} onClick={() => onOpenAgent?.(agent.id)} disabled={!onOpenAgent}><BrandIcon kind={agent.brand} label={`${agent.name} logo`} /><div className="agent-main"><strong>{agent.name}</strong><span>{agent.isDefault ? text('主 Agent 默认使用', 'Default for main agent') : text('用于模型路由', 'Used for model routing')}</span></div><UiIcon name="chevronRight" /></button>)}</div> : usedByState === 'complete' ? <span className="muted plan-unused">{text('尚未被任何 Agent 用作模型路由', 'Not used by any agent for model routing yet')}</span> : null}
         {usedByState !== 'complete' && <p className="muted" role="status">{usedByState === 'loading' ? text('正在读取 Agent 关联…', 'Reading agent associations…') : usedByState === 'partial' ? text('部分 Agent 关联暂不可用。', 'Some agent associations are unavailable.') : text('暂时无法读取 Agent 关联。', 'Agent associations are temporarily unavailable.')}</p>}
       </>}

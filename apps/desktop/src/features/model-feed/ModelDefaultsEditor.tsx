@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Disclosure } from '../../ui';
 import { hostCapabilities, invoke } from '../../host/index.ts';
 import { readCurrentCatalog } from './catalog-read';
 import type { ManagedSource, SavePreview } from '../models/types';
@@ -82,24 +83,26 @@ export function ModelDefaultsEditor({ source, bindingId, language, mutable, onAp
     } catch {if (current.current === identity) setError(t('保存未完成，输入已保留。请重新读取资料后重试。', 'Save did not complete. Your input is preserved. Reload metadata and retry.'));}
     finally {if (current.current === identity) {saving.current=false;setBusy(false);}}
   }
-  return <section className="detail-section model-defaults-editor">
-    <h3>{t('模型能力', 'Model capabilities')}</h3>
-    <p className="field-help">{workstationModelTools ? t('跟随 HiRoute 模型资料，或自行修改并保存。仅影响之后的检查与发布。', 'Follow HiRoute model metadata or save your own settings. Changes apply to later checks and publications.') : t('这里展示已保存的能力值，可展开和调整表单供审阅。当前管理服务尚未提供默认值读取与保存；缺失值显示为未知。', 'Saved capability values are shown here. You can review and adjust the form. The management service does not currently provide default settings reads or saves; missing values are unknown.')}</p>
-    {model && <>{view && workstationModelTools && <p className="field-help">{t('资料日期：'+view.reviewed_on,'Metadata as of: '+view.reviewed_on)}</p>}{!workstationModelTools && <p className="field-help">{t('默认值策略与资料日期未知；下方显示当前快照中的能力值。', 'Default policy and information date are unknown. The fields show capability values from the current snapshot.')}</p>}<fieldset disabled={(workstationModelTools && !mutable) || busy || uncertain}><legend className="sr-only">{t('模型能力默认值', 'Model capability defaults')}</legend><dl>{Object.entries(model.fields).map(([key,field]) => {
+  const title = t('模型能力', 'Model capabilities');
+  const fields = <>
+    <p className="field-help">{workstationModelTools ? t('跟随 HiRoute 模型资料，或自行修改并保存。仅影响之后的检查与发布。', 'Follow HiRoute model metadata or save your own settings. Changes apply to later checks and publications.') : t('以下为已保存的能力值。调整仅供预览，无法在此保存。', 'These are saved capabilities. Changes here are for review only and cannot be saved.')}</p>
+    {model && <>{view && workstationModelTools && <p className="field-help">{t('资料日期：'+view.reviewed_on,'Metadata as of: '+view.reviewed_on)}</p>}<fieldset disabled={(workstationModelTools && !mutable) || busy || uncertain}><legend className="sr-only">{t('模型能力默认值', 'Model capability defaults')}</legend><dl>{Object.entries(model.fields).map(([key,field]) => {
       const name=key as Field,choice=draft[name],mode=choice?.intent ?? (!workstationModelTools ? 'review_saved' : follows(field)?'follow_metadata':'custom'),value=valueFor(name,field);
       const origin=mode==='follow_metadata'&&value===null?t('暂无可用模型资料','No usable model metadata'):['custom','preserved'].includes(field.origin)?t('已保存配置','Saved configuration'):field.origin==='unavailable'?t('暂无匹配资料','No matching metadata'):field.origin==='inferred'?t('模型资料推断值','Inferred model metadata'):field.origin==='website_cache'?t('已更新的模型资料','Updated model metadata'):t('内置模型资料','Bundled model metadata');
-      const savedOrigin = value === null ? t('未记录保存值', 'No saved value') : t('已保存配置', 'Saved configuration');
+      const hint = choice ? t('尚未保存', 'Unsaved') : workstationModelTools ? origin : value === null ? t('未记录保存值', 'No saved value') : null;
       return <div className="model-default-field" key={bindingId+'/'+view?.source_revision+'/'+name} data-default-field={name}><dt><label htmlFor={'model-default-'+name}>{labels[name]}</label></dt><dd>
-        {mode==='follow_metadata'&&<strong>{format(value)}</strong>}<span className="field-help">{choice?t('尚未保存','Unsaved'):workstationModelTools ? origin : savedOrigin}</span>
+        {mode==='follow_metadata'&&<strong>{format(value)}</strong>}{hint && <span className="field-help">{hint}</span>}
         <select id={'model-default-'+name} className="select" value={mode} onChange={e=>{
           const policy:Preference=e.target.value==='custom'?{intent:'custom',value:Object.prototype.hasOwnProperty.call(custom,name)?custom[name]:field.effective_value}:{intent:'follow_metadata'};
           editRevisions.current ??= view?.revisions ?? null;setDraft(d=>({...d,[name]:policy}));setError('');
-        }}>{!workstationModelTools && <option value="review_saved" disabled>{t('快照值 · 策略未知', 'Snapshot value · policy unknown')}</option>}<option value="follow_metadata">{t('跟随 HiRoute 模型资料','Follow HiRoute model metadata')}</option><option value="custom">{t('自定义','Custom')}</option></select>
+        }}>{!workstationModelTools && <option value="review_saved" disabled>{t('当前值', 'Current value')}</option>}<option value="follow_metadata">{t('跟随 HiRoute 模型资料','Follow HiRoute model metadata')}</option><option value="custom">{t('自定义','Custom')}</option></select>
         {(mode==='custom'||mode==='review_saved')&&<ModelCapabilityInput field={name} label={labels[name]} value={value} reference={name==='native_reasoning' ? model.native_reasoning_reference ?? field.effective_value : field.effective_value} language={language} onChange={next=>{editRevisions.current ??= view?.revisions ?? null;setCustom(d=>({...d,[name]:next}));setDraft(d=>({...d,[name]:{intent:'custom',value:next}}));setError('');}}/>}
       </dd></div>;
     })}</dl></fieldset></>}
     {error&&<p role="alert">{error} <button className="btn btn-quiet" onClick={()=>{editRevisions.current=null;setRetry(n=>n+1);}} disabled={busy}>{t('重新读取','Reload')}</button></p>}
     {uncertain&&<p role="status">{t('保存结果待确认，请先重新打开此模型查看结果。','Save result is pending. Reopen this model to confirm before saving again.')}</p>}
-    {(Object.keys(draft).length>0 || !workstationModelTools)&&<div className="actions"><button className="btn btn-primary" disabled={!workstationModelTools||!mutable||busy||uncertain||!model} onClick={()=>void save()}>{busy?t('正在保存…','Saving…'):t('保存修改','Save changes')}</button></div>}
-  </section>;
+    {workstationModelTools && Object.keys(draft).length > 0 && <div className="actions"><button className="btn btn-primary" disabled={!mutable||busy||uncertain||!model} onClick={()=>void save()}>{busy?t('正在保存…','Saving…'):t('保存修改','Save changes')}</button></div>}
+  </>;
+  if (!workstationModelTools) return <Disclosure key={identity} className="native-details model-defaults-editor" language={language} label={title}>{fields}</Disclosure>;
+  return <section className="detail-section model-defaults-editor"><h3>{title}</h3>{fields}</section>;
 }

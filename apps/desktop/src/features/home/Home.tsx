@@ -73,12 +73,12 @@ export function Home({ language, reads, onAction, management = false, hasTasks =
     <span className="v3-step-number">{done[index] ? <UiIcon name="check" /> : index + 1}</span><div><strong>{title}</strong><p>{description}</p><span className="v3-step-cta">{viewStep(index) ? text('查看配置', 'View setup') : text('开始', 'Get started')} <UiIcon name="arrow" /></span></div>
   </button>)}</section>;
   const setupCurrent = reads.compute.status === 'ready' && reads.plans.status === 'ready';
-  const managementReady = management && complete && <section className="surface v3-ready"><UiIcon name={setupCurrent ? 'check' : 'info'} /><div>
+  const managementReady = management && complete && (!setupCurrent || (reads.activity.status === 'ready' && !recent.length)) && <section className="surface v3-ready"><UiIcon name={setupCurrent ? 'check' : 'info'} /><div>
     <strong>{setupCurrent ? text('模型与路由已配置', 'Models and routes are configured') : text('上次读取时模型与路由已配置', 'Models and routes were configured at the last read')}</strong>
     {reads.activity.status === 'ready' && !recent.length && <p>{text('暂无会话记录。网关处理的会话会显示在这里。', 'No sessions recorded yet. Gateway sessions will appear here.')}</p>}
   </div></section>;
   // Returning users see what changed first: new models, then suggestions, then recent work.
-  const attention = trustSuggestions && <TrustAttention onAct={onTrustAction} read={trustSuggestions} language={language} names={Object.fromEntries((plans?.plans ?? []).map(plan => [plan.planId, plan.displayName]))} onOpen={planId => onAction({kind:'open-plan',returnTo:'home',planId,performance:true})} />;
+  const attention = trustSuggestions && <TrustAttention hideEmpty={management} onAct={onTrustAction} read={trustSuggestions} language={language} names={Object.fromEntries((plans?.plans ?? []).map(plan => [plan.planId, plan.displayName]))} onOpen={planId => onAction({kind:'open-plan',returnTo:'home',planId,performance:true})} />;
   return <ProductPage title={text('首页', 'Home')} subtitle={recent.length ? text('近期使用与需要你处理的事', 'Recent work and things that need your attention') : undefined}>
     <div className="home-wrap v3-home" data-home-mode={mode}>
       {recovery && <div className="oc-status-row" role="status" data-observation-recovery={recovery}><span className="oc-spinner" /><span>{observationRecoveryText(recovery, language)}</span></div>}
