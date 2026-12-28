@@ -1,7 +1,7 @@
 {
   "artifact_kind": "hiroute.model-metadata-client-discovery-runs",
   "as_of": "2026-12-28",
-  "catalog_digest_compared": "sha256:789578c56a8f3cebb6d4ced8ce93b528ed50dcd667ba0ace11389c3a194e869b",
+  "catalog_digest_compared": "sha256:bf7bb1ee6ece9bf6086ca941593d352cdbab8532d5fd1b47b37cfa084f725d24",
   "policy": {
     "candidate_outputs_materialized": true,
     "metadata_records_materialized": true,

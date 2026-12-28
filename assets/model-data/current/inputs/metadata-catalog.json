@@ -5431,9 +5431,10 @@
         "source-p0-claude-effort-20261225",
         "source-p0-claude-migration-20261225",
         "source-p0-claude-sonnet-migration-20261228",
-        "source-p0-opus56-20261225"
+        "source-p0-opus56-20261225",
+        "source-p0-or-opus56-20261225"
       ],
-      "data_note": "Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Claude API requires 30-day retention except specifically eligible ZDR; other channels have independent retention contracts. Opaque signed thinking from Sonnet 5.6 is readable by Opus 5.6. Reverse carryover is not guaranteed. Unlinked organizations cannot share it, and an API key does not establish organization identity. Editing earlier history, system or tools can return HTTP 400. No runtime continuity guarantee."
+      "data_note": "Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Claude API requires 30-day retention except specifically eligible ZDR; other channels have independent retention contracts. Opaque signed thinking from Sonnet 5.6 is readable by Opus 5.6. Reverse carryover is not guaranteed. Unlinked organizations cannot share it, and an API key does not establish organization identity. Editing earlier history, system or tools can return HTTP 400. No runtime continuity guarantee. OpenRouter lists anthropic/claude-opus-5.6. Its provider selection, pricing and retention are independent. The Chat template cannot render the Messages effort convention. Keep this ID descriptive pending separate qualification."
     },
     {
       "model_key": "claude-sonnet-5",
@@ -5560,9 +5561,10 @@
         "source-p0-claude-effort-20261225",
         "source-p0-claude-migration-20261225",
         "source-p0-claude-sonnet-migration-20261228",
+        "source-p0-or-sonnet56-20261225",
         "source-p0-sonnet56-20261225"
       ],
-      "data_note": "Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Opaque signed thinking from Sonnet 5.6 is readable by Opus 5.6. Reverse carryover is not guaranteed. Unlinked organizations cannot share it, and an API key does not establish organization identity. Editing earlier history, system or tools can return HTTP 400. No runtime continuity guarantee."
+      "data_note": "Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Opaque signed thinking from Sonnet 5.6 is readable by Opus 5.6. Reverse carryover is not guaranteed. Unlinked organizations cannot share it, and an API key does not establish organization identity. Editing earlier history, system or tools can return HTTP 400. No runtime continuity guarantee. OpenRouter lists anthropic/claude-sonnet-5.6. Its provider selection, pricing and retention are independent. The Chat template cannot render the Messages effort convention. Keep this ID descriptive pending separate qualification."
     },
     {
       "model_key": "decision-model",
@@ -8422,14 +8424,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Claude API requires 30-day retention except specifically eligible ZDR; other channels have independent retention contracts."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Claude API requires 30-day retention except specifically eligible ZDR; other channels have independent retention contracts. Editable input budget reserves 128000 output tokens within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-claude-effort-20261225",
         "source-p0-claude-migration-20261225",
         "source-p0-opus56-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 872000
+      }
     },
     {
       "binding_key": "anthropic-platform/claude-sonnet-5-5/claude-sonnet-5-5",
@@ -8464,14 +8469,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. "
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Always-on adaptive thinking; output includes thinking. output_config.effort defaults medium; no disabled mode or fixed budget. Preserve the signed thinking prefix. Forced tool choice, assistant prefill and incompatible sampling are unsupported. Editable input budget reserves 128000 output tokens within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-claude-effort-20261225",
         "source-p0-claude-migration-20261225",
         "source-p0-sonnet56-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 872000
+      }
     },
     {
       "binding_key": "bailian-coding-cn/glm-4-7/glm-4.7",
@@ -8793,12 +8801,11 @@
       "upstream_identity_role": "canonical-callable-id",
       "interface_candidates": [
         "bailian-payg-ap-northeast-1-global/anthropic-messages",
-        "bailian-payg-ap-northeast-1-global/openai-chat",
-        "bailian-payg-ap-northeast-1-global/openai-responses"
+        "bailian-payg-ap-northeast-1-global/openai-chat"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8808,7 +8815,36 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-ap-northeast-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-ap-northeast-1-global",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-ap-northeast-1-global/openai-responses"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-payg-ap-southeast-1-international/deepseek-v4-1-flash-1214/deepseek-v4.1-flash-1214/openai-chat",
@@ -8859,12 +8895,11 @@
       "upstream_identity_role": "canonical-callable-id",
       "interface_candidates": [
         "bailian-payg-ap-southeast-1-international/anthropic-messages",
-        "bailian-payg-ap-southeast-1-international/openai-chat",
-        "bailian-payg-ap-southeast-1-international/openai-responses"
+        "bailian-payg-ap-southeast-1-international/openai-chat"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8874,7 +8909,36 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-ap-southeast-1-international/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-ap-southeast-1-international",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-ap-southeast-1-international/openai-responses"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-payg-cn-hongkong-global/deepseek-v4-1-flash-1214/deepseek-v4.1-flash-1214/openai-chat",
@@ -8925,12 +8989,11 @@
       "upstream_identity_role": "canonical-callable-id",
       "interface_candidates": [
         "bailian-payg-cn-hongkong-global/anthropic-messages",
-        "bailian-payg-cn-hongkong-global/openai-chat",
-        "bailian-payg-cn-hongkong-global/openai-responses"
+        "bailian-payg-cn-hongkong-global/openai-chat"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8940,7 +9003,36 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-cn-hongkong-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-cn-hongkong-global",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-cn-hongkong-global/openai-responses"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-payg-cn/decision-model-preview/decision-model-preview/decision",
@@ -9375,13 +9467,16 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Distinct supplier row; no cache, Highspeed or Token Plan parity inferred."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Distinct supplier row; no cache, Highspeed or Token Plan parity inferred. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-bailian-pricing-20261225",
         "source-p0-bailian-release-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "bailian-payg-cn/qwen-3-6-flash/qwen3.6-flash",
@@ -9614,13 +9709,11 @@
         "bailian-payg-cn/anthropic-messages",
         "bailian-payg-cn/anthropic-messages-workspace-beijing",
         "bailian-payg-cn/openai-chat",
-        "bailian-payg-cn/openai-chat-workspace-beijing",
-        "bailian-payg-cn/openai-responses",
-        "bailian-payg-cn/openai-responses-workspace-beijing"
+        "bailian-payg-cn/openai-chat-workspace-beijing"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9630,7 +9723,37 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-cn/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-cn",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-cn/openai-responses",
+        "bailian-payg-cn/openai-responses-workspace-beijing"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-payg-eu-central-1-global/deepseek-v4-1-flash-1214/deepseek-v4.1-flash-1214/openai-chat",
@@ -9681,12 +9804,11 @@
       "upstream_identity_role": "canonical-callable-id",
       "interface_candidates": [
         "bailian-payg-eu-central-1-global/anthropic-messages",
-        "bailian-payg-eu-central-1-global/openai-chat",
-        "bailian-payg-eu-central-1-global/openai-responses"
+        "bailian-payg-eu-central-1-global/openai-chat"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9696,7 +9818,36 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-eu-central-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-eu-central-1-global",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-eu-central-1-global/openai-responses"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-payg-us-east-1-global/deepseek-v4-1-flash-1214/deepseek-v4.1-flash-1214/openai-chat",
@@ -9747,12 +9898,11 @@
       "upstream_identity_role": "canonical-callable-id",
       "interface_candidates": [
         "bailian-payg-us-east-1-global/anthropic-messages",
-        "bailian-payg-us-east-1-global/openai-chat",
-        "bailian-payg-us-east-1-global/openai-responses"
+        "bailian-payg-us-east-1-global/openai-chat"
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9762,7 +9912,36 @@
         "source-p0-bailian-responses-20261225",
         "source-p0-bailian-responses-directory-20261228",
         "source-p0-qwen435-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
+    },
+    {
+      "binding_key": "bailian-payg-us-east-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
+      "product_key": "bailian-payg-us-east-1-global",
+      "model_key": "qwen4-35b-a3b",
+      "upstream_model_id": "qwen4-35b-a3b",
+      "upstream_identity_role": "canonical-callable-id",
+      "interface_candidates": [
+        "bailian-payg-us-east-1-global/openai-responses"
+      ],
+      "availability": {
+        "state": "conditional",
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+      },
+      "protocol_qualification": "runtime-required",
+      "evidence_refs": [
+        "source-p0-bailian-base-20261225",
+        "source-p0-bailian-chat-20261225",
+        "source-p0-bailian-messages-20261228",
+        "source-p0-bailian-responses-20261225",
+        "source-p0-bailian-responses-directory-20261228",
+        "source-p0-qwen435-20261225"
+      ],
+      "capability_overrides": {
+        "context_tokens": 200000
+      }
     },
     {
       "binding_key": "bailian-token-personal-cn-beijing/decision-model/decision-model/system-one",
@@ -10153,14 +10332,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-qwen435-20261225",
         "source-p0-token-credits-20261225",
         "source-p0-token-updates-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "bailian-token-team-cn-beijing/decision-model/decision-model/system-one",
@@ -10732,14 +10914,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-qwen435-20261225",
         "source-p0-token-credits-20261225",
         "source-p0-token-updates-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "claude-bedrock/claude-opus-5-6/global.anthropic.claude-opus-5-6/aws-bedrock-legacy",
@@ -11865,14 +12050,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-minimax-cn-chat-20261225",
         "source-p0-minimax-cn-messages-20261225",
         "source-p0-minimax-cn-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-cn/minimax-m4-highspeed/MiniMax-M4-Highspeed/openai-chat",
@@ -11885,14 +12073,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-minimax-cn-chat-20261225",
         "source-p0-minimax-cn-messages-20261225",
         "source-p0-minimax-cn-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-cn/minimax-m4/MiniMax-M4/anthropic-messages",
@@ -11905,14 +12096,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-minimax-cn-chat-20261225",
         "source-p0-minimax-cn-messages-20261225",
         "source-p0-minimax-cn-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-cn/minimax-m4/MiniMax-M4/openai-chat",
@@ -11925,14 +12119,17 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-minimax-cn-chat-20261225",
         "source-p0-minimax-cn-messages-20261225",
         "source-p0-minimax-cn-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-global/minimax-m2-7/minimax-m2-7",
@@ -12079,7 +12276,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12087,7 +12284,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-global/minimax-m4-highspeed/MiniMax-M4-Highspeed/openai-chat",
@@ -12100,7 +12300,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12108,7 +12308,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-global/minimax-m4/MiniMax-M4/anthropic-messages",
@@ -12121,7 +12324,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12129,7 +12332,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-global/minimax-m4/MiniMax-M4/openai-chat",
@@ -12142,7 +12348,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12150,7 +12356,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-us-partners/minimax-m4-highspeed/MiniMax-M4-Highspeed/anthropic-messages",
@@ -12163,7 +12372,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12171,7 +12380,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-us-partners/minimax-m4-highspeed/MiniMax-M4-Highspeed/openai-chat",
@@ -12184,7 +12396,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12192,7 +12404,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-us-partners/minimax-m4/MiniMax-M4/anthropic-messages",
@@ -12205,7 +12420,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12213,7 +12428,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "minimax-payg-us-partners/minimax-m4/MiniMax-M4/openai-chat",
@@ -12226,7 +12444,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Current documented endpoint only; saved legacy endpoints unchanged. Preserve complete thinking/tool history. No M4 Responses inference from older models. Editable input budget reserves the 32768-token fallback output allowance within the shared window."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -12234,7 +12452,10 @@
         "source-p0-minimax-matrix-20261225",
         "source-p0-minimax-messages-20261225",
         "source-p0-minimax-overview-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 967232
+      }
     },
     {
       "binding_key": "mistral-platform/mistral-large-3/mistral-large-2512",
@@ -12513,7 +12734,10 @@
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-astra63-20261225"
-      ]
+      ],
+      "capability_overrides": {
+        "context_tokens": 922000
+      }
     },
     {
       "binding_key": "openai-platform-global/gpt-6.3-astra/gpt-6.3-astra/openai-responses",
@@ -12531,43 +12755,10 @@
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
         "source-p0-astra63-20261225"
-      ]
-    },
-    {
-      "binding_key": "openrouter-credits-byok/claude-opus-5-6/anthropic/claude-opus-5.6/openai-chat",
-      "product_key": "openrouter-credits-byok",
-      "model_key": "claude-opus-5-6",
-      "upstream_model_id": "anthropic/claude-opus-5.6",
-      "upstream_identity_role": "canonical-callable-id",
-      "interface_candidates": [
-        "openrouter-credits-byok/openai-chat"
       ],
-      "availability": {
-        "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. OpenRouter routing, provider availability, reasoning rendering and retention are independent of the Claude API."
-      },
-      "protocol_qualification": "runtime-required",
-      "evidence_refs": [
-        "source-p0-or-opus56-20261225"
-      ]
-    },
-    {
-      "binding_key": "openrouter-credits-byok/claude-sonnet-5-6/anthropic/claude-sonnet-5.6/openai-chat",
-      "product_key": "openrouter-credits-byok",
-      "model_key": "claude-sonnet-5-6",
-      "upstream_model_id": "anthropic/claude-sonnet-5.6",
-      "upstream_identity_role": "canonical-callable-id",
-      "interface_candidates": [
-        "openrouter-credits-byok/openai-chat"
-      ],
-      "availability": {
-        "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. OpenRouter routing, provider availability, reasoning rendering and retention are independent of the Claude API."
-      },
-      "protocol_qualification": "runtime-required",
-      "evidence_refs": [
-        "source-p0-or-sonnet56-20261225"
-      ]
+      "capability_overrides": {
+        "context_tokens": 922000
+      }
     },
     {
       "binding_key": "openrouter-credits-byok/jev-1.13/typesafe/jev-1.13/decision",

@@ -398,7 +398,7 @@ test('MiniMax China prefill scopes output budgets to the selected current protoc
     if (protocol !== 'responses') {
       for (const id of ['MiniMax-M4', 'MiniMax-M4-Highspeed']) {
         await checkPrefill({ known_models: {}, endpoints: [{ protocol, base_url, request_path, stable_preference: 0 }] },
-          id, 1_000_000, 32_768, discrete(efforts, 'max'));
+          id, 967_232, 32_768, discrete(efforts, 'max'));
       }
     }
     const current = candidates.filter(value => value.upstream_model_id.startsWith('MiniMax-M3'));
@@ -491,7 +491,9 @@ async function checkPrefill(registered, id, context, output, reasoning) {
 
 test('Claude 5.6 Messages and GLM 5.4 declarations retain their own efforts and defaults', async () => {
   for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
-    await checkPrefill(option('anthropic.platform.global.v1'), id, 1_000_000, 128_000,
+    const model = bundle.metadata_catalog.canonical_models.find(m => m.model_key === id);
+    assert.equal(model.context_tokens.value, 1_000_000);
+    await checkPrefill(option('anthropic.platform.global.v1'), id, 872_000, 128_000,
       discrete(efforts, 'medium', 'claude_adaptive_effort'));
   }
   for (const id of ['zhipu.general.cn.v1', 'zhipu.coding-plan.cn.v1', 'zai.general.global.v1', 'zai.coding-plan.global.v1']) {
@@ -532,7 +534,8 @@ test('Bailian PAYG and Token Plan keep model and protocol qualifications separat
       assert.ok(!available.includes('deepseek-flash'));
       await checkPrefill(selected, 'deepseek-v4.1-flash-1214', 200_000, 32_768, discrete(['high', 'max'], 'high'));
       if (id === 'bailian.payg.cn.v1' || endpoint.protocol === 'chat_completions') {
-        await checkPrefill(selected, 'qwen4-35b-a3b', 1_000_000, 32_768, { kind: 'toggle', parameter: 'enable_thinking' });
+        const input = endpoint.protocol === 'responses' ? 200_000 : 967_232;
+        await checkPrefill(selected, 'qwen4-35b-a3b', input, 32_768, { kind: 'toggle', parameter: 'enable_thinking' });
       } else assert.ok(!available.includes('qwen4-35b-a3b'));
       if (endpoint.protocol === 'chat_completions') {
         await checkPrefill(selected, 'glm-5.4', 200_000, 32_768, discrete(['low', 'high', 'max'], 'max'));
@@ -540,6 +543,7 @@ test('Bailian PAYG and Token Plan keep model and protocol qualifications separat
     }
   }
   const qwen = bundle.metadata_catalog.canonical_models.find(model => model.model_key === 'qwen4-35b-a3b');
+  assert.equal(qwen.context_tokens.value, 1_000_000);
   assert.equal(qwen.modalities.video_input, 'conditional');
   assert.deepEqual(qwen.context_variants.map(v => v.tokens), [983_000, 991_000]);
   const responses = bundle.metadata_catalog.endpoint_bindings.find(binding => binding.model_key === qwen.model_key
@@ -548,7 +552,7 @@ test('Bailian PAYG and Token Plan keep model and protocol qualifications separat
   assert.match(responses.availability.condition, /truncate.*80%.*does not support input_video/);
 });
 
-test('MiniMax hosting and OpenRouter select exact wire IDs without cross-protocol fallback', async () => {
+test('MiniMax respects hosting boundaries and OpenRouter Chat cannot offer Messages-only effort', async () => {
   const scoped = (protocol, base_url, request_path) => ({
     known_models: {}, endpoints: [{ protocol, base_url, request_path, stable_preference: 0 }],
   });
@@ -557,14 +561,20 @@ test('MiniMax hosting and OpenRouter select exact wire IDs without cross-protoco
       for (const target of [
         scoped('messages', host + '/anthropic', '/v1/messages'),
         scoped('chat_completions', host + '/v1', '/chat/completions'),
-      ]) await checkPrefill(target, id, 1_000_000, 32_768, discrete(efforts, 'max'));
+      ]) await checkPrefill(target, id, 967_232, 32_768, discrete(efforts, 'max'));
       assert.ok(!ids(null, scoped('responses', host + '/v1', '/responses')).includes(id));
     }
   }
   const openrouter = 'https://openrouter.ai/api/v1';
   for (const id of ['anthropic/claude-opus-5.6', 'anthropic/claude-sonnet-5.6']) {
     const chat = scoped('chat_completions', openrouter, '/chat/completions');
-    assert.ok(ids(null, chat).includes(id));
+    assert.ok(bundle.metadata_catalog.canonical_models.some(m => m.upstream_ids.includes(id)));
+    const { withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
+    const candidates = registeredModelCandidates(chat, bundle.metadata_catalog);
+    assert.ok(!candidates.some(candidate => candidate.upstream_model_id === id));
+    const draft = buildCheckDraft({ provenance: { kind: 'user_configured', configuration_revision: 1 },
+      models: withRegisteredModels([], candidates) });
+    assert.ok(!draft.models.some(model => model.upstream_model_id === id));
     assert.ok(!ids(null, scoped('responses', openrouter, '/responses')).includes(id));
     assert.ok(!ids('anthropic.platform.global.v1').includes(id));
   }

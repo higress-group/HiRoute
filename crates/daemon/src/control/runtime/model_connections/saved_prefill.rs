@@ -355,6 +355,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_recheck_respects_wire_input_budgets_and_preserves_explicit_values() {
+        let catalog = crate::release_catalog::current_fixture_catalog();
+        let metadata = catalog.model_metadata();
+        let openai = "https://api.openai.com/v1";
+        let bailian = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        for (base, protocol, path, id, input, output) in [
+            (
+                openai,
+                UpstreamProtocol::ChatCompletions,
+                "/chat/completions",
+                "gpt-6.3-astra",
+                922_000,
+                128_000,
+            ),
+            (
+                openai,
+                UpstreamProtocol::Responses,
+                "/responses",
+                "gpt-6.3-astra",
+                922_000,
+                128_000,
+            ),
+            (
+                bailian,
+                UpstreamProtocol::ChatCompletions,
+                "/chat/completions",
+                "qwen4-35b-a3b",
+                967_232,
+                32_768,
+            ),
+            (
+                bailian,
+                UpstreamProtocol::Responses,
+                "/responses",
+                "qwen4-35b-a3b",
+                200_000,
+                32_768,
+            ),
+            (
+                "https://api.anthropic.com",
+                UpstreamProtocol::Messages,
+                "/v1/messages",
+                "claude-opus-5-6",
+                872_000,
+                128_000,
+            ),
+        ] {
+            let mut offered = registered_product_candidates(metadata, base, path, protocol)
+                .into_iter()
+                .find(|m| m.upstream_model_id == id)
+                .expect("same-product append declaration");
+            let limits = &mut offered.capabilities;
+            assert_eq!(
+                limits.context_tokens.basis,
+                NativeCandidateFactBasisV1::UserDeclared
+            );
+            assert_eq!(limits.context_tokens.value, Some(input), "{id} {path}");
+            assert_eq!(limits.max_output_tokens.value, Some(output));
+            limits.context_tokens.value = Some(160_000);
+            limits.max_output_tokens.value = Some(8_192);
+            let explicit = offered.clone();
+            fill_unknown_registered_model(&mut offered, metadata, base, path, protocol);
+            assert_eq!(offered, explicit);
+        }
+        let router = registered_product_candidates(
+            metadata,
+            "https://openrouter.ai/api/v1",
+            "/chat/completions",
+            UpstreamProtocol::ChatCompletions,
+        );
+        assert!(!router.iter().any(|m| matches!(
+            m.upstream_model_id.as_str(),
+            "anthropic/claude-opus-5.6" | "anthropic/claude-sonnet-5.6"
+        )));
+    }
+
+    #[test]
     fn saved_token_plan_append_candidates_are_product_scoped_declarations() {
         let catalog = crate::release_catalog::current_fixture_catalog();
         let candidates = registered_product_candidates(
