@@ -1,5 +1,6 @@
 import type { Options } from '../plan-editor';
 import { TrialQuickStart } from '../features/trial/TrialQuickStart';
+import { ModelMetadataDirectory } from '../features/model-feed/ModelMetadataDirectory';
 import { NewModels } from '../features/trial/NewModels';
 import { useTrustSuggestions } from '../features/trust/use-trust-suggestions';
 import { NativeConnectionRecovery } from './NativeConnectionRecovery';
@@ -862,7 +863,11 @@ export function DesktopApp() {
                     ? `已保存接入 · ${home.reads.compute.data.sources.length}`
                     : `Saved connections · ${home.reads.compute.data.sources.length}`}</span>}
                 </div>
-                <button type="button" className="btn btn-quiet" onClick={() => void showModels()}>{language === 'zh' ? '查看模型' : 'View models'}<UiIcon name="chevronRight" /></button>
+                <div>
+                  <ModelMetadataDirectory language={language} management />
+                  <button type="button" className="btn btn-quiet" onClick={() => void openTrial({ inspectOnly: true })}>{language === 'zh' ? '查看试用流程' : 'Inspect trial setup'}<UiIcon name="chevronRight" /></button>
+                  <button type="button" className="btn btn-quiet" onClick={() => void showModels()}>{language === 'zh' ? '查看模型' : 'View models'}<UiIcon name="chevronRight" /></button>
+                </div>
               </header>
             </section>
               <NewModels language={language} active={!trialOpen && page === 'home'} refreshVersion={refreshVersion} browseOnly

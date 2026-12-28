@@ -14,6 +14,43 @@ async function fresh(state, language = 'zh') {
 const writes = () => window.productShell.commands.filter(({command}) => /save_decision|test_decision|cli_entry_(install|remove)|apply_compute|preview_plan_editor/.test(command));
 
 export const interactionConsistencyScenarios = [
+  scenario('desktop.interactions.management-home-models', ['interaction-consistency'], 'Management folds empty announcements into workspace actions without hiding errors or recommendations', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      const actions = () => all('section[aria-labelledby="workspace-models-title"] button');
+      const action = label => actions().find(button => button.textContent === label);
+      c.handlers.model_availability = () => { throw { code: 'UNAVAILABLE' }; };
+      c.remount();
+      await until(() => all('.new-models [role="alert"]').length, 'Model catalog error visible');
+      c.handlers.model_availability = () => ({ featured: [], models: [] });
+      all('.new-models [role="alert"] button')[0].click();
+      await until(() => !all('.new-models').length, 'Empty recommendation section removed');
+      for (const label of [t('查看模型', 'View models'), t('浏览全部模型资料', 'Browse all model information'), t('查看试用流程', 'Inspect trial setup')]) {
+        assert(action(label) && !action(label).disabled, 'Missing workspace action: ' + label);
+      }
+      action(t('浏览全部模型资料', 'Browse all model information')).click();
+      await until(() => all('[role="dialog"]').length, 'Directory opens');
+      all('[role="dialog"] button')[0].click();
+      await until(() => !all('[role="dialog"]').length, 'Directory closes');
+      action(t('查看试用流程', 'Inspect trial setup')).click();
+      await until(() => all('.trial-setup').length, 'Trial inspection opens');
+
+      const model = { model_configuration_id: 'example', display_name: 'Example', binding_ids: [], origin: { kind: 'embedded' }, availability: { kind: 'needs_connection' }, facts: null };
+      c.handlers.model_availability = () => ({ models: [model], featured: [{
+        id: 'news', kind: 'new_model', model_configuration_id: 'example', included_on: '2026-12-01',
+        headline: { zh: '推荐示例', en: 'Featured example' }, note: { zh: '', en: '' },
+      }] });
+      c.remount();
+      await until(() => all('.new-model-card h3')[0]?.textContent === t('推荐示例', 'Featured example'), 'Recommendation visible');
+      assert(all('#new-models-title')[0]?.textContent === t('新模型', 'New models'), 'Populated section title missing');
+      action(t('查看模型', 'View models')).click();
+      await until(() => all('.models-feature').length, 'Models open');
+    }
+  }),
   scenario('desktop.interactions.management-model-summary', ['interaction-consistency', 'model-connections'], 'Management hides missing runtime details but retains model and connection failures', async () => {
     if (window.fixtureTransport !== 'console') return;
     const c = window.productShell;

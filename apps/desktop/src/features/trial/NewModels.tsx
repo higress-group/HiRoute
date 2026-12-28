@@ -5,7 +5,6 @@ import type { Plan } from '../../plan-editor';
 import type { DesktopSnapshot } from '../../product/home-projections';
 import { Disclosure, UiIcon } from '../../ui';
 import type { AvailableModel, ModelAvailabilityResult } from '../model-feed/types';
-import { ModelMetadataDirectory } from '../model-feed/ModelMetadataDirectory';
 import { FeedDisclosure } from '../model-feed/FeedDisclosure';
 import { factTags, modelSubtitle, rollingIdentity, shortDate } from '../model-feed/presentation';
 import { modelAnnouncements } from '../model-feed/announcements';
@@ -69,23 +68,22 @@ export function NewModels(props: NewModelsProps) {
         ? t('需要接入', 'Connection needed') : t('目录资料 · 接入未核实', 'Catalog information · connection unverified') }
       : configuration;
   }
-  return <section className="new-models" aria-labelledby="new-models-title">
-    <header className="home-section-head">
+  const showHeading = !!workstation || entries.length > 0 || error;
+  const showSource = props.browseOnly && (entries.length > 0 || data?.models.some(model => model.origin.kind === 'feed'));
+  if (!showHeading && data && !showSource && !configuring) return null;
+  return <section className="new-models" aria-labelledby={showHeading ? 'new-models-title' : undefined}>
+    {showHeading && <header className="home-section-head">
       <div><h2 id="new-models-title">{t('新模型', 'New models')}</h2>
         {workstation && fromFeed && <span>{t('由 hiroute.ai 维护 · 内容已校验', 'Maintained by hiroute.ai · Content validated')}</span>}
       </div>
-      {props.browseOnly && <div>
-        <ModelMetadataDirectory language={language} management />
-        {props.onTry && <button type="button" className="btn btn-quiet" onClick={() => void props.onTry?.({})}>{t('查看试用流程', 'Inspect trial setup')}<UiIcon name="chevronRight" /></button>}
-      </div>}
       {workstation && <button className="btn btn-quiet" disabled={error || !data} onClick={() => void workstation.onTry({})}>{t('试用其他模型', 'Try another model')}<UiIcon name="chevronRight" /></button>}
-    </header>
+    </header>}
     {!workstation && !data && !error && <p className="field-help" role="status">{t('正在读取新模型…', 'Loading new models…')}</p>}
     {error && <div className="callout warn" role="alert"><span>{workstation
       ? t('模型目录暂时无法刷新，请重试后开始试用。', 'The model catalog could not refresh. Retry before starting a trial.')
       : t('暂时无法读取新模型。', 'New model information is temporarily unavailable.')}</span><button className="btn" onClick={() => setRetry(n => n + 1)}>{t('重试', 'Retry')}</button></div>}
     {workstation && !!data && fromFeed && <FeedDisclosure language={language} mutable={mutable} />}
-    {props.browseOnly && (entries.length > 0 || data?.models.some(model => model.origin.kind === 'feed')) && <TrialFeedDisclosure language={language} />}
+    {showSource && <TrialFeedDisclosure language={language} />}
     {entries.length > 0 && <div className="new-model-grid">{entries.map(({ key, model, kind, headline, note, includedOn }) => {
       const plansUsing = usedBy(model);
       const [planUsing] = plansUsing;
