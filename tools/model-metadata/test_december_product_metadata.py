@@ -25,6 +25,26 @@ class DecemberMetadataTests(unittest.TestCase):
         self.assertEqual((price['currency'], price['unit']), (currency, 'per-1m-tokens'))
         return {s['schedule_key']: s for s in price['schedules']}
 
+    def test_qwen_shared_prefill_is_separate_from_provider_mode_limits(self):
+        model = self.models['qwen4-35b-a3b']
+        self.assertEqual(model['context_tokens']['value'], 1_000_000)
+        self.assertEqual({v['tokens']: v['condition'] for v in model['context_variants']}, {
+            983_000: 'thinking input maximum; shared total 1000000; output maximum 256000',
+            991_000: 'non-thinking input maximum; shared total 1000000; output maximum 128000',
+        })
+        bindings = [b for b in self.bindings if b['model_key'] == model['model_key']]
+        self.assertEqual(len(bindings), 14)
+        for binding in bindings:
+            with self.subTest(interfaces=binding['interface_candidates']):
+                self.assertEqual(binding['capability_overrides']['context_tokens'], 200_000)
+                self.assertEqual(binding['availability']['state'], 'conditional')
+                self.assertEqual(binding['protocol_qualification'], 'runtime-required')
+                note = binding['availability']['condition']
+                self.assertIn('editable 200000-token input fallback', note)
+                if any('/openai-responses' in key for key in binding['interface_candidates']):
+                    self.assertRegex(note, r'truncate.*80%.*does not support input_video')
+                    self.assertIn('PDF and explicit caching require separate passthrough checks', note)
+
     def test_astra_total_input_includes_cache_and_writes_replace_input(self):
         rows = self.rows('openai-platform-global', 'gpt-6.3-astra', 'USD')
         self.assertEqual(len(rows), 18)

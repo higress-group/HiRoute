@@ -3,9 +3,9 @@
   "source_bundle": "assets/model-data/current/rating-seed.json",
   "source_bytes_digest": "sha256:2f3b02526a9263e756c3a94e4d74336aca36724abd984fbec4a0a89833619b9f",
   "metadata_catalog": "assets/model-data/current/inputs/metadata-catalog.json",
-  "metadata_catalog_bytes_digest": "sha256:0e7df07a5da10e5a90787af3eeaea2eba477fff1c6b006f8617b2908660d2482",
+  "metadata_catalog_bytes_digest": "sha256:172252f3303e7943e40aa60fefdef2d4369130975f47e0bf0e0d5dfb266f969f",
   "client_discovery_runs": "assets/model-data/current/inputs/client-discovery-runs.json",
-  "client_discovery_runs_bytes_digest": "sha256:a8faf647df3f7aca0dbbbddba132eb9000e3e478fc1f59ca853894044a221035",
+  "client_discovery_runs_bytes_digest": "sha256:a51dea1f50c8300163a651f921e1eb87f32ee59d55f85405450d519a5eac57f1",
   "snapshot_version": "hiroute-20260913/current-1",
   "method_revision": "preserved-explicit-native/v1",
   "evidence": {

@@ -9464,12 +9464,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-ap-northeast-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -9493,7 +9493,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-ap-northeast-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -9568,12 +9568,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-ap-southeast-1-international/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -9597,7 +9597,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-ap-southeast-1-international/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -9672,12 +9672,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-cn-hongkong-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -9701,7 +9701,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-cn-hongkong-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -10499,12 +10499,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-cn/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -10530,7 +10530,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-cn/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -10606,12 +10606,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-eu-central-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -10635,7 +10635,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-eu-central-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -10710,12 +10710,12 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-us-east-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-bailian-base-20261225",
@@ -10739,7 +10739,7 @@
         },
         {
           "availability": {
-            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit.",
+            "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-payg-us-east-1-global/qwen4-35b-a3b/qwen4-35b-a3b/openai-responses",
@@ -11207,12 +11207,12 @@
         },
         {
           "availability": {
-            "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-token-personal-cn-beijing/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-qwen435-20261225",
@@ -11887,12 +11887,12 @@
         },
         {
           "availability": {
-            "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window.",
+            "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit.",
             "state": "conditional"
           },
           "binding_key": "bailian-token-team-cn-beijing/qwen4-35b-a3b/qwen4-35b-a3b/openai-chat",
           "capability_overrides": {
-            "context_tokens": 967232
+            "context_tokens": 200000
           },
           "evidence_refs": [
             "source-p0-qwen435-20261225",
@@ -111396,7 +111396,7 @@
         }
       ],
       "schema": "hiroute.model-metadata-catalog/v1",
-      "source_catalog_digest": "sha256:bf7bb1ee6ece9bf6086ca941593d352cdbab8532d5fd1b47b37cfa084f725d24"
+      "source_catalog_digest": "sha256:af2451770b938598ac8881de0667251ef1d519946aabcdadc0df61c4f4af46c6"
     },
     "rating_snapshot": {
       "digest": "sha256:382baa606816d0b75733c110306408068f2ce6a99faff9f07fc1a02c4b2e487e",
@@ -113749,7 +113749,7 @@
     "schema": "hiroute.release-model-data/v2"
   },
   "official_model_data": {
-    "data_revision": 27,
+    "data_revision": 28,
     "pricing_facts": [
       {
         "pricing_key": "anthropic-platform/claude-fable-5-2/claude-fable-5-2",

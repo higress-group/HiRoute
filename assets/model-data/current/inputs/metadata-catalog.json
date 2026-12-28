@@ -8805,7 +8805,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8817,7 +8817,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -8831,7 +8831,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8899,7 +8899,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8911,7 +8911,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -8925,7 +8925,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -8993,7 +8993,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9005,7 +9005,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -9019,7 +9019,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9713,7 +9713,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9725,7 +9725,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -9740,7 +9740,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9808,7 +9808,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9820,7 +9820,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -9834,7 +9834,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9902,7 +9902,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. PDF, video and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -9914,7 +9914,7 @@
         "source-p0-qwen435-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -9928,7 +9928,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Use the existing conservative 200000-token input fallback for this interface. It is not a provider limit."
+        "condition": "General PAYG directory only. Requires regional and protocol qualification. The shared window is not an intact wire input guarantee. Responses can truncate above roughly 80% of context and does not support input_video for this model. PDF and explicit caching require separate passthrough checks. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -10332,7 +10332,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -10341,7 +10341,7 @@
         "source-p0-token-updates-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {
@@ -10914,7 +10914,7 @@
       ],
       "availability": {
         "state": "conditional",
-        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Editable input stays below both mode limits and reserves the 32768-token fallback output allowance within the shared window."
+        "condition": "Documentation only; account, region, entitlement and exact protocol require runtime qualification. Mode-specific shared token budgets; no precise mode-independent output ceiling. Token Plan membership does not imply PAYG rates. Native prefill uses an editable 200000-token input fallback shared across protocols. It is not a provider limit."
       },
       "protocol_qualification": "runtime-required",
       "evidence_refs": [
@@ -10923,7 +10923,7 @@
         "source-p0-token-updates-20261225"
       ],
       "capability_overrides": {
-        "context_tokens": 967232
+        "context_tokens": 200000
       }
     },
     {

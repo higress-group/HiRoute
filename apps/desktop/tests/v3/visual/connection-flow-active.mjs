@@ -133,6 +133,28 @@ try {
     assert.equal(trace.registered.length, 1);
     assert.ok(await evaluate(client, `Array.from(document.querySelectorAll('.modal-foot button')).find(item=>item.textContent==='保存连接').disabled`));
   });
+  await run('Bailian PAYG keeps the shared Qwen prefill when switching primary protocol', async () => {
+    await open('kind=custom&options=one-bailian&current_metadata=1');
+    await click('summary', '使用接入资料预填（可选）展开');
+    await field('接入资料预填（可选）', 'template:bailian.payg.cn.v1');
+    for (const protocol of ['chat_completions', 'responses', 'messages']) {
+      if (protocol !== 'chat_completions') {
+        await click('.modal-foot button', '返回');
+        await field('协议', protocol);
+      }
+      await field('API Key', 'fixture-key-a');
+      await click('.modal-foot button', '检查并继续');
+      await waitFor(client, `Boolean(document.querySelector('.model-selection'))`);
+      const draft = await evaluate(client, 'window.connectionFlowTrace.checks.at(-1).draft');
+      assert.equal(draft.display_template_id, 'bailian.payg.cn.v1');
+      assert.equal(draft.protocol, protocol);
+      assert.deepEqual([draft.protocol, ...draft.additional_endpoints.map(e => e.protocol)].sort(),
+        ['chat_completions', 'messages', 'responses']);
+      const qwen = draft.models.filter(model => model.upstream_model_id === 'qwen4-35b-a3b');
+      assert.equal(qwen.length, 1);
+      assert.deepEqual(qwen[0].capabilities.context_tokens, { value: 200_000, basis: 'user_declared' });
+    }
+  });
   await run('custom no-auth and manual model declarations remain usable', async () => {
     await open('kind=custom');
     await field('连接名称', '团队 HTTP 模型'); await field('Base URL', 'http://192.0.2.10:51234/v1');

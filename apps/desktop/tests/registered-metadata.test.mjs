@@ -524,6 +524,32 @@ test('direct rolling Flash and saved Bailian snapshots keep separate identities 
   }
 });
 
+test('the complete Bailian PAYG template shares one editable Qwen input budget in Check', async () => {
+  const { withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
+  const registered = option('bailian.payg.cn.v1');
+  const candidates = registeredModelCandidates(registered, bundle.metadata_catalog);
+  const models = withRegisteredModels([], candidates);
+  const [primary, ...additional_endpoints] = [...registered.endpoints]
+    .sort((a, b) => a.stable_preference - b.stable_preference);
+  assert.equal(primary.protocol, 'chat_completions');
+  const check = declarations => {
+    const draft = buildCheckDraft({ ...primary, additional_endpoints, models: declarations,
+      display_template_id: registered.connection_option_id,
+      provenance: { kind: 'user_configured', configuration_revision: 1 } });
+    assert.deepEqual(draft.additional_endpoints.map(e => e.protocol).sort(), ['messages', 'responses']);
+    const qwen = draft.models.filter(model => model.upstream_model_id === 'qwen4-35b-a3b');
+    assert.equal(qwen.length, 1);
+    return qwen[0].capabilities;
+  };
+  const prefill = check(models);
+  assert.deepEqual(prefill.context_tokens, { value: 200_000, basis: 'user_declared' });
+  assert.deepEqual(prefill.max_output_tokens, { value: 32_768, basis: 'user_declared' });
+  const manual = { ...prefill, context_tokens: { value: 420_000, basis: 'user_declared' } };
+  const edited = models.map(model => model.upstream_model_id === 'qwen4-35b-a3b'
+    ? { ...model, capabilities: manual } : model);
+  assert.deepEqual(check(withRegisteredModels(edited, candidates)), manual);
+});
+
 test('Bailian PAYG and Token Plan keep model and protocol qualifications separate in Check', async () => {
   for (const id of ['bailian.payg.cn.v1', 'bailian.token-plan.cn.v1']) {
     const registered = option(id);
@@ -534,8 +560,7 @@ test('Bailian PAYG and Token Plan keep model and protocol qualifications separat
       assert.ok(!available.includes('deepseek-flash'));
       await checkPrefill(selected, 'deepseek-v4.1-flash-1214', 200_000, 32_768, discrete(['high', 'max'], 'high'));
       if (id === 'bailian.payg.cn.v1' || endpoint.protocol === 'chat_completions') {
-        const input = endpoint.protocol === 'responses' ? 200_000 : 967_232;
-        await checkPrefill(selected, 'qwen4-35b-a3b', input, 32_768, { kind: 'toggle', parameter: 'enable_thinking' });
+        await checkPrefill(selected, 'qwen4-35b-a3b', 200_000, 32_768, { kind: 'toggle', parameter: 'enable_thinking' });
       } else assert.ok(!available.includes('qwen4-35b-a3b'));
       if (endpoint.protocol === 'chat_completions') {
         await checkPrefill(selected, 'glm-5.4', 200_000, 32_768, discrete(['low', 'high', 'max'], 'max'));
