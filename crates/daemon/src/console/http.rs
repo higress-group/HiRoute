@@ -287,6 +287,7 @@ async fn checked(
     }
     let capture_command = ContentCaptureCommand::from_path(endpoint);
     let storage_command = super::capture_storage::Command::from_path(endpoint);
+    let gateway_instances = endpoint == "/workspace/gateway-instances/read";
     let upstream_attempts = endpoint == "/workspace/upstream-capture/attempts";
     let command = endpoint
         .strip_prefix("/command/")
@@ -295,6 +296,7 @@ async fn checked(
     if capture_command.is_none()
         && storage_command.is_none()
         && command.is_none()
+        && !gateway_instances
         && !upstream_attempts
     {
         return Err((StatusCode::NOT_FOUND, "COMMAND_UNKNOWN"));
@@ -327,6 +329,11 @@ async fn checked(
         let value = command
             .execute(server.clone(), identity, context, &context_id, &bytes)
             .await?;
+        return Ok(json_reply(StatusCode::OK, value));
+    }
+    if gateway_instances {
+        let value =
+            super::gateway_instances::read(server.clone(), identity, context, &bytes).await?;
         return Ok(json_reply(StatusCode::OK, value));
     }
     if upstream_attempts {

@@ -281,6 +281,20 @@ fn workspace_capture_requires_console_owner_context_and_management_role() {
     let (status, failure) = fixture.request(PRIMARY, "POST", set, &contextual, input());
     assert_eq!(status, 403);
     assert_eq!(failure["code"], "CONTENT_CAPTURE_DENIED");
+    let path = "/api/console/v1/workspace/gateway-instances/read";
+    for (headers, body, expected) in [
+        (headers, json!({}), 401),
+        (&authenticated, json!({}), 400),
+        (&contextual, json!({"workspace_id":"other"}), 400),
+        (&contextual, json!({}), 403),
+    ] {
+        assert_eq!(
+            fixture
+                .request(PRIMARY, "POST", path, headers, Some(body))
+                .0,
+            expected
+        );
+    }
     for (action, input) in [
         ("read", json!({})),
         (

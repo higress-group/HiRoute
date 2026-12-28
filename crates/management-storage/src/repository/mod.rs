@@ -10,6 +10,8 @@ mod decisions;
 mod effects;
 pub mod employee_grant;
 pub mod key_budget_query;
+mod gateway_instances;
+pub use gateway_instances::GatewayInstances;
 mod operations;
 mod publication;
 mod queries;

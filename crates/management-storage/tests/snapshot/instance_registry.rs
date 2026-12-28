@@ -54,6 +54,8 @@ fn real_pg_sync_reply_commits_instance_fence_confirmation_and_server_contact_tog
         .unwrap();
     let first_version = publish(&store, 1000);
     assert_eq!(visible(&fixture, &workspace), json!([]));
+    let instances = || serde_json::to_value(repository.gateway_instances().unwrap()).unwrap();
+    assert_eq!(instances(), json!({"instances": [], "truncated": false}));
 
     let mut original = request(&workspace, "original-process");
     let reply = store
@@ -157,7 +159,15 @@ fn real_pg_sync_reply_commits_instance_fence_confirmation_and_server_contact_tog
         .sync_reply(&restarted, "replacement-uid", 1950, 500, 2)
         .unwrap();
     assert_eq!(visible(&fixture, &workspace)[0]["confirmed_revision"], 1);
-    restarted.confirmed_version = Some(second_version);
+    let lagging = instances();
+    assert_eq!(lagging["instances"].as_array().unwrap().len(), 1);
+    let row = &lagging["instances"][0];
+    assert_eq!(row["target"]["revision"], "2");
+    assert_eq!(row["confirmed"]["revision"], "1");
+    assert_eq!(row["target"]["controlEpoch"], epoch);
+    assert_eq!(row["contact"], "recent");
+    assert!(row.get("pod_uid").is_none());
+    restarted.confirmed_version = Some(second_version.clone());
     store
         .sync_reply(&restarted, "replacement-uid", 2000, 500, 2)
         .unwrap();
@@ -190,6 +200,27 @@ fn real_pg_sync_reply_commits_instance_fence_confirmation_and_server_contact_tog
             .is_ok()
     );
     assert_eq!(reopened.initialize_workspace().unwrap(), epoch);
+    let mut peer = request(&workspace, "peer-process");
+    let identity = peer.instance.as_mut().unwrap();
+    identity.pod_name = "gateway-1".into();
+    identity.pod_uid = "peer-uid".into();
+    store.sync_reply(&peer, "peer-uid", 2200, 500, 2).unwrap();
+    peer.rejected_version = Some(second_version);
+    peer.rejection_reason = v1::RejectionReason::UnsupportedSchema as i32;
+    store.sync_reply(&peer, "peer-uid", 2250, 500, 2).unwrap();
+    let observed = instances();
+    let rows = observed["instances"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["target"], rows[0]["confirmed"]);
+    assert_eq!(rows[1]["instance"], "gateway-system/gateway-1");
+    assert_eq!(rows[1]["rejected"], rows[1]["target"]);
+    assert_eq!(rows[1]["rejectionReason"], "UNSUPPORTED_SCHEMA");
+    assert!(rows[1]["confirmed"].is_null());
+    let other = repository.for_workspace(common::workspace());
+    assert_eq!(
+        serde_json::to_value(other.gateway_instances().unwrap()).unwrap()["instances"],
+        json!([])
+    );
     fixture.evidence("snapshot-instance-registry.json", &json!({
         "status":"passed", "scope":"actual T07 sync_reply transaction; authenticated native product qualification remains separate",
         "server_contact":true, "lease_clock_preserved":true, "late_confirmation_rejected":true,

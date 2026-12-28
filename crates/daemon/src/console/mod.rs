@@ -5,6 +5,7 @@ pub(crate) mod authority;
 mod capture_storage;
 mod content_capture;
 mod contexts;
+mod gateway_instances;
 pub mod control;
 mod host_settings;
 mod http;
