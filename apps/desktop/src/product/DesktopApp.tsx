@@ -53,6 +53,8 @@ import {
 } from './home-projections';
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
+import { GatewayClusterPage } from '../features/GatewayClusterPage';
+import { canViewGatewayCluster } from '../features/gateway-cluster';
 import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
 import { useDesktopHome } from './use-desktop-home';
@@ -72,7 +74,7 @@ import {
   type OperationPresentation,
 } from './operation-feedback';
 
-type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'gateway' | 'settings';
+type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'gateway' | 'cluster' | 'settings';
 
 type ModelIntent = {
   key: string;
@@ -185,7 +187,7 @@ export function DesktopApp() {
 
   const text = language === 'zh'
     ? {
-        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', gateway: '网关配置', settings: '设置' },
+        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', gateway: '网关配置', cluster: '网关集群', settings: '设置' },
         settings: '设置', refresh: '刷新实际状态', close: '关闭',
         serviceReady: management ? '管理服务可用' : '本机服务可用', serviceReadOnly: '只读连接', serviceUnavailable: management ? '管理服务不可用' : '本机服务不可用', serviceUnknown: '状态待核实',
         checkingRole: '正在读取服务角色…',
@@ -195,7 +197,7 @@ export function DesktopApp() {
         nativeThemeError: '内容主题已切换，但原生窗口外观暂时无法同步。',
       }
     : {
-        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', gateway: 'Gateway configuration', settings: 'Settings' },
+        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', gateway: 'Gateway configuration', cluster: 'Gateway cluster', settings: 'Settings' },
         settings: 'Settings', refresh: 'Refresh actual state', close: 'Close',
         serviceReady: management ? 'Management service available' : 'Local service ready', serviceReadOnly: 'Read-only connection', serviceUnavailable: management ? 'Management service unavailable' : 'Local service unavailable', serviceUnknown: 'Status unverified',
         checkingRole: 'Reading service role…',
@@ -213,6 +215,12 @@ export function DesktopApp() {
     { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
   ];
 
+  const showGatewayCluster = canViewGatewayCluster(
+    home.desktopSnapshot?.service.daemon_role, host.host, mutationAllowed && !observationConnectionLost,
+  );
+  if (showGatewayCluster) {
+    navigation.push({ id: 'cluster', label: text.pages.cluster, icon: 'activity' });
+  }
   if (showGatewayConfiguration) {
     navigation.push({ id: 'gateway', label: text.pages.gateway, icon: 'plug' });
   }
@@ -409,6 +417,11 @@ export function DesktopApp() {
     setTrialModelsOpen(false); setTrialIntent(null);
     return true;
   }
+
+  // A refresh invalidates the previous authority until the new snapshot arrives.
+  useEffect(() => {
+    if (page === 'cluster' && !showGatewayCluster && home.reads.service.status !== 'loading') setPage('home');
+  }, [page, showGatewayCluster, home.reads.service.status]);
 
   async function navigate(id: string) {
     if (!navigation.some(item => item.id === id)) return;
@@ -986,6 +999,10 @@ export function DesktopApp() {
             language={language}
             onOpenAgents={() => void openPageSafely('agents')}
           />}</div>}
+        {!trialOpen && page === 'cluster' && <div>{showGatewayCluster
+          ? <GatewayClusterPage title={text.pages.cluster} language={language} view={{ state: 'disconnected' }} />
+          : <p role="status">{text.checkingRole}</p>}
+        </div>}
         {!trialOpen && page === 'gateway' && <div>
           <ProductPage title={text.pages.gateway} className="settings-page">
             <div className="settings-wrap">{showGatewayConfiguration

@@ -1,0 +1,31 @@
+.gateway-cluster .surface {
+  max-width: 980px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.gateway-cluster :is(h2, h3, ul, dd) { margin: 0; }
+.gateway-cluster ul { padding: 0; list-style: none; }
+.gateway-cluster li { padding: 16px 18px; border-top: 1px solid var(--divider); }
+.gateway-cluster li header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.gateway-cluster h3 { font-size: calc(15px * var(--hr-text-scale)); }
+.gateway-cluster .surface > p { margin: 0; padding: 12px 18px; }
+.gateway-cluster .muted,
+.gateway-cluster dt,
+.gateway-cluster .gateway-rejection { font-size: calc(13px * var(--hr-text-scale)); }
+.gateway-cluster .gateway-rejection { margin: 10px 0 0; color: var(--red); }
+.gateway-cluster dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 12px 20px;
+  margin: 12px 0 0;
+  font-size: calc(14px * var(--hr-text-scale));
+}
+.gateway-cluster dt { color: var(--text-muted); }
+.gateway-cluster dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

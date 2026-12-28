@@ -125,6 +125,31 @@ export const interactionConsistencyScenarios = [
       assert(!c.commands.some(({command}) => /^(apply_|save_|preview_compute_save)/.test(command)), 'Review submitted changes');
     }
   }),
+  scenario('desktop.interactions.gateway-cluster', ['interaction-consistency'], 'Gateway cluster requires a trusted management console throughout navigation', async () => {
+    const c = window.productShell;
+    for (const language of ['zh', 'en']) {
+      const label = language === 'zh' ? '网关集群' : 'Gateway cluster';
+      const entry = () => all('.nav button').find(button => button.getAttribute('aria-label') === label);
+      await seedInteractionAudit(c, { state: 'home', language });
+      await until(() => all('.sidebar-health .good').length, 'Ready workstation');
+      assert(!entry(), 'Workstation exposed the cluster');
+      c.desktop.service.daemon_role = 'management';
+      c.remount();
+      await until(() => all('.sidebar-health .good').length, 'Ready management service');
+      if (window.fixtureTransport !== 'console') {
+        assert(!entry(), 'Native host exposed the cluster');
+        continue;
+      }
+      await until(entry, 'Cluster entry');
+      entry().click();
+      await until(() => all('.gateway-cluster [role="status"]').length, 'Disconnected cluster view');
+      assert(!all('.gateway-cluster li, .gateway-cluster button').length, 'Unexpected instance data or actions');
+      c.desktop.trusted_authority = false;
+      window.dispatchEvent(new Event('focus'));
+      await until(() => !entry() && !all('.gateway-cluster').length && all('.home-wrap').length,
+        'Refreshed authority did not revoke cluster access');
+    }
+  }),
   scenario('desktop.interactions.workspace-content-capture', ['interaction-consistency'], 'Management saves policy once and distinguishes persistence from Gateway application', async () => {
     if (window.fixtureTransport !== 'console') return;
     const c = window.productShell;
