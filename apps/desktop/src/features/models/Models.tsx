@@ -454,10 +454,17 @@ export function Models(props: Props) {
             const itemClusterStatus = workstationModelTools ? undefined : managementStatus(item.source, item.model);
             const product = view === 'connections' ? connectionName(item.source.connection_identity?.connection_option_id, props.language, item.source.connection_identity?.product_label ?? '') : '';
             const showProduct = workstationModelTools || (product && product !== item.source.display_name);
+            const showMeta = workstationModelTools || view === 'connections';
+            const meta = view === 'connections'
+              ? `${showProduct ? product + ' · ' : ''}${item.source.models.length} ${text('个模型', 'models')}`
+              : `${connectionLabel(item.source, props.language)}${duplicateName(item.source) ? ` · ${item.source.source_id.slice(-8)}` : ''}`;
             const itemStatus = itemClusterStatus?.value ?? modelAvailability(item.source, item.model);
-            return <button ref={active ? activeRow : undefined} className={`list-row${active ? ' active' : ''}`} key={item.model?.binding_id ?? item.source.source_id} disabled={networkDirty} aria-current={active ? 'page' : undefined} onClick={() => selectEntry(item.source, item.model)}>
+            return <button ref={active ? activeRow : undefined} className={`list-row${active ? ' active' : ''}`} key={item.model?.binding_id ?? item.source.source_id} disabled={networkDirty} aria-current={active ? 'page' : undefined} aria-description={showMeta ? undefined : meta} onClick={() => selectEntry(item.source, item.model)}>
               <ProviderIcon optionId={item.source.display_template_id ?? item.source.connection_identity?.connection_option_id} language={props.language} />
-              <span className="row-main"><span className="row-title">{item.model?.display_name || nameLabel(item.source)}</span><span className="row-meta">{view === 'connections' ? `${showProduct ? product + ' · ' : ''}${item.source.models.length} ${text('个模型', 'models')}` : `${connectionLabel(item.source, props.language)}${duplicateName(item.source) ? ` · ${item.source.source_id.slice(-8)}` : ''}`}</span></span>
+              <span className="row-main">
+                <span className="row-title">{item.model?.display_name || nameLabel(item.source)}</span>
+                {showMeta && <span className="row-meta">{meta}</span>}
+              </span>
               <StatusBadge value={itemStatus} reason={itemClusterStatus ? itemClusterStatus.reason : item.model?.presentation?.reason_code} subscription={sourceAccess(item.source) === 'subscription'} cluster={Boolean(itemClusterStatus)} compact language={props.language} />
             </button>;
           })}

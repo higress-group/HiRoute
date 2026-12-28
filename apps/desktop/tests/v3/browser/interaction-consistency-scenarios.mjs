@@ -40,7 +40,8 @@ export const interactionConsistencyScenarios = [
         await until(() => !previous?.isConnected && all('.sidebar-health .good').length, 'Management ready');
         all('.nav button').find(node => node.getAttribute('aria-label') === t('模型', 'Models')).click();
         await until(row, 'Model list');
-        assert(row().querySelector('.row-meta')?.textContent === source.display_name, 'Missing connection discriminator');
+        assert(!row().querySelector('.row-meta') && !row().innerText.includes(source.display_name), 'Connection subtitle repeated under model');
+        assert(row().getAttribute('aria-description') === source.display_name, 'Missing accessible connection description');
         if (model.presentation.availability === 'unknown' && source.state === 'ready') {
           assert(!row().innerText.includes(t('配置已保存', 'Configuration saved')), 'Saved label repeated in list');
           assert(!row().querySelector('.badge'), 'Unknown list badge');
@@ -49,6 +50,7 @@ export const interactionConsistencyScenarios = [
         await until(() => hero()?.textContent.includes(model.display_name), 'Model details');
       };
       await open();
+      assert(all('.models-feature .detail-section').some(section => section.innerText.includes(source.display_name)), 'Connection missing from details');
       assert(hero().innerText.trim() === model.display_name, 'Unexpected configuration or runtime placeholder in the header');
       assert(!all('.models-feature .model-origin-details').length, 'Missing metadata displayed as an effective status');
       assert(control('.models-feature button', t('查看路由候选', 'Review routing candidates')), 'Unknown model treated as available');
