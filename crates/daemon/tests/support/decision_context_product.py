@@ -204,6 +204,28 @@ def run(repository):
         assert service['context']['resolved']['request_source'] == 'fallback', service
         assert service['context']['resolved']['request_window_tokens'] == 32000, service
         assert not data('decision connections list')['services'], 'Dry run saved a connection'
+
+        # Persist a historical declaration on loopback. A name edit must not
+        # reapply the provider preset or replace a custom endpoint or window.
+        saved_id = 'decision/plan-history'
+        saved = save_preview(data(f'decision connections apply --id {saved_id} --name Historical'
+                                  f' --provider bailian-token-plan --source {source_id}'
+                                  f' --endpoint {endpoint} --model decision-model-preview'
+                                  ' --context-window-tokens 65536'), 'plan-history-create')
+        rename = data(f'decision connections apply --id {saved_id} --name Renamed')
+        proposed = rename['normalized_spec']['desired_state']['change']['service']
+        assert proposed['connection'] == saved['connection'], proposed
+        assert proposed['context'] == saved['context'], proposed
+        assert proposed['connection']['model'] == 'decision-model-preview'
+        change = data(f'decision connections apply --id {saved_id} --model decision-model')
+        next_service = change['normalized_spec']['desired_state']['change']['service']
+        assert next_service['revision'] == saved['revision'] + 1
+        assert next_service['connection']['model'] == 'decision-model'
+        retained = next(v for v in data('decision connections list')['services'] if v['service']['id'] == saved_id)
+        assert retained['service'] == saved
+        delete_connection(saved_id, 'plan-history-delete')
+        assert not Endpoint.requests, 'Editing a saved preset contacted the provider'
+
         for codec in ('system_one', 'openai_decisions'):
             id = 'decision/context-' + codec
             command = f'decision connections apply --id {id} --name Context --provider compatible --model fixture --endpoint {endpoint} --wire-protocol {codec}'

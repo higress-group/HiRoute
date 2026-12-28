@@ -525,6 +525,28 @@ test('Bailian PAYG and Token Plan keep model and protocol qualifications separat
   assert.match(responses.availability.condition, /truncate.*80%.*does not support input_video/);
 });
 
+test('MiniMax hosting and OpenRouter select exact wire IDs without cross-protocol fallback', async () => {
+  const scoped = (protocol, base_url, request_path) => ({
+    known_models: {}, endpoints: [{ protocol, base_url, request_path, stable_preference: 0 }],
+  });
+  for (const host of ['https://api.minimax.io', 'https://api-us.minimax.io']) {
+    for (const id of ['MiniMax-M4', 'MiniMax-M4-Highspeed']) {
+      for (const target of [
+        scoped('messages', host + '/anthropic', '/v1/messages'),
+        scoped('chat_completions', host + '/v1', '/chat/completions'),
+      ]) await checkPrefill(target, id, 1_000_000, 32_768, discrete(efforts, 'max'));
+      assert.ok(!ids(null, scoped('responses', host + '/v1', '/responses')).includes(id));
+    }
+  }
+  const openrouter = 'https://openrouter.ai/api/v1';
+  for (const id of ['anthropic/claude-opus-5.6', 'anthropic/claude-sonnet-5.6']) {
+    const chat = scoped('chat_completions', openrouter, '/chat/completions');
+    assert.ok(ids(null, chat).includes(id));
+    assert.ok(!ids(null, scoped('responses', openrouter, '/responses')).includes(id));
+    assert.ok(!ids('anthropic.platform.global.v1').includes(id));
+  }
+});
+
 test('blocked direct IDs disappear from new connections while saved declarations survive Check', async () => {
   const { blankModel, withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
   for (const [connection, removed] of [

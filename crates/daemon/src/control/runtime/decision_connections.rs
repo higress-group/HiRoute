@@ -251,6 +251,23 @@ fn preset_for_host(host: &str) -> Option<(DecisionSourceSuggestionV1, String)> {
     ))
 }
 
+#[cfg(test)]
+#[test]
+fn token_plan_shared_source_suggests_only_the_exact_beijing_preset() {
+    let (suggestion, _) = preset_for_host("token-plan.cn-beijing.maas.aliyuncs.com").unwrap();
+    assert_eq!(suggestion.model.as_deref(), Some("decision-model"));
+    assert_eq!(
+        suggestion.endpoint.as_deref(),
+        Some("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone")
+    );
+    assert_eq!(
+        suggestion.wire_protocol,
+        Some(DecisionWireProtocolV2::SystemOne)
+    );
+    assert!(preset_for_host("token-plan.ap-southeast-1.maas.aliyuncs.com").is_none());
+    assert!(preset_for_host("workspace.cn-beijing.maas.aliyuncs.com").is_none());
+}
+
 fn missing(id: &str) -> DecisionSourceSummaryV1 {
     empty(id, DecisionSourceStateV1::Missing)
 }

@@ -127,6 +127,32 @@ class DecemberMetadataTests(unittest.TestCase):
                     self.assertEqual(row['condition']['effective_from'], '2027-01-12')
                     self.assertNotEqual(row['condition'].get('tier'), 'batch')
 
+    def test_regional_prices_and_cache_lifetimes_do_not_cross_products(self):
+        for product, model, currency, amounts in [
+            ('anthropic-platform', 'claude-opus-5-6', 'USD', ('4', '20', '0.20', '5', '8')),
+            ('anthropic-platform', 'claude-sonnet-5-6', 'USD', ('2', '10', '0.10', '2.5', '4')),
+            ('bailian-payg-cn', 'qwen4-35b-a3b', 'CNY', ('0.4', '2.4', '0.02', '0.5', '0.8')),
+            ('bailian-payg-ap-southeast-1-international', 'qwen4-35b-a3b', 'CNY',
+             ('0.438', '2.625', '0.022', '0.547', '0.875')),
+            ('minimax-payg-global', 'MiniMax-M4', 'USD', ('0.80', '3.10', '0.05')),
+            ('minimax-payg-global', 'MiniMax-M4-Highspeed', 'USD', ('1.60', '6.20', '0.10')),
+            ('minimax-payg-us-partners', 'MiniMax-M4', 'USD', ('1.20', '4.65', '0.075')),
+            ('minimax-payg-us-partners', 'MiniMax-M4-Highspeed', 'USD', ('2.40', '9.30', '0.15')),
+            ('bailian-payg-cn', 'MiniMax/MiniMax-M4', 'CNY', ('5', '20')),
+            ('zai-general-global', 'glm-5.4', 'USD', ('1.40', '4.40', '0.26')),
+            ('bailian-payg-cn', 'glm-5.4', 'CNY', ('8', '28')),
+            ('bailian-payg-cn', 'ZHIPU/GLM-5.4', 'CNY', ('8', '28')),
+            ('bailian-payg-ap-southeast-1-international', 'glm-5.4', 'CNY', ('10.208', '32.084')),
+        ]:
+            with self.subTest(product=product, model=model):
+                rows = self.rows(product, model, currency)
+                self.assertEqual(rows.pop('standard')['rates'], dict(zip(('input', 'output', 'cache-read'), amounts)))
+                expected = dict(zip((300, 3600), amounts[3:]))
+                self.assertEqual({s['condition']['cache_ttl_seconds']: s['rates']['cache-write']
+                                  for s in rows.values()}, expected)
+        for product in ['zhipu-general-cn', 'zhipu-coding-cn', 'zai-devpack-global']:
+            self.assertNotIn((product, 'glm-5.4'), self.prices)
+
     def test_subscription_and_decision_history_are_separate(self):
         for tier in ['personal', 'team']:
             plan = f'bailian-token-{tier}-cn-beijing'
