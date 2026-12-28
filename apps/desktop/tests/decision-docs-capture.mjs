@@ -25,7 +25,7 @@ try {
     if (view === 'decision-models') {
       await waitFor(client, `document.querySelectorAll('.decision-models-page .list-row').length===3`);
       await clickText(language === 'zh' ? '编辑' : 'Edit');
-      await waitFor(client, `!!document.querySelector('input[value="decision-model-preview"]')`);
+      await waitFor(client, `!!document.querySelector('input[value="decision-model"]')`);
     } else if (!compact) {
       await waitFor(client, `document.querySelector('.candidate-main strong')?.innerText.includes('Qwen')`);
       if (view === 'quality') {

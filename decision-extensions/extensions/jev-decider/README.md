@@ -49,7 +49,7 @@ Use a Bailian Token Plan key in the private file, then start with:
 ```sh
 export OPENROUTER_API_KEY_FILE="$HOME/.config/hiroute/jev-api-key"
 export OPENROUTER_DECISIONS_URL="https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone"
-export JEV_MODEL="decision-model-preview"
+export JEV_MODEL="decision-model"
 export JEV_REQUEST_TIMEOUT_SECONDS=10
 "$HOME/hiroute-jev/.venv/bin/hiroute-jev-decider"
 ```

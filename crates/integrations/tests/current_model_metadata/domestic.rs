@@ -30,7 +30,19 @@ fn current_reader_retains_regional_prices_without_executable_entitlement() {
         .iter()
         .filter(|price| price.product_key == "minimax-payg-cn")
         .collect();
-    assert_eq!(prices.len(), 2);
+    assert_eq!(prices.len(), 4);
+    for (id, input, output, read) in [
+        ("MiniMax-M4", "5", "20", "0.30"),
+        ("MiniMax-M4-Highspeed", "10", "40", "0.60"),
+    ] {
+        let price = prices.iter().find(|p| p.upstream_model_id == id).unwrap();
+        assert_eq!(price.schedules.len(), 1);
+        let rates = &price.schedules[0].rates;
+        assert_eq!(rates["input"], input);
+        assert_eq!(rates["output"], output);
+        assert_eq!(rates["cache-read"], read);
+        assert!(!rates.contains_key("cache-write"));
+    }
     assert!(prices.iter().all(|price| price.currency == "CNY"));
     let flash = prices
         .iter()
@@ -76,6 +88,44 @@ fn current_reader_retains_regional_prices_without_executable_entitlement() {
                 .iter()
                 .all(|capability| capability.upstream_model_id != id),
             "documentation must not grant a registered executable binding"
+        );
+    }
+}
+
+#[test]
+fn current_reader_keeps_documented_models_out_of_executable_offers() {
+    let snapshot = current();
+    let data = &snapshot.data;
+    for id in [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "gpt-6.3-astra",
+        "deepseek-v4.1-flash-1214",
+        "deepseek-v4-1-flash-261214",
+        "deepseek-v4-1-flash-economy-261214",
+        "glm-5.4",
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
+        "qwen4-35b-a3b",
+        "gemini-helium",
+        "gemini-4-neon",
+    ] {
+        let bindings: Vec<_> = data
+            .metadata_catalog
+            .endpoint_bindings
+            .iter()
+            .filter(|b| b.upstream_model_id == id)
+            .collect();
+        assert!(!bindings.is_empty(), "{id}");
+        for binding in bindings {
+            assert_eq!(binding.availability.state, "conditional");
+            assert_eq!(binding.protocol_qualification, "runtime-required");
+        }
+        assert!(
+            data.model_endpoint_capabilities
+                .iter()
+                .all(|cap| cap.upstream_model_id != id),
+            "{id}"
         );
     }
 }

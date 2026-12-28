@@ -35,7 +35,8 @@
         "https://docs.bailian.console.aliyun.com/en/model-studio/",
         "https://docs.qwencloud.com/changelog/models",
         "https://docs.qwencloud.com/developer-guides/",
-        "https://help.aliyun.com/"
+        "https://help.aliyun.com/",
+        "https://www.aliyun.com/notice/118907"
       ],
       "scope": [
         "interfaces",
@@ -198,7 +199,8 @@
         "https://ai.google.dev/",
         "https://aistudio.google.com/docs/",
         "https://cloud.google.com/",
-        "https://developers.google.com/"
+        "https://developers.google.com/",
+        "https://docs.cloud.google.com/gemini/platform/models/gemini/"
       ],
       "scope": [
         "cloud-hosting",
@@ -483,6 +485,8 @@
     {
       "authority_key": "volcano-engine",
       "allowed_https_prefixes": [
+        "https://ark.volcengine.com/region:cn-beijing/docs/deepseek-v4-1-flash.md",
+        "https://console.volcengine.com/ark/region:cn-beijing/docs/model-pricing",
         "https://docs.volcengine.com/docs/ark/",
         "https://www.volcengine.com/"
       ],
@@ -520,7 +524,8 @@
     {
       "authority_key": "zai",
       "allowed_https_prefixes": [
-        "https://docs.z.ai/"
+        "https://docs.z.ai/",
+        "https://zcode.z.ai/en/docs/"
       ],
       "scope": [
         "interfaces",
