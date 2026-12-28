@@ -1,7 +1,7 @@
 {
   "artifact_kind": "hiroute.model-metadata-client-discovery-runs",
-  "as_of": "2026-11-27",
-  "catalog_digest_compared": "sha256:d03c1b0bd966a37b3a73c2032c9a4edfc82b1687146829dfff83e4bc9b587cc8",
+  "as_of": "2026-12-28",
+  "catalog_digest_compared": "sha256:789578c56a8f3cebb6d4ced8ce93b528ed50dcd667ba0ace11389c3a194e869b",
   "policy": {
     "candidate_outputs_materialized": true,
     "metadata_records_materialized": true,
@@ -11,26 +11,26 @@
     "determinate_outcome_closure_script": ".agents/skills/model-metadata-maintainer/scripts/close_model_metadata.py"
   },
   "materialization": {
-    "model_metadata_record_count": 791,
+    "model_metadata_record_count": 793,
     "provider_metadata_record_count": 116,
     "scenario_eligible_record_counts": {
       "adapter-planning": 5,
-      "context-limit-prefill": 782,
+      "context-limit-prefill": 784,
       "cost-hint-display": 240,
       "credential-setup-hint": 116,
       "custom-api-endpoint-prefill": 94,
-      "custom-api-model-prefill": 791,
-      "lifecycle-warning": 791,
-      "model-directory": 791,
+      "custom-api-model-prefill": 793,
+      "lifecycle-warning": 793,
+      "model-directory": 793,
       "model-discovery-setup": 102,
       "output-limit-prefill": 751,
       "provider-directory": 116,
-      "reasoning-capability-prefill": 787,
-      "reasoning-rendering-hint": 388,
+      "reasoning-capability-prefill": 789,
+      "reasoning-rendering-hint": 390,
       "request-limit-prefill": 754,
-      "vision-capability-prefill": 789
+      "vision-capability-prefill": 791
     },
-    "unique_upstream_model_id_count": 416
+    "unique_upstream_model_id_count": 418
   },
   "runs": [
     {
@@ -144,6 +144,12 @@
       "client_signal": "The authenticated Codex 0.171.0 directory exposes Astra and Sol and their supported efforts.",
       "provider_resolution": "The exact Codex model records agree with the ordinary Responses efforts documented for the corresponding API models. The older pinned client source scans are unchanged.",
       "catalog_result": "Generate Codex subscription reasoning from the shared GPT-6.2 model definitions. Keep account membership and billing scoped to the subscription."
+    },
+    {
+      "change_key": "p0-model-metadata-20261225",
+      "client_signal": "Existing exact client scans precede these P0 provider updates.",
+      "provider_resolution": "Reviewed P0 provider documentation on 2026-12-25 and scoped corrections on 2026-12-28. Client scan commits and captured bytes are unchanged. Documentation does not qualify runtime access.",
+      "catalog_result": "Add scoped identities, conditional channel associations, pricing qualifiers and product-specific lifecycle warnings. Preserve immutable 1017 facts and saved declarations. Uncertain hard limits, calendars, Credits and continuation remain descriptive."
     },
     {
       "change_key": "tencent-hy-callable-ids",

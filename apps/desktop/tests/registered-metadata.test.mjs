@@ -23,9 +23,9 @@ function ids(id, modifiedOption = null) {
     .map(candidate => candidate.upstream_model_id);
 }
 
-for (const modelId of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+for (const modelId of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra']) {
   for (const protocol of ['chat_completions', 'responses']) {
-    test(`GPT-6.2 ${modelId}/${protocol} prefills limits and reasoning profiles and keeps manual edits`, async () => {
+    test(`${modelId}/${protocol} prefills limits and reasoning profiles and keeps manual edits`, async () => {
       const { withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
       const openai = option('openai.platform.global.v1');
       const endpoint = openai.endpoints.find(value => value.protocol === protocol);
@@ -133,7 +133,9 @@ test('Kimi protocol switch carries the endpoint authentication semantics', () =>
   assert.deepEqual(selected?.authentication_semantics, { kind: 'api_key_header', header: 'x-api-key' });
 });
 
+const chatOnlyTokenModels = ['glm-5.4', 'qwen4-35b-a3b'];
 const personalTokenModels = [
+  'deepseek-v4.1-flash-1214',
   'qwen4-max',
   'qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-max', 'qwen3.7-plus', 'qwen3.6-flash',
   'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'deepseek-v4-pro', 'deepseek-v4-pro-0813', 'deepseek-v4-flash-0731',
@@ -149,12 +151,13 @@ test('Token Plan includes the documented text catalogs on all three endpoint pro
   for (const protocol of ['chat_completions', 'responses', 'messages']) {
     const endpoint = tokenPlan.endpoints.find(value => value.protocol === protocol);
     const selected = { ...tokenPlan, endpoints: [{ ...endpoint, stable_preference: 0 }] };
-    assert.deepEqual(ids(tokenPlan.connection_option_id, selected).sort(), [...teamTokenModels].sort());
+    const extra = protocol === 'chat_completions' ? chatOnlyTokenModels : [];
+    assert.deepEqual(ids(tokenPlan.connection_option_id, selected).sort(), [...teamTokenModels, ...extra].sort());
     for (const [tier, expected] of [['personal', personalTokenModels], ['team', teamTokenModels]]) {
       const catalog = { ...bundle.metadata_catalog, access_products: bundle.metadata_catalog.access_products
         .filter(product => product.product_key === `bailian-token-${tier}-cn-beijing`) };
       assert.deepEqual(registeredModelCandidates(selected, catalog).map(value => value.upstream_model_id).sort(),
-        [...expected].sort(), `${tier}/${protocol}`);
+        [...expected, ...extra].sort(), `${tier}/${protocol}`);
     }
   }
 });
@@ -253,7 +256,7 @@ test('all template models enter the check draft with product facts or editable d
   assert.equal(models[0], edited, 'explicit model edits take precedence');
   assert.equal(models[1], custom, 'account-specific manual IDs survive');
   const wire = buildCheckDraft({ provenance: { kind: 'user_configured', configuration_revision: 1 }, models });
-  assert.equal(wire.models.length, teamTokenModels.length + 1);
+  assert.equal(wire.models.length, teamTokenModels.length + chatOnlyTokenModels.length + 1);
   assert.ok(wire.models.every(model => !Object.hasOwn(model, 'client_id')));
 });
 
@@ -290,7 +293,7 @@ test('direct custom API prefill offers every built-in product with its scoped mo
     new Set(options.map(value => value.connection_option_id)));
   assert.equal(templates[0].option.connection_option_id, 'bailian.token-plan.cn.v1');
   assert.deepEqual(registeredModelCandidates(templates[0].option, bundle.metadata_catalog)
-    .map(value => value.upstream_model_id).sort(), [...teamTokenModels].sort());
+    .map(value => value.upstream_model_id).sort(), [...teamTokenModels, ...chatOnlyTokenModels].sort());
   assert.deepEqual(prefills.filter(value => value.kind === 'provider').map(value => value.provider.provider_record_key),
     sortMetadataProviders(providers).map(value => value.provider_record_key));
 });
@@ -301,7 +304,7 @@ test('priority providers expose their current scoped model IDs', () => {
     ['deepseek.official.global.v1', ['deepseek-flash', 'deepseek-v4-pro']],
     ['zhipu.coding-plan.cn.v1', ['glm-5.3', 'glm-5.3-flash']],
     ['zhipu.general.cn.v1', ['glm-5.3', 'glm-5.3-flash']],
-    ['kimi.open-platform.cn.v1', ['kimi-k3', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed', 'kimi-k2.6']],
+    ['kimi.open-platform.cn.v1', ['kimi-k3']],
     ['kimi.code.cn.v1', ['k3', 'k3-256k', 'kimi-for-coding', 'kimi-for-coding-highspeed']],
   ]);
   for (const [id, models] of expected) {
@@ -319,7 +322,7 @@ test('custom API metadata prefill inherits the matching product scope', () => {
   const tokenProvider = providers.get('hermes-agent/alibaba-token-plan-cn');
   assert.equal(metadataProviderOption(tokenProvider, options)?.connection_option_id, 'bailian.token-plan.cn.v1');
   const tokenCandidates = metadataProviderCandidates(tokenProvider, bundle.metadata_catalog, options);
-  assert.deepEqual(tokenCandidates.map(value => value.upstream_model_id).sort(), [...teamTokenModels].sort());
+  assert.deepEqual(tokenCandidates.map(value => value.upstream_model_id).sort(), [...teamTokenModels, ...chatOnlyTokenModels].sort());
   assert.ok(!tokenCandidates.some(value => value.upstream_model_id === 'qwen3-max-2026-01-23'));
   const deepseekProvider = providers.get('openclaw/deepseek');
   assert.deepEqual(metadataProviderCandidates(deepseekProvider, bundle.metadata_catalog, options)
@@ -336,7 +339,7 @@ test('Qwen4-Max metadata prepares editable drafts on PAYG and Token Plan', async
     const registered = option(connection);
     for (const endpoint of registered.endpoints) {
       const candidates = registeredModelCandidates({ ...registered, endpoints: [endpoint] }, bundle.metadata_catalog)
-        .filter(candidate => candidate.upstream_model_id.startsWith('qwen4'));
+        .filter(candidate => candidate.upstream_model_id === 'qwen4-max');
       assert.deepEqual(candidates.map(candidate => candidate.upstream_model_id), ['qwen4-max']);
       const [draft] = withRegisteredModels([], candidates);
       assert.equal(draft.membership, 'user_declared');
@@ -387,8 +390,15 @@ test('MiniMax China prefill scopes output budgets to the selected current protoc
       { protocol, base_url, request_path, stable_preference: 0 },
     ] }, bundle.metadata_catalog);
     assert.deepEqual(candidates.map(value => value.upstream_model_id).sort(),
-      ['MiniMax-M2.7', 'MiniMax-M3', 'MiniMax-M3.1-Flash']);
-    const current = candidates.filter(value => value.upstream_model_id !== 'MiniMax-M2.7');
+      ['MiniMax-M2.7', 'MiniMax-M3', 'MiniMax-M3.1-Flash',
+        ...(protocol === 'responses' ? [] : ['MiniMax-M4', 'MiniMax-M4-Highspeed'])]);
+    if (protocol !== 'responses') {
+      for (const id of ['MiniMax-M4', 'MiniMax-M4-Highspeed']) {
+        await checkPrefill({ known_models: {}, endpoints: [{ protocol, base_url, request_path, stable_preference: 0 }] },
+          id, 1_000_000, 32_768, discrete(efforts, 'max'));
+      }
+    }
+    const current = candidates.filter(value => value.upstream_model_id.startsWith('MiniMax-M3'));
     const drafts = withRegisteredModels([], current);
     for (const draft of drafts) {
       assert.equal(draft.capabilities.context_tokens.value, 1_000_000, protocol);
@@ -407,6 +417,7 @@ test('MiniMax China prefill scopes output budgets to the selected current protoc
     { protocol: 'chat_completions', base_url: 'https://api.minimaxi.com/v1', request_path: '/chat/completions', stable_preference: 0 },
   ] }, bundle.metadata_catalog);
   assert.ok(legacy.some(value => value.upstream_model_id === 'MiniMax-M2.7'));
+  assert.ok(!legacy.some(value => value.upstream_model_id.startsWith('MiniMax-M4')));
   const provider = bundle.metadata_catalog.provider_records.find(value => value.provider_record_key === 'official/minimax-payg-cn');
   assert.deepEqual(metadataProviderCandidates(provider, bundle.metadata_catalog, [])
     .map(value => value.upstream_model_id).sort(), ['MiniMax-M3', 'MiniMax-M3.1-Flash']);
@@ -422,7 +433,8 @@ test('domestic GLM and Kimi prefills retain product-specific availability and ex
     assert.ok(zaiResponses.some(value => value.upstream_model_id === id), id);
   }
   const platform = registeredModelCandidates(option('kimi.open-platform.cn.v1'), bundle.metadata_catalog);
-  assert.equal(platform.find(value => value.upstream_model_id === 'kimi-k2.6').capability_prefill.context_tokens.value, 262_144);
+  assert.ok(!platform.some(value => value.upstream_model_id === 'kimi-k2.6'));
+  assert.equal(bundle.metadata_catalog.canonical_models.find(value => value.model_key === 'kimi-k2-6').context_tokens.value, 262_144);
   const code = registeredModelCandidates(option('kimi.code.cn.v1'), bundle.metadata_catalog);
   assert.equal(code.find(value => value.upstream_model_id === 'k3').capability_prefill.context_tokens.value, 1_048_576);
   assert.equal(code.find(value => value.upstream_model_id === 'k3-256k').capability_prefill.context_tokens.value, 262_144);
@@ -447,4 +459,91 @@ test('direct lifecycle corrections prevent new prefills and preserve manually sa
   const hosted = bundle.metadata_catalog.provider_records.find(value => value.provider_record_key === 'hermes-agent/copilot');
   assert.ok(metadataProviderCandidates(hosted, bundle.metadata_catalog, [])
     .some(value => value.upstream_model_id === 'gemini-2.5-pro'));
+});
+
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const discrete = (profiles, default_profile, parameter = 'reasoning_effort') =>
+  ({ kind: 'discrete', parameter, profiles, default_profile });
+
+async function checkPrefill(registered, id, context, output, reasoning) {
+  const { withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
+  const candidates = registeredModelCandidates(registered, bundle.metadata_catalog).filter(item => item.upstream_model_id === id);
+  assert.equal(candidates.length, 1, id);
+  const [model] = withRegisteredModels([], candidates);
+  const check = models => buildCheckDraft({ provenance: { kind: 'user_configured', configuration_revision: 2 }, models }).models[0];
+  const draft = check([model]);
+  assert.equal(draft.upstream_model_id, id);
+  assert.equal(draft.catalog_configuration_id, null);
+  for (const [field, value] of Object.entries({
+    context_tokens: context, max_output_tokens: output, native_reasoning: reasoning, vision: true, streaming: true, tool: true,
+  })) assert.deepEqual(draft.capabilities[field], { value, basis: 'user_declared' }, id + '/' + field);
+  const edited = { ...model, capabilities: { ...model.capabilities,
+    context_tokens: { value: 160_000, basis: 'user_declared' },
+    max_output_tokens: { value: 8_192, basis: 'user_declared' },
+  } };
+  const refreshed = withRegisteredModels([edited], candidates);
+  assert.equal(refreshed.length, 1);
+  assert.deepEqual(check(refreshed).capabilities, edited.capabilities);
+}
+
+test('Claude 5.6 Messages and GLM 5.4 declarations retain their own efforts and defaults', async () => {
+  for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+    await checkPrefill(option('anthropic.platform.global.v1'), id, 1_000_000, 128_000,
+      discrete(efforts, 'medium', 'claude_adaptive_effort'));
+  }
+  for (const id of ['zhipu.general.cn.v1', 'zhipu.coding-plan.cn.v1', 'zai.general.global.v1', 'zai.coding-plan.global.v1']) {
+    const registered = option(id);
+    for (const endpoint of registered.endpoints) {
+      await checkPrefill({ ...registered, endpoints: [endpoint] }, 'glm-5.4', 200_000, 32_768, discrete(['low', 'high', 'max'], 'max'));
+    }
+  }
+});
+
+test('Bailian PAYG and Token Plan keep model and protocol qualifications separate in Check', async () => {
+  for (const id of ['bailian.payg.cn.v1', 'bailian.token-plan.cn.v1']) {
+    const registered = option(id);
+    for (const endpoint of registered.endpoints) {
+      const selected = { ...registered, endpoints: [endpoint] };
+      const available = ids(id, selected);
+      assert.ok(!available.includes('decision-model') && !available.includes('decision-model-preview'));
+      assert.ok(!available.includes('deepseek-flash'));
+      await checkPrefill(selected, 'deepseek-v4.1-flash-1214', 200_000, 32_768, discrete(['high', 'max'], 'high'));
+      if (id === 'bailian.payg.cn.v1' || endpoint.protocol === 'chat_completions') {
+        await checkPrefill(selected, 'qwen4-35b-a3b', 1_000_000, 32_768, { kind: 'toggle', parameter: 'enable_thinking' });
+      } else assert.ok(!available.includes('qwen4-35b-a3b'));
+      if (endpoint.protocol === 'chat_completions') {
+        await checkPrefill(selected, 'glm-5.4', 200_000, 32_768, discrete(['low', 'high', 'max'], 'max'));
+      } else assert.ok(!available.includes('glm-5.4'));
+    }
+  }
+  const qwen = bundle.metadata_catalog.canonical_models.find(model => model.model_key === 'qwen4-35b-a3b');
+  assert.equal(qwen.modalities.video_input, 'conditional');
+  assert.deepEqual(qwen.context_variants.map(v => v.tokens), [983_000, 991_000]);
+  const responses = bundle.metadata_catalog.endpoint_bindings.find(binding => binding.model_key === qwen.model_key
+    && binding.interface_candidates.includes('bailian-payg-cn/openai-responses'));
+  assert.equal(responses.protocol_qualification, 'runtime-required');
+  assert.match(responses.availability.condition, /truncate.*80%.*does not support input_video/);
+});
+
+test('blocked direct IDs disappear from new connections while saved declarations survive Check', async () => {
+  const { blankModel, withRegisteredModels, buildCheckDraft } = await import('../src/features/model-connections/state.ts');
+  for (const [connection, removed] of [
+    ['kimi.open-platform.cn.v1', ['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed']],
+    ['google.gemini-api-paid.global.v1', ['gemini-4-argon', 'gemini-helium', 'gemini-4-neon']],
+  ]) {
+    const registered = option(connection);
+    for (const endpoint of registered.endpoints) {
+      const candidates = registeredModelCandidates({ ...registered, endpoints: [endpoint] }, bundle.metadata_catalog);
+      for (const id of removed) {
+        assert.ok(!candidates.some(candidate => candidate.upstream_model_id === id), id);
+        const saved = blankModel(id, 'Saved declaration');
+        saved.capabilities.context_tokens = { value: 150_000, basis: 'user_declared' };
+        const models = withRegisteredModels([saved], candidates);
+        const draft = buildCheckDraft({ provenance: { kind: 'user_configured', configuration_revision: 3 }, models });
+        assert.equal(draft.models[0].upstream_model_id, id);
+        assert.deepEqual(draft.models[0].capabilities, saved.capabilities);
+      }
+    }
+  }
+  for (const id of ['kimi-k2.6', 'kimi-k2.7-code']) assert.ok(ids('bailian.payg.cn.v1').includes(id));
 });
