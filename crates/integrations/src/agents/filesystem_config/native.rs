@@ -340,6 +340,28 @@ fn render_claude_helper_command(after: &Value) -> Result<String, AgentFilesystem
     if after.as_object().is_none_or(|value| value.len() != 2) {
         return Err(AgentFilesystemScanError::InvalidDescriptor);
     }
+    render_platform_helper_command(executable, verb, connection_id)
+}
+
+#[cfg(windows)]
+fn render_platform_helper_command(
+    executable: &str,
+    verb: &str,
+    connection_id: &str,
+) -> Result<String, AgentFilesystemScanError> {
+    let args = [verb.to_owned(), connection_id.to_owned()];
+    Ok(hiroute_platform::windows::launcher::managed_helper_command(
+        Path::new(executable),
+        &args,
+    )?)
+}
+
+#[cfg(not(windows))]
+fn render_platform_helper_command(
+    executable: &str,
+    verb: &str,
+    connection_id: &str,
+) -> Result<String, AgentFilesystemScanError> {
     Ok([executable, verb, connection_id]
         .into_iter()
         .map(shell_quote)
@@ -347,6 +369,7 @@ fn render_claude_helper_command(after: &Value) -> Result<String, AgentFilesystem
         .join(" "))
 }
 
+#[cfg(not(windows))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -618,5 +641,60 @@ mod tests {
         desired.remove("hiroute.auth_environment");
         let unsafe_change = AgentConfigChangeV1::preview(&document, desired).unwrap();
         assert!(render_claude_change_bytes(original, &unsafe_change).is_err());
+    }
+
+    #[test]
+    fn rendered_claude_helper_satisfies_applied_ownership_check() {
+        let original = br#"{}"#;
+        let document = claude_document_from_bytes(original).unwrap();
+        let change =
+            AgentConfigChangeV1::preview(&document, managed_values("hiroute/selected")).unwrap();
+        let rendered = render_claude_change_bytes(original, &change).unwrap();
+        assert!(claude_change_bytes_are_applied(&rendered, &change).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_claude_helper_command_is_cmd_safe_encoded_powershell() {
+        use base64::Engine;
+
+        let values = managed_values("hiroute/selected");
+        let command =
+            render_claude_helper_command(values["apiKeyHelper"].as_ref().unwrap()).unwrap();
+        assert!(command.contains("powershell.exe"));
+        assert!(command.contains(" -NoLogo -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(!command.contains("'C:"));
+
+        let encoded = command.rsplit(' ').next().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        let wide = bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect::<Vec<_>>();
+        let script = String::from_utf16(&wide).unwrap();
+        let executable = crate::agents::test_absolute_path("/opt/hiroute/bin/hiroute");
+        assert!(script.contains(&format!("& '{}'", executable.to_string_lossy())));
+        assert!(script.contains(&format!(
+            "'{}'",
+            hiroute_domain::HIDDEN_AGENT_GRANT_HELPER_VERB_V1
+        )));
+        assert!(script.contains("'agent-connection/agent-context/claude/test'"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_claude_helper_command_remains_posix_shell_quoted() {
+        let values = managed_values("hiroute/selected");
+        let command =
+            render_claude_helper_command(values["apiKeyHelper"].as_ref().unwrap()).unwrap();
+        let executable = crate::agents::test_absolute_path("/opt/hiroute/bin/hiroute");
+        assert_eq!(
+            command,
+            format!(
+                "'{}' '{}' 'agent-connection/agent-context/claude/test'",
+                executable.to_string_lossy(),
+                hiroute_domain::HIDDEN_AGENT_GRANT_HELPER_VERB_V1
+            )
+        );
     }
 }
