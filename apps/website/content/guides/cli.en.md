@@ -128,8 +128,15 @@ services. Local rules remain an explicit alternative.
 
 A new connection with `--provider bailian-workspace` defaults to `decision-model`. Supply the full
 Beijing or Singapore workspace URL ending in `/compatible-mode/v1/systemone` for the automatic
-268,288-token window. Select `--model decision-model-preview` for the 65,536-token preview.
-Token Plan uses the preview by default.
+268,288-token window.
+
+New `--provider bailian-token-plan` connections use `decision-model` at
+`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`.
+Use a Beijing Personal or Team subscription key. Check eligibility and Credits separately.
+The automatic Token Plan window falls back to 32,000 tokens.
+Bailian stopped `decision-model-preview` on December 14, 2026. Saved connections and published
+plans keep their original IDs. To move to the stable model, save a new connection revision
+and republish the affected plans.
 
 If you already connected the provider's API, reuse its keys instead of entering a credential again.
 Find the connection with `decision sources list` and add `--source SOURCE_ID` when creating the

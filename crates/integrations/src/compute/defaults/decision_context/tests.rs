@@ -240,7 +240,7 @@ fn installed_provider_presets_resolve_automatic_windows_without_model_substituti
     )))
     .unwrap();
     for (id, model, window, header) in [
-        ("bailian-token-plan", "decision-model-preview", 65536, false),
+        ("bailian-token-plan", "decision-model", 32000, false),
         ("typesafe", "jev-latest", 262144, true),
         ("openrouter", "~typesafe/jev-latest", 262144, false),
         ("openai", "gpt-6-luna", 1050000, false),
@@ -267,7 +267,12 @@ fn installed_provider_presets_resolve_automatic_windows_without_model_substituti
             .unwrap();
         assert_eq!(
             resolved.request_source,
-            DecisionContextSourceV1::Metadata,
+            if id == "bailian-token-plan" {
+                assert!(resolved.metadata.is_none());
+                DecisionContextSourceV1::Fallback
+            } else {
+                DecisionContextSourceV1::Metadata
+            },
             "{id}"
         );
         assert_eq!(resolved.request_window_tokens, window, "{id}");

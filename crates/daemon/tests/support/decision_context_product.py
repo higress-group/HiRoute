@@ -165,10 +165,13 @@ def run(repository):
                 assert not smaller['typesafe_long_context_header'], smaller
         workspace = data('decision connections options --provider bailian-workspace')['selected_provider']
         assert workspace['model'] == 'decision-model' and workspace['endpoint'] == '', workspace
-        assert workspace['model_options'] == ['decision-model', 'decision-model-preview'], workspace
+        assert workspace['model_options'] == ['decision-model'], workspace
         token_plan = data('decision connections options --provider bailian-token-plan')['selected_provider']
-        assert token_plan['model'] == 'decision-model-preview' and 'model_options' not in token_plan, token_plan
-        for model, window in zip(workspace['model_options'], (268288, 65536)):
+        assert token_plan['model'] == 'decision-model' and 'model_options' not in token_plan, token_plan
+        assert token_plan['endpoint'] == 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone', token_plan
+        assert token_plan['wire_protocol'] == 'system_one', token_plan
+        # Historical preview constraints remain readable without suggesting that ID for new connections.
+        for model, window in [('decision-model', 268288), ('decision-model-preview', 65536)]:
             for region in ('cn-beijing', 'ap-southeast-1'):
                 resolved = data('decision context preview', {
                     'endpoint': f'https://workspace.{region}.maas.aliyuncs.com/compatible-mode/v1/systemone',
@@ -193,6 +196,14 @@ def run(repository):
         service = workspace_draft['normalized_spec']['desired_state']['change']['service']
         assert service['connection']['model'] == 'decision-model', service
         assert service['context']['resolved']['request_window_tokens'] == 268288, service
+        plan_draft = data('decision connections apply --id decision/plan-default --name Plan'
+                          f' --provider bailian-token-plan --source {source_id}')
+        service = plan_draft['normalized_spec']['desired_state']['change']['service']
+        assert service['connection']['model'] == 'decision-model', service
+        assert service['connection']['endpoint'] == token_plan['endpoint'], service
+        assert service['context']['resolved']['request_source'] == 'fallback', service
+        assert service['context']['resolved']['request_window_tokens'] == 32000, service
+        assert not data('decision connections list')['services'], 'Dry run saved a connection'
         for codec in ('system_one', 'openai_decisions'):
             id = 'decision/context-' + codec
             command = f'decision connections apply --id {id} --name Context --provider compatible --model fixture --endpoint {endpoint} --wire-protocol {codec}'
