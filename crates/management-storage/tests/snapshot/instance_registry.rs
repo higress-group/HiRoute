@@ -59,22 +59,25 @@ fn real_pg_sync_reply_commits_instance_fence_confirmation_and_server_contact_tog
 
     // A failed checkout must carry a safe cause, without installing a session.
     let pool = repository.usage_pool().unwrap();
-    let held = fixture.runtime().block_on(async {
+    // Keep newly opened connection drivers running during synchronous sync calls.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let held = runtime.block_on(async {
         let mut held = Vec::new();
         for _ in 0..pool.status().max_size {
             held.push(pool.get().await.unwrap());
         }
         held
     });
-    let error = store.active_bundle().err().expect("pool is saturated");
+    let mut original = request(&workspace, "original-process");
+    let Err(error) = store.sync_reply(&original, "pod-uid", 1500, 500, 2) else {
+        panic!("a saturated pool must reject the sync");
+    };
     assert_eq!(error.code, PortErrorCode::Unavailable);
     assert_eq!(error.context, "snapshot.pg.acquire.timeout");
     assert_eq!(repository.pool_metrics().timeouts, 1);
     drop(held);
-    assert!(store.active_bundle().unwrap().is_some());
     assert_eq!(visible(&fixture, &workspace), json!([]));
 
-    let mut original = request(&workspace, "original-process");
     let reply = store
         .sync_reply(&original, "pod-uid", 1500, 500, 2)
         .unwrap();

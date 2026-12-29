@@ -208,13 +208,21 @@ async fn real_postgres_tls_roles_pool_timeouts_and_reconnect() {
     let prior = bounded.metrics();
     assert_eq!((prior.max_size, prior.available, prior.failures), (1, 0, 0));
     let started = Instant::now();
-    assert!(matches!(bounded.get().await, Err(PgError::AcquireTimeout)));
+    // Poll the waiter first so the sample is independent of scheduler timing.
+    let (result, ()) = tokio::join!(biased; bounded.get(), async {
+        let pending = bounded.metrics();
+        assert_eq!((pending.waiting, pending.completed), (1, prior.completed));
+    });
+    assert!(matches!(result, Err(PgError::AcquireTimeout)));
     let acquire_elapsed = started.elapsed();
     assert!(
         acquire_elapsed >= Duration::from_millis(60) && acquire_elapsed < Duration::from_secs(1)
     );
     let metrics = bounded.metrics();
-    assert_eq!((metrics.size, metrics.available), (1, 0));
+    assert_eq!(
+        (metrics.size, metrics.available, metrics.waiting),
+        (1, 0, 0)
+    );
     assert_eq!(metrics.completed, prior.completed + 1);
     assert_eq!((metrics.failures, metrics.timeouts), (1, 1));
     let failure = metrics.last_failure.unwrap();
