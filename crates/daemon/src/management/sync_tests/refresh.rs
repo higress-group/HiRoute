@@ -10,7 +10,7 @@ use hiroute_gateway::server::remote::bundle::{BundleError, BundleInstaller};
 use hiroute_management_rpc::WorkloadIdentity;
 use hiroute_management_storage::{PgPool, repository::PgControlRepository};
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -29,7 +29,7 @@ struct Replica {
 
 impl Replica {
     fn new(repository: PgControlRepository, key: SnapshotProtectionKey, pod: &str) -> Self {
-        let clock = Arc::new(Clock(AtomicU64::new(10_000)));
+        let clock = Arc::new(Clock::new(10_000));
         let mut request = request(repository.workspace(), "refresh-process");
         let instance = request.instance.as_mut().unwrap();
         instance.pod_name = pod.into();
@@ -63,7 +63,7 @@ impl Replica {
     }
 
     fn set_time(&self, now: u64) {
-        self.clock.0.store(now, Ordering::SeqCst);
+        self.clock.set_time(now);
     }
 
     fn sync(&self, pg: &common::Fixture) -> Result<v1::SyncConfigResponse, Status> {

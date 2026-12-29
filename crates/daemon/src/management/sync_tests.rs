@@ -13,10 +13,7 @@ use hiroute_management_storage::{
     PgPool, repository::PgControlRepository, snapshot::PgGatewaySnapshots,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{collections::BTreeMap, sync::Mutex};
 #[allow(dead_code)]
 mod common {
     include!(concat!(
@@ -29,15 +26,45 @@ mod fixture;
 #[path = "sync_tests/refresh.rs"]
 mod refresh;
 
-struct Clock(AtomicU64);
-impl BundleClock for Clock {
-    fn sample(&self) -> ClockSample {
-        ClockSample {
-            unix_ms: self.0.load(Ordering::SeqCst),
+// ReceiptClock projects elapsed monotonic time onto the last wall-clock sample.
+// A slow fixture must not consume a lease while scripted Management time is paused.
+struct Clock(Mutex<ClockSample>);
+
+impl Clock {
+    fn new(unix_ms: u64) -> Self {
+        Self(Mutex::new(ClockSample {
+            unix_ms,
             monotonic: std::time::Instant::now(),
-        }
+        }))
+    }
+
+    fn set_time(&self, unix_ms: u64) {
+        let mut now = self.0.lock().unwrap();
+        let elapsed = unix_ms.saturating_sub(now.unix_ms);
+        now.monotonic += Duration::from_millis(elapsed);
+        now.unix_ms = unix_ms;
     }
 }
+
+impl BundleClock for Clock {
+    fn sample(&self) -> ClockSample {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[test]
+fn scripted_lease_clock_advances_only_with_the_scenario() {
+    let clock = Clock::new(9_000);
+    let start = clock.sample().monotonic;
+    assert_eq!(clock.sample().monotonic, start);
+    clock.set_time(10_000);
+    let advanced = clock.sample();
+    assert_eq!(advanced.monotonic - start, Duration::from_secs(1));
+    clock.set_time(9_900);
+    assert_eq!(clock.sample().monotonic, advanced.monotonic);
+    assert_eq!(clock.sample().unix_ms, 9_900);
+}
+
 fn request(workspace: &WorkspaceId, process: &str) -> v1::SyncConfigRequest {
     v1::SyncConfigRequest {
         workspace_id: workspace.to_string(),
@@ -119,11 +146,11 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     .unwrap();
     fixture::publish(&management, &source, "t07-plan-v1");
     fixture::grant(&repository);
-    let clock = Arc::new(Clock(AtomicU64::new(9_000)));
+    let clock = Arc::new(Clock::new(9_000));
     // The trusted provisioning adapter records an explicit period while it is
     // current. Its expiry passes before this service's first bundle assembly.
     store.record_budget_period(&period).unwrap();
-    clock.0.store(10_000, Ordering::SeqCst);
+    clock.set_time(10_000);
     let service = ManagementSync::open_with_clock(
         repository.clone(),
         key.clone(),
@@ -167,7 +194,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
         .unwrap();
     assert_eq!(quote.rates.input_uncached, TokenRateV1::known(1_000_000));
     req.confirmed_version = first.target_version.clone();
-    clock.0.store(10_100, Ordering::SeqCst);
+    clock.set_time(10_100);
     let same = runtime
         .block_on(service.sync_config(caller(), req.clone()))
         .unwrap();
@@ -223,7 +250,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     req = restarted;
     req.confirmed_version = restart.target_version.clone();
     pg.control("stop");
-    clock.0.store(10_200, Ordering::SeqCst);
+    clock.set_time(10_200);
     assert!(
         runtime
             .block_on(service.sync_config(caller(), req.clone()))
@@ -238,7 +265,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
         Some(Configuration::Unchanged(_))
     ));
     req.confirmed_version = recovered.target_version.clone();
-    clock.0.store(20_000, Ordering::SeqCst);
+    clock.set_time(20_000);
     let renewed = runtime
         .block_on(service.sync_config(caller(), req.clone()))
         .expect("expired spending periods must not block credential lease renewal");
