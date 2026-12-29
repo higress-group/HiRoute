@@ -84,12 +84,11 @@ fn indexer_rechecks_a_late_live_source_changed_by_a_peer_writer() {
         .execute("UPDATE content_instances_v2 SET state='installing'", [])
         .unwrap();
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 0);
-    assert!(builder.idle);
+    assert_eq!(builder.cycle_until_idle(&store), 0);
     let peer = rusqlite::Connection::open(&store.activity_path).unwrap();
     peer.execute("UPDATE content_instances_v2 SET state='complete'", [])
         .unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     let hits = store
         .search_observed_text(
             &crate::query_v2::search_tests::reader(true),
@@ -123,7 +122,7 @@ fn indexer_does_not_declare_idle_when_a_source_changes_behind_the_cursor() {
         .execute("UPDATE content_instances_v2 SET state='complete'", [])
         .unwrap();
     builder.idle = true;
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
 }
 
 #[test]
@@ -148,7 +147,7 @@ fn a_new_source_seeks_past_indexed_history_without_scanning_it_again() {
     crate::query_v2::search_tests::source(&store, b"fresh needle");
     store.connection.lock().trace(Some(count_source_windows));
     SOURCE_WINDOWS.with(|count| count.set(0));
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     assert!(SOURCE_WINDOWS.with(|count| count.get()) <= 2);
     let hits = store
         .search_observed_text(

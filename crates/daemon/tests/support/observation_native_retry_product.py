@@ -3,6 +3,7 @@ import http.client
 import json
 from pathlib import Path
 import sys
+import time
 
 from decision_services_product import native_history_decisions
 from model_connections_product import MODEL, NATIVE_TOKEN, NativeUpstream, save_native_source
@@ -11,7 +12,7 @@ from observation_content_fault_product import (
 )
 from publication_process import configure_model_settings_v2
 from publication_product import Product, encoded
-from usage_query_gateway_product import publish_plan
+from usage_query_gateway_product import publish_plan, reader_busy
 
 
 def rows(product, sql, values=()):
@@ -70,9 +71,29 @@ def send(product, messages, turn, failed=False, session='native-content-retry', 
 
 
 def query(product, view, value):
-    return product.public_cli('sessions show', {
-        'schema': 'hiroute.observation.query/v2',
-        'intent': {'view': view, 'query': value}})[1]['data']
+    payload = {'schema': 'hiroute.observation.query/v2', 'read_failure_details': True,
+               'intent': {'view': view, 'query': value}}
+    deadline = time.monotonic() + 5
+    while True:
+        code, envelope = product.public_cli('sessions show', payload, success=False)
+        if not reader_busy(code, envelope):
+            assert code == 0, ('sessions show', view, envelope)
+            return envelope['data']
+        delay = envelope['error']['observation_read']['retry_after_ms'] / 1000
+        assert time.monotonic() + delay <= deadline, ('sessions show', view, envelope)
+        time.sleep(delay)
+
+
+def indexed_content(product, request_id, content_id):
+    # Capture completion and a readable catalog do not imply a published index,
+    # particularly while a restarted daemon is rebuilding unfinished sources.
+    wait_for(lambda: rows(product,
+        "SELECT 1 FROM observation_text_index_v2 i JOIN content_instances_v2 c "
+        "ON c.workspace_id=i.workspace AND c.content_blob_digest=i.digest "
+        "WHERE c.request_id=? AND c.content_id=? AND i.state='ready'",
+        (request_id, content_id)), 'native input text index did not become ready')
+    return query(product, 'content', {'request_id': request_id, 'content_id': content_id,
+                                      'cursor': None})
 
 
 def catalog(product, request_id):
@@ -114,8 +135,7 @@ def verify_carried_input_source(product):
     product.stop()
     product.start()
     assert catalog(product, requests[-1]) == last, 'carried source changed after reopen'
-    text = query(product, 'content', {'request_id': first, 'content_id': source[0]['content_id'],
-                                    'cursor': None})
+    text = indexed_content(product, first, source[0]['content_id'])
     assert text['state'] == 'available', text
     assert ''.join(chunk['text'] for chunk in text['chunks']) == messages[0]['content']
     # Identical text is a distinct occurrence at a genuinely appended input.
@@ -146,14 +166,7 @@ def verify_hermes_long_input_source(product, upstream, decisions):
     users = [c for c in page['contents'] if c['direction'] == 'request_input'
              and c['role'] == 'user' and c['kind'] == 'text']
     source = users[-1]
-    # Capture completion precedes the independent asynchronous text index.
-    wait_for(lambda: rows(product,
-        "SELECT 1 FROM observation_text_index_v2 i JOIN content_instances_v2 c "
-        "ON c.workspace_id=i.workspace AND c.content_blob_digest=i.digest "
-        "WHERE c.request_id=? AND c.content_id=? AND i.state='ready'",
-        (first, source['content_id'])), 'long input text index did not become ready')
-    body = query(product, 'content', {'request_id': first, 'content_id': source['content_id'],
-                                    'cursor': None})
+    body = indexed_content(product, first, source['content_id'])
     assert body['state'] == 'available', body
     assert ''.join(chunk['text'] for chunk in body['chunks']) == current, body
     messages += [
@@ -224,8 +237,7 @@ def run(repository):
             product.start()
             reopened = catalog(product, retry)
             assert reopened == retried, 'native retry history changed after reopen'
-            body = query(product, 'content', {'request_id': first,
-                'content_id': users[0]['content_id'], 'cursor': None})
+            body = indexed_content(product, first, users[0]['content_id'])
             assert body['state'] == 'available' and body['next_cursor'] is None, body
             assert ''.join(c['text'] for c in body['chunks']) == messages[0]['content'], body
 

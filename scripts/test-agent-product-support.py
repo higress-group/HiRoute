@@ -24,6 +24,7 @@ from publication_product import Product
 from publication_process import AgentSettingsPreviewBlocked
 import standalone_headless_product as headless
 import quickstart_analysis
+import observation_native_retry_product as native_retry
 from dsh_native_context import DshModelSettings, read_patch, encode_patch
 from decision_services_product import DecisionEndpoint
 from additional_native_history_product import (
@@ -286,6 +287,53 @@ class ObservationReadRetryTests(unittest.TestCase):
             'details_schema': 'hiroute.observation.read-failure/v1',
             'observation_read': {'reason': 'reader_busy', 'retry_after_ms': 100, 'action': 'retry_read'},
         }}
+
+    def test_native_retry_waits_for_the_matching_index_before_reading_content(self):
+        product = Product.__new__(Product)
+        body = {'state': 'available', 'chunks': [{'text': 'original input'}]}
+
+        def read(_, view, page):
+            self.assertEqual(view, 'content')
+            self.assertEqual(page, {'request_id': 'original', 'content_id': 'body', 'cursor': None})
+            self.assertAlmostEqual(self.now, .05)
+            return body
+
+        with patch.object(native_retry, 'rows', side_effect=[[], [(1,)]]) as check, \
+                patch.object(native_retry, 'query', side_effect=read) as query:
+            self.assertEqual(native_retry.indexed_content(product, 'original', 'body'), body)
+        self.assertEqual([call.args[2] for call in check.call_args_list],
+                         [('original', 'body')] * 2)
+        query.assert_called_once()
+
+    def test_native_retry_reads_only_the_original_page_after_busy(self):
+        page = {'request_id': 'original', 'content_id': 'body', 'cursor': None}
+        body = {'state': 'available', 'chunks': [{'text': 'original input'}]}
+        replies = [(6, self.busy()), (0, {'status': 'succeeded', 'data': body})]
+        with patch.object(Product, 'public_cli', side_effect=replies) as cli:
+            self.assertEqual(native_retry.query(Product.__new__(Product), 'content', page), body)
+        first, second = cli.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(first.args, ('sessions show', {
+            'schema': 'hiroute.observation.query/v2', 'read_failure_details': True,
+            'intent': {'view': 'content', 'query': page}}))
+        self.assertEqual(first.kwargs, {'success': False})
+        self.assertAlmostEqual(self.now, .1)
+
+    def test_native_retry_does_not_mask_persistent_or_unclassified_errors(self):
+        busy = self.busy()
+        storage = self.busy()
+        storage['error']['observation_read']['reason'] = 'storage_unavailable'
+        for error in (storage, {'error': {'code': 'OBSERVATION_UNAVAILABLE'}}, busy):
+            with self.subTest(error=error), patch.object(Product, 'public_cli',
+                    return_value=(6, error)) as cli:
+                with self.assertRaises(AssertionError) as failure:
+                    native_retry.query(Product.__new__(Product), 'content', {})
+                self.assertIn(error, failure.exception.args[0])
+                if error is busy:
+                    self.assertGreater(cli.call_count, 1)
+                    self.assertLessEqual(self.now, 5)
+                else:
+                    self.assertEqual(cli.call_count, 1)
 
     def test_busy_then_success_reuses_exact_scope_cursor_and_body(self):
         busy = self.response(self.busy(), 6)

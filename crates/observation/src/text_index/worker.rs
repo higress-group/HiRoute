@@ -60,6 +60,20 @@ impl TextIndexBuilder {
         })
     }
 
+    // A cycle can yield after consuming a notification but before scanning
+    // its source. Always run at least once, even if the previous pass was idle.
+    #[cfg(test)]
+    pub(super) fn cycle_until_idle(&mut self, store: &LocalObservationStore) -> usize {
+        let mut completed = 0;
+        for _ in 0..8 {
+            completed += self.cycle(store).unwrap();
+            if self.idle {
+                return completed;
+            }
+        }
+        panic!("text index did not reach idle after 8 cycles ({completed} completed)");
+    }
+
     /// One production maintenance owner, at most 8 MiB input and 500 ms between
     /// block operations per cycle. Ordinary filesystem IO is not hard realtime.
     pub fn cycle(&mut self, store: &LocalObservationStore) -> Result<usize, Error> {
