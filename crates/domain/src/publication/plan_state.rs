@@ -17,6 +17,13 @@ impl GatewayPublicationV1 {
         next.schema = GATEWAY_PUBLICATION_SCHEMA_V3.into();
         next.compiler_revision = crate::AGENT_PLAN_COMPILER_REVISION_V3.into();
         next.publication_revision = revision;
+        if let Some(old) = self.alias_registry.alias_for(plan.agent_plan_id())
+            && old != plan.model_alias()
+        {
+            for grant in &mut next.grants {
+                grant.rename_plan(old, &plan)?;
+            }
+        }
         next.alias_registry = aliases;
         next.plans
             .retain(|p| p.agent_plan_id() != plan.agent_plan_id());
@@ -221,6 +228,60 @@ impl GatewayPublicationV1 {
                 return Err(PublicationError::InvalidTransition);
             }
         }
+        Ok(())
+    }
+}
+
+impl GatewayExecutableGrantV2 {
+    /// Preserve the exact principal and protocol selection. A changed route map
+    /// is a new generation even when its bearer credential has not changed.
+    fn rename_plan(
+        &mut self,
+        old: &ModelAlias,
+        plan: &CompiledAgentPlanV1,
+    ) -> Result<(), PublicationError> {
+        if !self.permits_plan(old) {
+            return Ok(());
+        }
+        let next = plan.model_alias();
+        let grant = &mut self.model_grant;
+        if grant.routes.contains_key(next.as_str()) {
+            return Err(PublicationError::InvalidGrant);
+        }
+        let Some(crate::AgentModelRouteV2::Plan { plan_id, .. }) =
+            grant.routes.remove(old.as_str())
+        else {
+            return Err(PublicationError::InvalidGrant);
+        };
+        if &plan_id != plan.agent_plan_id() {
+            return Err(PublicationError::InvalidGrant);
+        }
+        grant.routes.insert(
+            next.as_str().to_owned(),
+            crate::AgentModelRouteV2::Plan {
+                plan_id,
+                alias: next.clone(),
+                revision: plan.body.agent_plan_revision,
+                semantic_digest: plan.body.materialized_route_digest.clone(),
+            },
+        );
+        if let Some(protocol) = grant.route_protocols.remove(old.as_str()) {
+            grant
+                .route_protocols
+                .insert(next.as_str().to_owned(), protocol);
+        }
+        *grant = crate::AgentModelGrantV2::seal_for_access(
+            &self.grant_id,
+            grant.protocol,
+            std::mem::take(&mut grant.routes),
+            std::mem::take(&mut grant.route_protocols),
+            grant.consumer,
+        )
+        .map_err(|_| PublicationError::InvalidGrant)?;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(PublicationError::InvalidGrant)?;
         Ok(())
     }
 }

@@ -3,7 +3,7 @@ import { manualProxyError, networkDraft, networkEdit, networkFailureText, networ
 import { SecretTransportWarning } from '../../host/ConsoleUi';
 import { connectionName, connectionTemplate } from '../../ui/provider-identity';
 import { ProviderIcon } from '../../ui/ProviderIcon';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauriHost } from '../../host/index.ts';
 
 import { Dialog } from '../../ui/Dialog';
@@ -76,6 +76,7 @@ function emptyAdditionalEndpoint(protocol: UpstreamProtocol, authentication: Mod
 }
 
 export function ModelConnectionForm(props: ModelConnectionFormProps) {
+  const upstreamHintId = useId();
   const { backend, language, directOnly = false } = props;
   const zh = language === 'zh';
   const savedDirect = props.savedDirect ? props.savedSource : undefined;
@@ -96,6 +97,9 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
   const [draft, setDraft] = useState<ModelConnectionDraft>(() => ({ ...props.initialDraft,
     display_name: props.initialDraft.display_name || (catalogEnabled ? '' : zh ? '自定义 API' : 'Custom API'),
   }));
+  const editedModel = props.modelEdit && draft.models.find(model => model.client_id === props.modelEdit?.clientId);
+  const editableModel = savedDirect?.provenance === 'user_configured' ? editedModel : undefined;
+  const originalModel = editedModel && props.initialDraft.models.find(model => model.client_id === editedModel.client_id);
   const credentialChanged = Boolean(savedDirect && credentialContext(draft) !== credentialContext(props.initialDraft));
   const [screen, setScreen] = useState<Screen>(reviewExisting && props.appendTo ? 'manual' : catalogEnabled ? 'catalog' : 'connection');
   const [phase, setPhase] = useState<Phase>('editing');
@@ -648,7 +652,15 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
     const current = { ...base, inference_model_id: inferenceModelId, models: selectedModels };
     // The check needs complete execution defaults, but the editable draft must
     // retain the user's declarations (including an explicit unknown value).
-    const checkedModels = selectedModels.map(withCapabilityFallback);
+    // A saved model can explicitly have unknown facts. Leave those and all
+    // sibling declarations intact, including on checks with a new credential.
+    const checkedModels = props.modelEdit && editableModel ? selectedModels : selectedModels.map(withCapabilityFallback);
+    if (props.modelEdit && editableModel) {
+      const name = editableModel.display_name.trim();
+      if (!name || name.includes('\0') || new TextEncoder().encode(name).length > 256) {
+        setError('SAVED_MODEL_NAME_INVALID'); return;
+      }
+    }
     if ((!savedDirect && current.display_name.trim().length > 60) || (!current.existing_source_id && (props.existingNames ?? []).includes(current.display_name.trim()))) { setError('CONNECTION_NAME_CONFLICT'); return; }
     const allowedIds = new Set([...preservedModelIds.current,
       ...(!custom ? registeredCandidates.map(model => model.upstream_model_id) : [])]);
@@ -686,7 +698,7 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
       setError('MODEL_CONNECTION_KEY_REQUIRED');
       return;
     }
-    if (saveAfterCheck) {
+    if (saveAfterCheck || (props.modelEdit && editableModel)) {
       const validation = (new Set(checkedModels.map(model => model.upstream_model_id)).size !== checkedModels.length ? 'MODEL_ID_DUPLICATE' : '') || checkedModels.map(model => manualModelError(model, allowedIds)).find(Boolean) || (!checkedModels.length ? 'MODEL_ID_REQUIRED' : '');
       if (validation) { setError(validation); return; }
     }
@@ -727,7 +739,10 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
       }
       const inputCandidate = checkingDraft.authentication.kind === 'none' ? null : protectedInputRef.current;
       const edit = networkEdit(directOnly && !savedDirect ? undefined : checkingDraft.network);
-      const savedCheck = Boolean(savedDirect && !destinationChanged && !inputCandidate);
+      const modelChanged = editableModel && originalModel && (
+        editableModel.display_name.trim() !== originalModel.display_name
+        || editableModel.capabilities !== originalModel.capabilities);
+      const savedCheck = Boolean(savedDirect && !modelChanged && !destinationChanged && !inputCandidate);
       let checked: ModelConnectionCheckView;
       if (savedDirect && savedCheck) {
         checked = await checkSavedNativeConnection({
@@ -788,6 +803,13 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
       if (savedDirect) {
         const refs = savedModelRefsForCheck(savedDirect, checked);
         if (!refs) { releaseChangedDestinationInput(); setError('SAVED_MODEL_SELECTION_CHANGED'); setPhase('editing'); return; }
+        if (editableModel && checkedModels.some(declaration => {
+          const matches = checked.candidate.models.filter(model => model.upstream_model_id === declaration.upstream_model_id);
+          return matches.length !== 1 || matches[0].display_name !== declaration.display_name.trim()
+            || matches[0].membership !== declaration.membership;
+        })) {
+          releaseChangedDestinationInput(); setError('SAVED_MODEL_DECLARATION_CHANGED'); setPhase('editing'); return;
+        }
         setSelected(new Set(refs));
         setScreen('models');
         setPhase('editing');
@@ -944,8 +966,10 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
   const canCheckSelection = custom || registeredExecutable;
   const optionUnavailable = error === 'MODEL_CONNECTION_OPTIONS_UNAVAILABLE' || error === 'MODEL_CONNECTION_OPTION_UNAVAILABLE';
   const title = props.appendTo ? (zh ? `向「${props.appendTo.display_name}」添加模型` : `Add models to “${props.appendTo.display_name}”`)
+    : editedModel ? (props.mutable || props.modelEdit?.onEditPrice ? (zh ? '编辑模型' : 'Edit model') : (zh ? '查看模型设置' : 'Review model settings'))
     : savedDirect ? (zh ? `编辑接入 · ${savedDirect.display_name}` : `Edit connection · ${savedDirect.display_name}`)
     : reviewExisting ? (zh ? '查看端点' : 'Review endpoints') : zh ? '连接 API' : 'Connect an API';
+  const connectionFieldsDisabled = (!props.mutable && !directOnly) || Boolean(props.appendTo) || Boolean(editedModel && !props.mutable);
   const editingSaved = Boolean(savedDirect || reviewExisting);
   const step = screen === 'catalog' ? 0 : screen === 'connection' ? 1 : 2;
   const footer = networkReview && screen === 'network_review' && !busy
@@ -954,15 +978,17 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
     ? <button className="btn" type="button" disabled={phase === 'saving'} onClick={cancelActiveCheck}>{phase === 'saving' ? (zh ? '正在保存…' : 'Saving…') : (zh ? '取消检查' : 'Cancel check')}</button>
     : screen === 'catalog'
       ? <><button className="btn" type="button" onClick={() => void requestClose('back')}>{zh ? '返回' : 'Back'}</button><span className="field-help">{zh ? '选择服务后继续配置' : 'Choose a service to continue'}</span></>
+      : screen === 'connection' && editedModel && !props.mutable
+      ? <button className="btn" type="button" onClick={() => void requestClose('cancel')}>{zh ? '关闭' : 'Close'}</button>
       : screen === 'connection'
       ? <><button className="btn" type="button" onClick={() => catalogEnabled ? returnToCatalog() : void requestClose('back')}>{catalogEnabled && (props.singleProductShortcut || props.initialConnectionOptionId) ? (zh ? '更换服务' : 'Change service') : (zh ? '返回' : 'Back')}</button><button className="btn btn-primary" type="submit" form="mc-connection-form" disabled={!props.mutable || !networkReady || (!directOnly && Boolean(manualProxyError(draft.network ?? networkDraft()))) || (!custom && (optionsLoading || !registeredExecutable))}>{zh ? '检查并继续' : 'Check and continue'}</button></>
       : screen === 'manual'
         ? <><button className="btn" type="button" onClick={backWithinFlow}>{zh ? '返回' : 'Back'}</button><button className="btn btn-primary" type="submit" form="mc-manual-form" disabled={!props.mutable || (directOnly && !canCheckSelection)}>{zh ? '检查并保存' : 'Check and save'}</button></>
-        : <><button className="btn" type="button" onClick={backWithinFlow}>{zh ? '返回' : 'Back'}</button>{!savedDirect && <span className="connection-selection-count">{zh ? `已选择 ${selectedCount} 个模型` : `${selectedCount} models selected`}</span>}<button className="btn btn-primary" type="button" disabled={!props.mutable || !selectedCount} onClick={() => void saveSelected()}>{zh ? '保存连接' : 'Save connection'}</button></>;
+        : <><button className="btn" type="button" onClick={backWithinFlow}>{zh ? '返回' : 'Back'}</button>{!savedDirect && <span className="connection-selection-count">{zh ? `已选择 ${selectedCount} 个模型` : `${selectedCount} models selected`}</span>}<button className="btn btn-primary" type="button" disabled={!props.mutable || !selectedCount} onClick={() => void saveSelected()}>{editedModel ? (zh ? '保存模型' : 'Save model') : (zh ? '保存连接' : 'Save connection')}</button></>;
 
   return <Dialog open title={title} className="connection-dialog" closeLabel={phase === 'saving' ? (zh ? '正在保存' : 'Saving') : (zh ? editingSaved ? '关闭' : '取消添加' : 'Cancel')} closeDisabled={phase === 'saving'} onClose={() => void requestClose('cancel')} footer={footer}>
     <section className="connection-flow" ref={flow} aria-label={editingSaved ? title : (zh ? '添加模型连接' : 'Add model connection')}>
-      {!savedDirect && <ol className="connection-steps" aria-label={zh ? '连接步骤' : 'Connection steps'}>{(zh ? ['选择服务', '配置连接', '选择模型'] : ['Choose service', 'Configure', 'Choose models']).map((label, index) => <li key={label} className={index < step ? 'complete' : index === step ? 'current' : ''} aria-current={index === step ? 'step' : undefined}><span>{index < step ? <UiIcon name="check" /> : index + 1}</span>{label}</li>)}</ol>}
+      {!savedDirect && !editedModel && <ol className="connection-steps" aria-label={zh ? '连接步骤' : 'Connection steps'}>{(zh ? ['选择服务', '配置连接', '选择模型'] : ['Choose service', 'Configure', 'Choose models']).map((label, index) => <li key={label} className={index < step ? 'complete' : index === step ? 'current' : ''} aria-current={index === step ? 'step' : undefined}><span>{index < step ? <UiIcon name="check" /> : index + 1}</span>{label}</li>)}</ol>}
       {props.connectionChoice && <fieldset className="connection-source-choice" disabled={busy || !props.mutable}>{props.connectionChoice}</fieldset>}
       {props.appendTo && <p className="field-help">{reviewExisting
         ? zh ? '可查看使用已有端点与凭据的手工模型表单。' : 'Review the manual model form for this connection’s saved endpoints and credentials.'
@@ -974,9 +1000,28 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
       <div className="connection-screen" hidden={busy}>
         {screen === 'catalog' && <ConnectionDirectory options={registeredOptions} loading={optionsLoading} language={language} free={free} reviewUnavailable={directOnly} onSelect={chooseConnection} onCustom={props.allowCustom === false ? undefined : () => chooseConnection(null)} onReload={() => void loadConnectionOptions()} onInteraction={() => { shortcutDecided.current = true; }} />}
         <form hidden={screen !== 'connection'} id="mc-connection-form" onSubmit={event => { event.preventDefault(); void runCheck(false); }}>
-          <fieldset className="connection-fields" disabled={(!props.mutable && !directOnly) || Boolean(props.appendTo)}>
-            <div className="connection-config-heading"><ProviderIcon optionId={savedRegisteredId ?? (custom ? draft.display_template_id : registeredOption?.connection_option_id)} language={language} /><div><h3>{savedRegisteredId ? connectionName(savedRegisteredId, language, savedRegisteredOption?.display_name ?? savedDirect?.display_name ?? '') : custom ? (zh ? '自定义 API' : 'Custom API') : productName}</h3>{!editingSaved && <p>{custom ? (zh ? '填写服务地址，连接兼容的模型服务' : 'Connect a compatible model service') : connectionTemplate(registeredOption?.connection_option_id)?.description[language]}</p>}</div></div>
-            <label className="field"><span className="field-label">{zh ? '连接名称' : 'Connection name'}</span><input className="input" maxLength={60} readOnly={Boolean(savedDirect)} data-autofocus={screen === 'connection' && !savedDirect ? true : undefined} value={draft.display_name} placeholder={zh ? '例如：团队模型服务' : 'e.g. Team models'} onChange={event => invalidate(current => ({ ...current, display_name: event.target.value }), false, 'connection')} /><span className="field-help">{zh ? '用于区分不同账号或用途，保存后可在模型列表中看到。' : 'Distinguish accounts or purposes. This name appears in your model list.'}</span></label>
+          {editedModel && <section className="connection-fields saved-model-fields">
+            {editableModel ? <ManualModelEditor saved model={editableModel} language={language} disabled={!props.mutable || busy}
+              onChange={next => invalidate(current => ({ ...current,
+                models: current.models.map(value => value.client_id === next.client_id ? next : value),
+              }), false, 'connection')} /> : <>
+              <strong>{editedModel.display_name}</strong>
+              <p className="field-help">{zh ? '当前接入的模型显示名称和能力只读。只有全部模型均为手工声明的自定义直连接入支持修改。'
+                : 'The display name and capabilities are read-only. Editing requires a custom direct connection with manually declared models and capabilities.'}</p>
+            </>}
+            {props.modelEdit?.onEditPrice && <div className="actions">
+              <button className="btn" type="button" disabled={busy} onClick={async () => {
+                if (await confirmReplacement()) props.modelEdit?.onEditPrice?.();
+              }}>{zh ? '调整价格' : 'Edit pricing'}</button>
+              <span className="field-help">{zh ? '价格单独保存。' : 'Pricing is saved separately.'}</span>
+            </div>}
+          </section>}
+          <fieldset className="connection-fields" disabled={connectionFieldsDisabled}>
+            <div className="connection-config-heading"><ProviderIcon optionId={savedRegisteredId ?? (custom ? draft.display_template_id : registeredOption?.connection_option_id)} language={language} /><div><h3>{editedModel ? draft.display_name : savedRegisteredId ? connectionName(savedRegisteredId, language, savedRegisteredOption?.display_name ?? savedDirect?.display_name ?? '') : custom ? (zh ? '自定义 API' : 'Custom API') : productName}</h3>{!editingSaved && <p>{custom ? (zh ? '填写服务地址，连接兼容的模型服务' : 'Connect a compatible model service') : connectionTemplate(registeredOption?.connection_option_id)?.description[language]}</p>}</div></div>
+            {editedModel ? <p className="field-help">{zh
+              ? 'API 地址和 Key 对此接入下的所有模型生效。路由引用可能限制修改。'
+              : 'Endpoint and key changes apply to all models on this connection. Route references may restrict changes.'}</p> :
+            <label className="field"><span className="field-label">{zh ? '连接名称' : 'Connection name'}</span><input className="input" maxLength={60} readOnly={Boolean(savedDirect)} data-autofocus={screen === 'connection' && !savedDirect ? true : undefined} value={draft.display_name} placeholder={zh ? '例如：团队模型服务' : 'e.g. Team models'} onChange={event => invalidate(current => ({ ...current, display_name: event.target.value }), false, 'connection')} /><span className="field-help">{zh ? '用于区分不同账号或用途，保存后可在模型列表中看到。' : 'Distinguish accounts or purposes. This name appears in your model list.'}</span></label>}
             {draft.authentication.kind !== 'none' && <label className="field">{(!directOnly || (props.mutable && canCheckSelection)) && <SecretTransportWarning language={props.language} />}<span className="field-label">API Key</span><input className="input" data-autofocus={Boolean(savedDirect && screen === 'connection') || undefined} disabled={!props.mutable || multipleSavedKeys || (!custom && (optionsLoading || !registeredOption || (directOnly && !registeredExecutable)))} ref={password} type="password" autoComplete="off" spellCheck={false} placeholder={protectedInputRef.current ? '••••••••••••••••' : credentialChanged ? (zh ? '输入适用于新配置的 API Key' : 'Enter an API key for the new settings') : draft.existing_source_id ? (zh ? '留空使用已保存的 Key' : 'Leave blank to use the saved key') : (zh ? '粘贴此产品的 API Key' : 'Paste this product’s API key')} onChange={() => invalidate(current => ({ ...current, candidate_ref: null }), true, 'connection')} /></label>}
             {savedDirect && (multipleSavedKeys || draft.authentication.kind !== 'none') && <p className="field-help">{multipleSavedKeys
               ? zh ? '此接入有多个 Key。可使用已保存的凭据检查，单独替换 Key 暂不可用。' : 'This connection has multiple keys. You can check with saved credentials. Replacing an individual key is unavailable here.'
@@ -987,9 +1032,26 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
                   : zh ? '此接入尚未保存 Key。' : 'This connection has no saved key yet.'}</p>}
             {credentialReentry && !credentialChanged && !password.current?.value && !pendingSecret.current && <p className="field-help" role="status">{savedDirect ? (zh ? '请重新输入替换用的 API Key。' : 'Re-enter the replacement API key.') : (zh ? '使用需要认证的方式时，请重新输入之前的 Key。' : 'Re-enter the previous key when using authentication.')}</p>}
             {!custom && registeredOption && <div className="connection-key-help"><span className="field-help">{zh ? '请使用上方产品对应的 Key。' : 'Use the key for the product shown above.'}</span>{connectionTemplate(registeredOption.connection_option_id)?.documentation_url && <a href={connectionTemplate(registeredOption.connection_option_id)?.documentation_url} target="_blank" rel="noreferrer" onClick={event => void openDocumentation(event, connectionTemplate(registeredOption.connection_option_id)?.documentation_url)}>{zh ? '获取 API Key' : 'Get an API key'}<UiIcon name="arrow" /></a>}{externalLinkError && <div className="callout warn" role="alert"><UiIcon name="warning" /><span>{zh ? '无法打开默认浏览器；当前表单内容已保留。' : 'The default browser could not be opened. Your form input is retained.'}</span></div>}</div>}
+            {custom && <label className="field"><span className="field-label">Base URL</span><input className="input" inputMode="url" disabled={endpointFieldsLocked} value={draft.base_url} placeholder="https://example.com/v1" onChange={event => invalidate(current => ({ ...current, base_url: event.target.value }), true, 'connection')} /><PlaintextHttpWarning baseUrl={draft.base_url} zh={zh} /></label>}
+          </fieldset>
+          {editedModel && <section className="connection-fields saved-upstream-fields">
+            <div className="field">
+              <label className="field-label" htmlFor={upstreamHintId + '-input'}>{zh ? '上游模型名称（model）' : 'Upstream model name (model)'}</label>
+              <input id={upstreamHintId + '-input'} className="input" readOnly aria-describedby={upstreamHintId} value={editedModel.upstream_model_id} />
+              <span id={upstreamHintId} className="field-help">{zh
+                ? '网关向上游发送请求时，model 参数使用这个值。已绑定，只读。'
+                : 'The gateway sends this value as model to the upstream provider. This binding is read-only.'}</span>
+            </div>
+            {props.modelEdit?.onNewConnection && <div className="actions">
+              <span className="field-help">{zh ? '更换上游模型请新建接入，已有路由不会自动切换。' : 'To change the upstream model, create a connection. Existing routes stay on the original binding.'}</span>
+              <button className="btn btn-quiet" type="button" disabled={busy} onClick={async () => {
+                if (await confirmReplacement()) props.modelEdit?.onNewConnection?.();
+              }}>{zh ? '新建接入' : 'New connection'}</button>
+            </div>}
+          </section>}
+          <fieldset className="connection-fields connection-protocol-fields" disabled={connectionFieldsDisabled}>
             {custom ? <fieldset className="connection-fields" disabled={endpointFieldsLocked}>
               <legend className="sr-only">{zh ? '端点设置' : 'Endpoint settings'}</legend>
-              <label className="field"><span className="field-label">Base URL</span><input className="input" inputMode="url" value={draft.base_url} placeholder="https://example.com/v1" onChange={event => invalidate(current => ({ ...current, base_url: event.target.value }), true, 'connection')} /><PlaintextHttpWarning baseUrl={draft.base_url} zh={zh} /></label>
               <label className="field"><span className="field-label">{zh ? '协议' : 'Protocol'}</span><select className="select" value={draft.protocol} onChange={event => {
                 const protocol = event.target.value as UpstreamProtocol;
                 invalidate(current => {
@@ -1021,7 +1083,7 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
                   };
                 }, true, 'connection');
               }}><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="messages">Anthropic Messages</option></select></label>
-              {!savedDirect && (directOnly || (!optionsLoading && metadataPrefills.length > 0)) && <Disclosure className="connection-details" language={language} label={zh ? '使用接入资料预填（可选）' : 'Use connection prefill (optional)'}><div className="connection-fields metadata-prefill-fields">
+              {!savedDirect && !editedModel && (directOnly || (!optionsLoading && metadataPrefills.length > 0)) && <Disclosure className="connection-details" language={language} label={zh ? '使用接入资料预填（可选）' : 'Use connection prefill (optional)'}><div className="connection-fields metadata-prefill-fields">
                 <label className="field"><span className="field-label">{zh ? '接入资料预填（可选）' : 'Connection prefill (optional)'}</span><select className="select" value={metadataPrefillKey} disabled={directOnly && (!optionsReady || !metadataPrefills.length)} onChange={event => selectMetadataPrefill(event.target.value)}>
                   <option value="">{zh ? '不使用预填' : 'No prefill'}</option>
                   <optgroup label={zh ? '内置接入' : 'Built-in connections'}>
@@ -1073,7 +1135,7 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
             {!custom && <p className="field-help">{zh ? '检查连接配置；提供目录时读取模型，不发送推理请求。' : 'Checks connection settings and reads the model directory when available, without inference requests.'}</p>}
             {!savedDirect && !directOnly && <button className="btn btn-quiet connection-manual-entry" type="button" onClick={openManual}>{zh ? '手工维护模型' : 'Edit models manually'}</button>}
           </fieldset>
-          {directOnly && !savedDirect && <button className="btn btn-quiet connection-manual-entry" type="button" onClick={openManual}>{props.appendTo ? (zh ? '手工添加模型 ID' : 'Add a model ID manually') : (zh ? '手工维护模型' : 'Edit models manually')}</button>}
+          {directOnly && !savedDirect && !editedModel && <button className="btn btn-quiet connection-manual-entry" type="button" onClick={openManual}>{props.appendTo ? (zh ? '手工添加模型 ID' : 'Add a model ID manually') : (zh ? '手工维护模型' : 'Edit models manually')}</button>}
           {directOnly ? <>
             <ClusterNetworkSummary mode={networkSource?.policy.mode ?? (draft.existing_source_id ? props.savedNetworkMode : 'direct')} language={language} />
             {networkLoadError ? <div className="callout warn" role="alert" data-error-code={networkLoadError}>{savedNetworkErrorMessage(networkLoadError, zh)}<button className="btn" type="button" onClick={() => setNetworkLoadAttempt(v => v + 1)}>{zh ? '重试' : 'Retry'}</button></div> : !networkReady && <p role="status">{zh ? '正在读取已保存的网络设置…' : 'Reading saved network settings…'}</p>}
@@ -1094,7 +1156,12 @@ export function ModelConnectionForm(props: ModelConnectionFormProps) {
         {screen === 'network_review' && networkReview && networkSource && <NativeNetworkImpact before={networkSource.policy} after={networkEdit(draft.network).policy} models={networkSource.models} decisions={networkSource.decisions} language={language} />}
         {screen === 'models' && result && savedDirect && <section className="model-selection" aria-live="polite">
           <h3>{zh ? '保留已接入的模型' : 'Keep connected models'}</h3>
-          <ul>{savedDirect.models.map(model => <li key={model.binding_id}>{model.display_name}</li>)}</ul>
+          <ul>{savedDirect.models.map(model => <li key={model.binding_id}>
+            {model.binding_id === editableModel?.client_id && model.display_name !== editableModel.display_name.trim()
+              ? `${model.display_name} → ${editableModel.display_name.trim()}` : model.display_name}
+          </li>)}</ul>
+          {editableModel && originalModel && editableModel.capabilities !== originalModel.capabilities &&
+            <p className="field-help">{zh ? '将一并保存该模型的能力与限制。' : 'This also saves the model’s capabilities and limits.'}</p>}
           {result.directory === 'not_run' && <p className="field-help">{zh ? '未读取模型目录。' : 'The model directory was not queried.'}</p>}
           {result.directory === 'partial' && <p className="field-help">{zh ? '仅读取了部分模型目录。' : 'Only part of the model directory was read.'}</p>}
           {result.authentication !== 'verified' && result.authentication !== 'not_required' && <p className="field-help">{zh ? '凭据尚未验证。' : 'Credentials have not been verified.'}</p>}

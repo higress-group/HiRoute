@@ -4,6 +4,13 @@
 immediately after model identity, before defaults, pricing and source configuration.
 Trials remain in their own product flow.
 
+In Management, **Edit model** uses the selected binding ID to identify one
+declaration in the Direct connection editor. The editor checks a custom draft
+when the name or capabilities change. It preserves sibling declarations and
+reviews the saved IDs before submission. A catalog, observed or missing fact
+that cannot be round-tripped through the user declaration API keeps the model
+fields read-only. **New connection** starts a clean custom draft for a different model ID. It carries over no key, binding or route. Price changes use the separate pricing editor.
+
 In the management Console, connection check details distinguish the latest check
 in the current page from the saved configuration and Gateway health. Connection
 forms, network impact, key entry and lifecycle confirmations can be opened for
@@ -59,3 +66,8 @@ choice can later restore its exact native parameter without guessing from model
 names. This does not change the current custom value. Each native kind keeps its
 staged draft while switching kinds; compatible native companion controls are
 retained during both native and connector-owned materialization.
+
+In Management, `RouteMappings` projects published routes and marks current drafts.
+`route-mapping.ts` selects active candidates for both directions and compares
+the current editor with the published route. Resolve a binding to its source and
+model reference before navigation. The route editor owns all writes and confirmation.

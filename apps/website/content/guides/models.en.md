@@ -66,6 +66,10 @@ Have a Qoder or WorkBuddy account? Connect the models it offers through [headles
 
 You are ready to configure a route when the saved model appears among its candidates. A successful real request is the next check for upstream inference and tool use.
 
+In the enterprise management console, select a model in **Models** and choose **Edit model**. Below **Base URL**, **Upstream model name (model)** shows the read-only model ID sent to the provider. **Model display name** identifies the model in HiRoute. Clients use the route’s **Client-facing model name (model)** in their requests.
+
+For custom Direct connections with manually declared models and capabilities, edit **Model display name** or expand **Capabilities and limits**. For a different upstream model, choose **New connection**. Existing routes stay on the original binding. API endpoint and key changes affect every model on the connection. Choose **Check and continue**, review the changes and choose **Save model**. Existing routes may restrict changes. Where available, **Edit pricing** saves separately.
+
 <h2 id="subscription-api-credits">Connect a subscription and its API credits</h2>
 
 After you connect and check a Codex or Claude subscription, the same form lets you enter the matching OpenAI or Anthropic API key, or choose an existing API connection. Leave it blank to use the subscription only. Choose models and save once, and the available models from both sides are imported together.
@@ -96,6 +100,14 @@ Leave **Initial available amount** blank to start with the full amount, or enter
 For CLI versions whose `compute budgets get --help` lists the JSON input options, follow the [CLI steps for reading and editing allowances](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.md#inspect-and-preview-api-key-allowances).
 
 Allowances estimate ordinary inference spending through HiRoute. For known prices, HiRoute reserves funds before forwarding a request and settles the charge when the request finishes. Decision model calls and their connection tests do not use this local allowance, even if they reuse the same API key. The provider can still bill or limit both types of traffic. Set the applicable input, output and cache rates in the same currency under **Edit pricing**. A request with unknown prices can proceed and stays unpriced in the records, outside the spending total. When the allowance cannot cover a known charge, HiRoute tries another key or the next candidate.
+
+## Test a model in Management
+
+In the Management Web console, open **Models**, select a saved direct API model and choose **Upstream test**. Check the connection, upstream model name and protocol. This test calls the provider directly and bypasses Gateway routing.
+
+Edit the message before sending. Follow progress, read the reply or check errors under **Test result** in the same dialog. Scroll long replies there, or edit the message and send again. Direct tests use the first enabled key when required. Keys requiring budget reservations cannot be used here. Read the reply, elapsed time, and any model name and token counts the provider returns. Use **Gateway test** in **Model mappings** to check client access and routing.
+
+Only **Send test** starts inference and may incur charges. Avoid sensitive input. **Stop waiting** closes the dialog. The provider may still bill a request already sent.
 
 ## Set a proxy
 

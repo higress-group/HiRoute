@@ -18,6 +18,20 @@ fn saved_native_key_policy_uses_public_preview_and_apply_without_minting_credit(
     if crate::test_support::isolated_ignored_agent_home(NAME) {
         return;
     }
+    run_fixture(false);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires exclusive owned PG and loopback synthetic models"]
+fn online_model_test_uses_saved_binding_and_client_key() {
+    const NAME: &str = "management::probe::tests::saved_native_budget::online_model_test_uses_saved_binding_and_client_key";
+    if !crate::test_support::isolated_ignored_agent_home(NAME) {
+        run_fixture(true);
+    }
+}
+
+fn run_fixture(online: bool) {
     let pg = common::Fixture::load_native();
     pg.bootstrap();
     pg.runtime().block_on(async {
@@ -70,8 +84,7 @@ fn saved_native_key_policy_uses_public_preview_and_apply_without_minting_credit(
         }),
     );
     let mut session = ProductSession::new(client, management._runtime.authority());
-    // No responder and no real provider: any unexpected authoring request is
-    // independently visible, including a connect that never sends an HTTP body.
+    // Only the online test arms a responder, and only for explicit test actions.
     let trap = TcpListener::bind("127.0.0.1:0").unwrap();
     trap.set_nonblocking(true).unwrap();
     let evidence = pg.runtime().block_on(async {
@@ -104,6 +117,11 @@ fn saved_native_key_policy_uses_public_preview_and_apply_without_minting_credit(
         assert!(!baseline["publications"].as_array().unwrap().is_empty());
         assert_no_credit(&baseline);
         assert_eq!(pending_connections(&trap), 0);
+        #[cfg(unix)]
+        if online {
+            crate::console::exercise_online_test(&management._runtime, &trap, &original, false);
+            assert_eq!(state(&pg, &repository, &source_id).await, baseline);
+        }
         let rejected = reject_mixed_changes(&session, &original).await;
         assert_eq!(state(&pg, &repository, &source_id).await, baseline, "rejected mixed edits do not acquire a writer or change configuration");
 
@@ -122,6 +140,10 @@ fn saved_native_key_policy_uses_public_preview_and_apply_without_minting_credit(
         let configured = repository.compute_management_source(&source_id).unwrap().unwrap();
         same_source(&original, &configured);
         assert_eq!(configured.revision, original.revision + 1);
+        #[cfg(unix)]
+        if online {
+            crate::console::exercise_online_test(&management._runtime, &trap, &configured, true);
+        }
         let bindings = repository.key_budget_bindings(&source_id).unwrap();
         assert_eq!(bindings.len(), 1);
         let budget_id = &bindings[&original.credentials[0].key_id];
@@ -185,7 +207,9 @@ fn saved_native_key_policy_uses_public_preview_and_apply_without_minting_credit(
     management.shutdown();
     management.join(Duration::from_secs(5)).unwrap();
     diagnostics.shutdown();
-    pg.evidence("t18-t29-saved-native-budget-policy.json", &evidence);
+    if !online {
+        pg.evidence("t18-t29-saved-native-budget-policy.json", &evidence);
+    }
 }
 
 async fn reject_mixed_changes(

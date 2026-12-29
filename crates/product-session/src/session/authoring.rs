@@ -26,9 +26,10 @@ pub struct EditorInput {
     pub language: String,
 }
 impl EditorAction {
-    pub(super) fn requires_confirmation(&self) -> bool {
+    pub(super) fn requires_confirmation(&self, alias_changed: bool) -> bool {
         match self {
-            Self::Publish | Self::SaveDraft | Self::Enable => false,
+            Self::Publish => alias_changed,
+            Self::SaveDraft | Self::Enable => false,
             Self::DiscardDraft | Self::Disable | Self::Delete => true,
         }
     }
@@ -141,9 +142,16 @@ impl Session {
         let previous_name = plan
             .map(|p| p.desired.display_name.as_str().to_owned())
             .unwrap_or_default();
+        let rename = plan.and_then(|p| {
+            let old = p.model_alias.as_str();
+            let next = input.editor.custom_alias.as_deref()?;
+            (matches!(input.action, EditorAction::Publish) && old != next).then_some((old, next))
+        });
         let change = match input.action {
             EditorAction::Publish => {
-                if plan.is_some_and(|p| input.editor.effective().ok().as_ref() == Some(&p.desired))
+                if rename.is_none()
+                    && plan
+                        .is_some_and(|p| input.editor.effective().ok().as_ref() == Some(&p.desired))
                 {
                     return Err("PLAN_UNCHANGED".into());
                 }
@@ -240,7 +248,29 @@ impl Session {
                 let revisions = snapshot.service.revisions.clone();
                 let digest = plan_content_confirmation_digest(&typed, &revisions)
                     .map_err(|_| "EDITOR_INVALID")?;
-                (digest, revisions, String::new())
+                let summary = if let Some((old, next)) = rename {
+                    hiroute_domain::ModelAlias::parse_custom(next).map_err(|_| "EDITOR_INVALID")?;
+                    if snapshot
+                        .catalog
+                        .plans
+                        .iter()
+                        .any(|p| p.model_alias.as_str() == next)
+                    {
+                        return Err("ALIAS_UNAVAILABLE".into());
+                    }
+                    if en {
+                        format!(
+                            "Change the connection model name from {old} to {next}? Once published, {old} will stop working and cannot be reused. Update your clients to use {next}."
+                        )
+                    } else {
+                        format!(
+                            "接入模型名将从「{old}」改为「{next}」。发布生效后，旧名称将失效，且无法再次使用。请将客户端的模型名改为「{next}」。"
+                        )
+                    }
+                } else {
+                    String::new()
+                };
+                (digest, revisions, summary)
             }
             EditorAction::SaveDraft | EditorAction::DiscardDraft => {
                 let preview: PlanDraftPreviewV1 =
@@ -319,7 +349,7 @@ impl Session {
             EditorAction::Delete => ("删除路由", "Delete route"),
         };
         Ok(Confirmation {
-            requires_confirmation: input.action.requires_confirmation(),
+            requires_confirmation: input.action.requires_confirmation(rename.is_some()),
             action_label: if en { labels.1 } else { labels.0 }.into(),
             permit,
             intent,
@@ -381,20 +411,22 @@ mod tests {
 mod confirmation_policy_tests {
     use super::*;
     #[test]
-    fn explicit_editor_submissions_only_prompt_for_destructive_actions() {
+    fn alias_changes_only_require_confirmation_when_published() {
+        assert!(EditorAction::Publish.requires_confirmation(true));
+        assert!(!EditorAction::SaveDraft.requires_confirmation(true));
         for action in [
             EditorAction::Publish,
             EditorAction::SaveDraft,
             EditorAction::Enable,
         ] {
-            assert!(!action.requires_confirmation());
+            assert!(!action.requires_confirmation(false));
         }
         for action in [
             EditorAction::Delete,
             EditorAction::Disable,
             EditorAction::DiscardDraft,
         ] {
-            assert!(action.requires_confirmation());
+            assert!(action.requires_confirmation(false));
         }
     }
 }

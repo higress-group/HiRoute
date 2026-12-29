@@ -194,6 +194,10 @@ impl EnterpriseRuntime {
         self.observation_store.clone()
     }
 
+    pub(crate) fn model_provider(&self) -> Option<Arc<EnterpriseProvider>> {
+        self.authority.1.clone()
+    }
+
     pub(crate) fn repository(&self) -> PgControlRepository {
         self.authority.0.clone()
     }

@@ -26,11 +26,11 @@ test('draft save adopts the exact durable draft revision and linked plan', () =>
   ), { key: 'draft/durable', draft, plan: existing });
 });
 
-test('existing route publication prefers its stable plan id', () => {
+test('existing route publication can be matched by stable plan id without an explicit alias', () => {
   assert.deepEqual(resolvePersistedEditor(
     'publish',
     { plans: [existing], drafts: [] },
-    { draftId: 'draft/ignored', planId: 'plan/existing', modelAlias: 'hiroute-stale', targetHeadRevision: 4 },
+    { draftId: 'draft/ignored', planId: 'plan/existing', targetHeadRevision: 4 },
     ours,
   ), { key: 'plan/existing', plan: existing });
 });
@@ -66,4 +66,14 @@ test('a later revision is reported as superseding the submitted target', () => {
   assert.equal(persistenceTargetWasSuperseded('publish', {
     plans: [{ ...existing, head: { head_revision: 6 } }], drafts: [],
   }, identity), true);
+});
+
+test('alias rename requires both the original plan and the newly published name', () => {
+  const identity = { draftId: 'draft/local', planId: existing.agent_plan_id, modelAlias: published.model_alias, targetHeadRevision: 5 };
+  const wrong = { ...published, head: { head_revision: 5 } };
+  const stale = { ...existing, head: { head_revision: 5 } };
+  const renamed = { ...stale, model_alias: identity.modelAlias };
+  assert.equal(resolvePersistedEditor('publish', { plans: [wrong, stale], drafts: [] }, identity, ours), null);
+  assert.equal(resolvePersistedEditor('publish', { plans: [renamed], drafts: [] }, identity, ours).plan, renamed);
+  assert.equal(persistenceTargetWasSuperseded('publish', { plans: [{ ...wrong, head: { head_revision: 6 } }], drafts: [] }, identity), false);
 });

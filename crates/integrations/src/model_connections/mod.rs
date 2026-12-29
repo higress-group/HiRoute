@@ -4,6 +4,8 @@
 //! results use the C0 safe candidate view and never expose those bytes or their source locator.
 
 mod inference;
+mod online_test;
+pub use online_test::*;
 mod network;
 pub use network::*;
 mod point_discovery;

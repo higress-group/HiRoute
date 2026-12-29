@@ -38,6 +38,9 @@ impl HostAuthority for UnusedAuthority {
     }
 }
 
+mod online;
+pub(crate) use online::exercise_online_test;
+
 struct Fixture {
     console: ConsoleService,
     runtime: tokio::runtime::Runtime,
@@ -281,6 +284,23 @@ fn workspace_capture_requires_console_owner_context_and_management_role() {
     let (status, failure) = fixture.request(PRIMARY, "POST", set, &contextual, input());
     assert_eq!(status, 403);
     assert_eq!(failure["code"], "CONTENT_CAPTURE_DENIED");
+    let test_path = "/api/console/v1/workspace/model-test";
+    let test = json!({"kind":"upstream","source_id":"source","expected_source_revision":1,"binding_id":"b","expected_model_revision":1,"message":"one"});
+    let mut injected = test.clone();
+    injected["endpoint"] = json!("http://invalid.invalid");
+    for (context, body, status) in [
+        (headers, test.clone(), 401),
+        (&authenticated, test.clone(), 400),
+        (&contextual, injected, 400),
+        (&contextual, test, 403),
+    ] {
+        assert_eq!(
+            fixture
+                .request(PRIMARY, "POST", test_path, context, Some(body))
+                .0,
+            status
+        );
+    }
     for path in [
         "/api/console/v1/workspace/gateway-instances/read",
         "/api/console/v1/workspace/gateway-instances/pool",
@@ -411,7 +431,7 @@ fn management_pool_read_works_while_every_connection_is_held() {
     let pool = repository.usage_pool().unwrap();
     let fixture = Fixture::new(ConsoleRole::Management(
         Vec::new(),
-        Some(ContentCapture::new(repository)),
+        Some(ContentCapture::from_repository(repository)),
     ));
     let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
     let created = fixture

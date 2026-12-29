@@ -22,6 +22,18 @@ export function credentialContext(draft: ModelConnectionDraft): string {
   ]));
 }
 
+// A custom check submits all declarations. Never convert catalog or observed
+// facts (including a sibling's) into user declarations just to edit one name.
+export function canEditSavedDeclarations(source: ManagedSource): boolean {
+  return source.provenance === 'user_configured'
+    && source.models.length > 0
+    && new Set(source.models.map(model => model.upstream_model_id)).size === source.models.length
+    && source.models.every(model => model.membership === 'user_declared'
+      && !model.catalog_configuration_id && model.capabilities
+      && (['tool', 'vision', 'streaming', 'context_tokens', 'max_output_tokens', 'native_reasoning'] as const)
+        .every(key => ['unknown', 'user_declared'].includes(model.capabilities![key]?.basis)));
+}
+
 export function savedSourceConnectionFields(source: ManagedSource) {
   const baseUrl = (target: ManagedSource['target']) => {
     const host = target.authority.includes(':') && !target.authority.startsWith('[')

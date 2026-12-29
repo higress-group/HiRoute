@@ -211,12 +211,11 @@ pub fn start_management(
         );
         ConsoleService::start_management(
             client,
-            handle._runtime.authority(),
+            &handle._runtime,
             console_control,
             layout,
             assets,
             Some(diagnostics),
-            handle._runtime.repository(),
         )
     })();
     let console = match console_start {

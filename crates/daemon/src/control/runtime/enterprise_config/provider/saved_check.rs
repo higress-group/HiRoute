@@ -27,31 +27,40 @@ impl EnterpriseProvider {
                     Some(request.expected_source_revision),
                 )?
                 .ok_or(Error::NotFound)?;
-            let candidate = saved_candidate(&source)?;
-            if request
-                .candidate_ref
-                .as_ref()
-                .is_some_and(|id| id != &candidate.candidate_ref)
-            {
-                return Err(Error::SavedSourceMismatch);
-            }
-            let catalog = &self.config.catalog;
-            let draft = match &source.provenance {
-                ComputeManagementProvenanceV2::Registered { .. } => {
-                    let preferences = self
-                        .config
-                        .repository
-                        .source_default_preferences(&source.source_id)
-                        .map_err(map_port)?;
-                    saved_registered_draft(&request, &source, &candidate, catalog, &preferences)?
-                }
-                ComputeManagementProvenanceV2::UserConfigured { .. } => {
-                    saved_user_draft(&request, &source, Some(catalog))?
-                }
-                ComputeManagementProvenanceV2::ConnectorOwned { .. } => return Err(Error::Invalid),
-            };
+            let draft = self.saved_draft(&request, &source)?;
             self.check_draft(draft, None, Some(&source), network_edit, true, cancel)
         })
+    }
+
+    pub(super) fn saved_draft(
+        &self,
+        request: &SavedModelConnectionCheckRequestV1,
+        source: &ComputeManagementSourceV2,
+    ) -> Result<NativeModelConnectionDraftV1, Error> {
+        let candidate = saved_candidate(source)?;
+        if request
+            .candidate_ref
+            .as_ref()
+            .is_some_and(|id| id != &candidate.candidate_ref)
+        {
+            return Err(Error::SavedSourceMismatch);
+        }
+        let catalog = &self.config.catalog;
+        let draft = match &source.provenance {
+            ComputeManagementProvenanceV2::Registered { .. } => {
+                let preferences = self
+                    .config
+                    .repository
+                    .source_default_preferences(&source.source_id)
+                    .map_err(map_port)?;
+                saved_registered_draft(request, source, &candidate, catalog, &preferences)?
+            }
+            ComputeManagementProvenanceV2::UserConfigured { .. } => {
+                saved_user_draft(request, source, Some(catalog))?
+            }
+            ComputeManagementProvenanceV2::ConnectorOwned { .. } => return Err(Error::Invalid),
+        };
+        Ok(draft)
     }
 
     pub(super) fn check_source(
@@ -234,6 +243,19 @@ pub(in crate::control::runtime) fn checked_destination(
     source: &ComputeManagementSourceV2,
     draft: &NativeModelConnectionDraftV1,
 ) -> Result<Option<String>, Error> {
+    Ok(checked_target(source, draft)?.map(|(_, destination)| destination))
+}
+
+pub(super) fn checked_target(
+    source: &ComputeManagementSourceV2,
+    draft: &NativeModelConnectionDraftV1,
+) -> Result<
+    Option<(
+        hiroute_integrations::NormalizedModelConnectionTargetV1,
+        String,
+    )>,
+    Error,
+> {
     let normalized = normalize_model_connection_target(ModelConnectionTargetInputV1 {
         base_url: &draft.base_url,
         base_kind: draft.base_kind,
@@ -246,7 +268,7 @@ pub(in crate::control::runtime) fn checked_destination(
         authentication: &draft.authentication,
     })
     .map_err(map_target_error)?;
-    let target = normalized.candidate_target;
+    let target = normalized.candidate_target.clone();
     let destination = ComputeManagementTargetV2 {
         scheme: target.scheme,
         authority: target.authority,
@@ -272,6 +294,6 @@ pub(in crate::control::runtime) fn checked_destination(
     }
     destination
         .credential_destination()
-        .map(Some)
+        .map(|destination| Some((normalized, destination)))
         .map_err(|_| Error::Corrupt)
 }

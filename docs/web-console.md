@@ -114,7 +114,80 @@ task details in their usual panels. Open a panel to see which data it can read.
 Apply local Agent changes on the workstation that owns the configuration. See
 [enterprise management startup](standalone-cli.md#enterprise-management-process).
 
+## Model mappings in Management
+
+Open **Models → Model mappings** for published routes, including disabled ones.
+Each row shows the client-facing name and upstream IDs in candidate order.
+Select an upstream to inspect the exact model on its connection. Under **Used in
+these routes**, select a name to return to its route.
+
+**Edit mapping** opens Routing configuration with any draft based on the current
+revision. Older drafts remain separate in Smart routing. Read-only sessions offer
+**View mapping**. **Publication preview** compares the edits with the published
+route and identifies the client-facing name affected. It cannot enumerate client
+grants or workstation Agents. Review the settings and use the existing publication
+confirmation. A draft alone does not change gateway traffic.
+
+## Online model tests in Management
+
+Open **Models**, select a saved direct API model and choose **Upstream test**.
+Check the connection, upstream model name and protocol before sending. Opening
+the dialog makes no inference request. **Send test** can incur provider charges.
+Avoid sensitive input. **Stop waiting** closes the dialog and discards late
+results. The provider may still process and bill a request already sent.
+
+Direct tests use the selected saved binding and the first enabled key when
+authentication is required. Direct tests cannot reserve a key budget. To check
+client access, select **Models → Model mappings → Gateway test** for an enabled
+route. The test uses the published alias even if a draft exists. Choose the
+protocol and enter a client key authorized for this route. The key is cleared
+when the dialog closes. Gateway usage and content capture policies apply.
+
+Both paths keep the form open during a test. The result area below the form
+shows progress, the latest reply or an error. Scroll a long reply inside that
+area. Edit the message and resend without reopening the dialog.
+
+Read the assistant text, reported model
+and token counts when available. **Elapsed** includes network and service time.
+The response model can be an alias and does not prove which internal candidate
+was used. Tests do not publish changes.
+
+## Online model test endpoint
+
+Management owners can post to `/api/console/v1/workspace/model-test` using the
+existing Console bearer and tab context. The request always includes a nonempty
+`message`. For `kind: upstream`, supply `source_id`, `expected_source_revision`,
+`binding_id` and `expected_model_revision`. Management verifies the saved Direct
+endpoint and uses its first enabled credential when required. Keys that require
+budget reservations cannot be used for direct tests.
+
+For `kind: gateway`, supply `agent_plan_id`, `head_revision`, `model_alias`,
+`protocol` and a separate `client_key`. The route must be enabled at the specified
+revision. Operators set `HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN` on the Management
+process to a trusted Gateway service origin. Without it Gateway testing is
+unavailable. Use TLS outside trusted private networks. The browser cannot set
+an endpoint. Gateway authorization, billing and capture policies apply.
+
+Both paths send one non-streaming text request using `responses`, `messages` or
+`chat_completions`. The request uses the existing probe output ceiling of 4096
+tokens. Management waits up to 85 seconds and accepts up to 2 MiB. It returns
+assistant text and any reported model and token counts, or a short error code.
+Closing the browser dialog stops waiting and cannot guarantee cancellation
+or prevent charges. The owner audit event contains no message or key.
+
 ## Saved Native API connections
+
+In **Smart routing**, select a published route and edit **Client-facing model name (model)** under **Routing configuration**. Confirm **Publish changes** to change the name clients send in `model`. The route ID stays the same. The old name stops accepting new calls when the publication takes effect and cannot be reused. Existing grants follow the new name. Saving a draft has no effect on traffic.
+
+Open **Models**, select a model and choose **Edit model**. On a
+custom Direct API connection with user-declared models and capabilities, edit
+**Model display name** or expand **Capabilities and limits**. The display name
+only identifies the model in HiRoute. **Upstream model name (model)** is the
+read-only ID the gateway sends to the provider. For a different ID, choose **New connection** and enter fresh connection details. Existing routes stay on the original binding.
+Choose **Check and continue**, review the models, then **Save model**. A route
+or decision reference may prevent changes to capabilities or endpoints. The
+endpoint and API key apply to every model on the connection. Where pricing is
+available, **Edit pricing** opens a separate editor with its own save.
 
 In the enterprise **Models** page, select the saved Direct API connection to check it again. To update a user-configured endpoint or replace its API key, open the connection editor for that source. Registered providers use their catalog endpoints. A check uses the credential for the selected source and destination. Supply a new credential when changing its destination. Enter secret material only in the credential field.
 

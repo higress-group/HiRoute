@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   buildSaveChange,
   buildCheckDraft,
+  canEditSavedDeclarations,
   clientIdempotencyKey,
   credentialContext,
   defaultSelectedModelRefs,
@@ -353,4 +354,19 @@ test('save after a repeated check uses the current revision of the same protecte
   assert.deepEqual(build({ candidate_ref: 'candidate/protected', candidate_revision: 1 }).key_edits[0].input_candidate, result.candidate.candidate);
   const other = { candidate_ref: 'candidate/another-slot', candidate_revision: 2 };
   assert.deepEqual(build(other).key_edits[0].input_candidate, other);
+});
+
+test('editing saved declarations never promotes observed or missing sibling facts to user input', () => {
+  const source = { provenance: 'user_configured', models: [blankModel('one'), blankModel('two')] };
+  source.models[1].capabilities.vision = { value: null, basis: 'unknown' };
+  assert.equal(canEditSavedDeclarations(source), true);
+  assert.equal(canEditSavedDeclarations({ ...source, provenance: 'registered' }), false);
+  for (const change of [{ membership: 'observed' }, { catalog_configuration_id: 'catalog' },
+    { upstream_model_id: 'one' }, { capabilities: undefined }]) {
+    assert.equal(canEditSavedDeclarations({ ...source, models: [source.models[0], { ...source.models[1], ...change }] }), false);
+  }
+  for (const basis of ['registered_catalog', 'observed', 'runtime_fallback']) {
+    source.models[1].capabilities.vision = { value: true, basis };
+    assert.equal(canEditSavedDeclarations(source), false);
+  }
 });

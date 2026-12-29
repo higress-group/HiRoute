@@ -35,9 +35,11 @@ async function request<T>(path: string, options: RequestInit = {}, authenticated
     headers.set('X-HiRoute-Context', contextId());
   }
   let response: Response;
+  const timeout = AbortSignal.timeout(90_000);
   try {
-    response = await fetch(`${API}${path}`, { ...options, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(90_000) });
+    response = await fetch(`${API}${path}`, { ...options, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
   } catch {
+    if (options.signal && timeout.aborted) throw failure('MODEL_TEST_TIMEOUT');
     if (notifyUnavailable) window.dispatchEvent(new Event(CONSOLE_UNAVAILABLE_EVENT));
     throw failure('CONSOLE_UNAVAILABLE');
   }
@@ -74,6 +76,11 @@ export const consoleTransport: HostTransport = {
       // instead of turning an earlier request error into a startup failure.
       await readConsoleSession();
       return { state: 'ready', recovery_available: false } as T;
+    }
+    if (command === 'workspace_model_test') {
+      return request<T>('/workspace/model-test', {
+        method: 'POST', body: JSON.stringify(args.request), signal: args.signal as AbortSignal,
+      }, true, false);
     }
     if (command === 'workspace_gateway_instances_read') {
       return request<T>('/workspace/gateway-instances/read', { method: 'POST', body: JSON.stringify(args) }, true, false);

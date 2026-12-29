@@ -15,7 +15,7 @@ import { hostCapabilities, invoke } from '../host/index.ts';
 import { SubscriptionProxySettings } from '../features/SubscriptionProxySettings';
 import { ModelConnectionForm } from '../features/model-connections/ModelConnectionForm';
 import { blankModel, connectionCheckEvidence, type ConnectionCheckEvidence } from '../features/model-connections/form-support';
-import { checkMatches, clientIdempotencyKey, modelSaveCompleted, savedModelRefsForCheck, savedSourceConnectionFields } from '../features/model-connections/state';
+import { canEditSavedDeclarations, checkMatches, clientIdempotencyKey, modelSaveCompleted, savedModelRefsForCheck, savedSourceConnectionFields } from '../features/model-connections/state';
 import type {
   ComputeCandidateView,
   ComputeConnectionOptions,
@@ -135,6 +135,8 @@ export function ModelManagementPage({
   trustedAuthority,
   workstationModelTools = hostCapabilities().workstation_model_tools !== false,
   initialSourceId = null,
+  initialModelRef,
+  onlineTest,
   startAdding = false,
   startScanning = false,
   scanOnMount = true,
@@ -155,6 +157,8 @@ export function ModelManagementPage({
   trustedAuthority: boolean;
   workstationModelTools?: boolean;
   initialSourceId?: string | null;
+  initialModelRef?: string;
+  onlineTest?: boolean;
   startAdding?: boolean;
   startScanning?: boolean;
   scanOnMount?: boolean;
@@ -201,7 +205,7 @@ export function ModelManagementPage({
   const [hermesScanRoot, setHermesScanRoot] = useState('');
   const hermesScanTarget = useRef<AgentNativeTarget | null>(null);
   const [hermesScanDiagnostic, setHermesScanDiagnostic] = useState(false);
-  const [reconnectSnapshot, setReconnectSnapshot] = useState<Pick<ManagementSnapshot, 'revisions'> & { source: ManagedSource; direct: boolean } | null>(null);
+  const [reconnectSnapshot, setReconnectSnapshot] = useState<Pick<ManagementSnapshot, 'revisions'> & { source: ManagedSource; direct: boolean; modelEdit?: { bindingId: string; pricing: boolean } } | null>(null);
   const reconnectingFrom = reconnectSnapshot?.source.source_id;
   const [registeredOptions, setRegisteredOptions] = useState<ComputeConnectionOptions | null>(null);
   const [registeredOptionsLoading, setRegisteredOptionsLoading] = useState(false);
@@ -912,6 +916,8 @@ export function ModelManagementPage({
   }
 
   const savedDirectEdit = reconnectSnapshot?.direct && !appendManual ? reconnectSnapshot : null;
+  const modelEdit = reconnectSnapshot?.modelEdit;
+  const editingModel = modelEdit && reconnectSnapshot?.source.models.find(model => model.binding_id === modelEdit.bindingId);
   function closeConnectionForm() {
     setAdding(false);
     setAddStage('choose');
@@ -935,6 +941,11 @@ export function ModelManagementPage({
         mutable={trustedAuthority && Boolean(management) && (workstationModelTools || !initialDraft.current.existing_source_id || Boolean(savedDirectEdit))}
         directOnly={!workstationModelTools}
         savedDirect={Boolean(savedDirectEdit)}
+        modelEdit={editingModel && reconnectSnapshot ? {
+          clientId: editingModel.binding_id,
+          onNewConnection: trustedAuthority && management ? () => { openConnection('custom'); setAdding(true); } : undefined,
+          onEditPrice: modelEdit?.pricing ? () => openPrice(reconnectSnapshot.source, editingModel) : undefined,
+        } : undefined}
         initialDraft={initialDraft.current}
         existingNames={management?.sources.filter(source => source.source_id !== initialDraft.current.existing_source_id).map(source => source.display_name)}
         savedSource={savedDirectEdit?.source ?? management?.sources.find(source => source.source_id === initialDraft.current.existing_source_id)}
@@ -947,10 +958,11 @@ export function ModelManagementPage({
         onSaveAccepted={onOperation}
         onSaveResult={(result: ComputeSaveResult) => {
           if (modelSaveCompleted(result)) {
-            setFocusedSource(result.source_id ?? null);
+            if (!editingModel) setFocusedSource(result.source_id ?? null);
             setAdding(false);
             setAddStage('choose');
-            if (reconnectingFrom) setModelNotice(language === 'zh'
+            if (editingModel) setModelNotice(language === 'zh' ? '模型设置已保存，原有绑定保持不变。' : 'Model settings saved. Existing bindings are retained.');
+            else if (reconnectingFrom) setModelNotice(language === 'zh'
               ? '接入配置已保存，原有模型绑定保持不变。'
               : 'Connection settings saved. Existing model bindings are retained.');
             setReconnectSnapshot(null);
@@ -1043,7 +1055,7 @@ export function ModelManagementPage({
     return source.provenance === 'user_configured' || (!workstationModelTools && source.provenance === 'registered');
   }
 
-  function reconnectSource(source: ManagedSource, forAppend = false) {
+  function reconnectSource(source: ManagedSource, forAppend = false, modelEdit?: { bindingId: string; pricing: boolean }) {
     if (!canOpenAdd || !canReviewEndpoints(source) || !management) return;
     const draft = newModelConnectionDraft('custom');
     initialDraft.current = {
@@ -1053,13 +1065,15 @@ export function ModelManagementPage({
       expected_source_revision: source.revision,
       ...savedSourceConnectionFields(source),
       models: source.models.map(model => ({
-        client_id: randomId(), upstream_model_id: model.upstream_model_id,
+        client_id: modelEdit ? model.binding_id : randomId(), upstream_model_id: model.upstream_model_id,
         display_name: model.display_name, catalog_configuration_id: null,
         membership: 'user_declared' as const,
         capabilities: model.capabilities ?? blankModel(model.upstream_model_id, model.display_name).capabilities,
       })),
     };
-    setReconnectSnapshot({ source, revisions: management.revisions, direct: !workstationModelTools && trustedAuthority && !forAppend && supportsSavedDirect(management, source) });
+    const direct = !workstationModelTools && trustedAuthority && !forAppend && supportsSavedDirect(management, source)
+      && (!modelEdit || source.provenance === 'registered' || canEditSavedDeclarations(source));
+    setReconnectSnapshot({ source, modelEdit, revisions: management.revisions, direct });
     setAppendManual(forAppend);
     if (!forAppend) setAppendingSource(null);
     setAdding(true);
@@ -1437,7 +1451,9 @@ export function ModelManagementPage({
       language={language}
       snapshot={management}
       workstationModelTools={workstationModelTools}
+      onlineTest={onlineTest && active}
       initialSourceId={focusedSource}
+      initialModelRef={focusedSource === initialSourceId ? initialModelRef : undefined}
       busy={loading}
       onRefresh={refreshManagement}
       onPrepareKeyInput={prepareKeyInput}
@@ -1473,7 +1489,7 @@ export function ModelManagementPage({
       supportsSavedDirect={source => supportsSavedDirect(management, source)}
       onRecheck={recheckSavedSource}
       onCancelRecheck={checkId => invoke<void>('cancel_model_connection_check', { checkId })}
-      onReconnect={source => { void requestEditorReplacement('models').then(allowed => { if (allowed) reconnectSource(source); }); }}
+      onReconnect={(source, edit) => { void requestEditorReplacement('models').then(allowed => { if (allowed) reconnectSource(source, false, edit); }); }}
       onAppend={source => { void appendModels(source); }}
       onSourceStateSaved={enabled => setModelNotice(enabled
         ? language === 'zh' ? '接入已启用。' : 'Connection enabled.'

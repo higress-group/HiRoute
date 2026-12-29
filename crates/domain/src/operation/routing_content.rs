@@ -179,7 +179,8 @@ fn validate_inputs(
     if let Some(legacy) = &control.legacy_source {
         legacy.validate().map_err(|_| invalid())?;
         if control.before_head.as_ref().map(|h| &h.reference) != Some(&legacy.reference)
-            || legacy.compiled.model_alias() != &head.model_alias
+            || control.before_head.as_ref().map(|h| &h.model_alias)
+                != Some(legacy.compiled.model_alias())
             || *legacy
                 != PlanVersionV1::from_unversioned_compiled_recovery(
                     version.reference.workspace_id.clone(),
@@ -208,7 +209,9 @@ fn validate_inputs(
         before.validate().map_err(|_| invalid())?;
         if before.reference.workspace_id != head.reference.workspace_id
             || before.reference.plan_id != head.reference.plan_id
-            || before.model_alias != head.model_alias
+            || (before.model_alias != head.model_alias
+                && (editor.custom_alias.as_deref() != Some(head.model_alias.as_str())
+                    || crate::ModelAlias::parse_custom(head.model_alias.as_str()).is_err()))
             || before.status == PlanLifecycleV1::Deleted
             || before.status != head.status
             || before.head_revision.checked_add(1) != Some(head.head_revision)
@@ -240,7 +243,14 @@ fn validate_inputs(
         return Err(invalid());
     }
     let publication = record.verify_current().map_err(|_| invalid())?;
-    if !publication.plan_heads.contains(head) {
+    if control.before_head.as_ref().is_some_and(|before| {
+        before.model_alias != head.model_alias
+            && !publication
+                .alias_registry
+                .tombstones
+                .contains(&before.model_alias)
+    }) || !publication.plan_heads.contains(head)
+    {
         return Err(invalid());
     }
     if publication

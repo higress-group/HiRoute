@@ -403,6 +403,7 @@ export type ModelConnectionFormProps = {
   savedSource?: import('../models/types').ManagedSource;
   savedNetworkMode?: NativeNetworkPolicy['mode'];
   savedDirect?: boolean;
+  modelEdit?: { clientId: string; onEditPrice?: () => void; onNewConnection?: () => void };
   directOnly?: boolean;
   language: Language;
   mutable: boolean;

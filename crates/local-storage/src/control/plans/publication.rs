@@ -234,7 +234,9 @@ fn commit_head_in(
         return Err(PlanVersionError::Conflict);
     }
     if let Some(old) = old {
-        if old.status == PlanLifecycleV1::Deleted || old.model_alias != head.model_alias {
+        if old.status == PlanLifecycleV1::Deleted
+            || (old.reference == head.reference && old.model_alias != head.model_alias)
+        {
             return Err(PlanVersionError::Conflict);
         }
         if old.reference != head.reference

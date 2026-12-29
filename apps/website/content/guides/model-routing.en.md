@@ -118,6 +118,12 @@ With a custom extension, skip the trust and judgment-setting steps: the extensio
 
 ## 4. Publish and connect an agent
 
+In the Management console, open **Models → Model mappings** to see published client-facing names, candidate order, connections and upstream model names. Select an upstream model to inspect it, then use **Used in these routes** to return to its route.
+
+Choose **Edit mapping** to open the route and any draft based on the current revision. **Publication preview** compares your edits with the published configuration and identifies the affected model name. Verify client and workstation Agent counts separately. Read-only sessions offer **View mapping**.
+
+To change the model name used by clients, open **Smart routing → Routing configuration** for the existing route and edit **Client-facing model name (model)**. Choose **Publish changes** and confirm the old and new names. Once the change takes effect, new requests must use the new name in `model`. The old name is reserved and cannot be reused. Saving a draft keeps the current name active.
+
 For steps specific to Codex, Claude Code, Pi and other clients, see the [illustrated Agent guides](/en/docs/agent-integrations/).
 
 Select Enable or Publish changes to freeze the connection revision, task conditions, judgment settings, model order, and reasoning configuration. Missing models or connections and invalid judgment settings block publication. Invalid fields in collapsed sections are expanded and located.
@@ -156,6 +162,12 @@ The route's **Context and wait time** settings:
 After you change these settings and publish, save the agent model settings again and restart the client to load the updated window and tool capabilities.
 
 </details>
+
+### Test a published mapping in Management
+
+Under **Models → Model mappings**, choose **Gateway test** on an enabled route. Check the client-facing name, select the protocol and enter a client key authorized for this route. Edit the message and choose **Send test**. The gateway uses the published route even if a draft exists. Check progress, replies and errors under **Test result** and retry in the same dialog. A returned model alias does not identify the actual candidate.
+
+This request counts toward gateway usage and may incur charges. Capture policies can retain messages and replies. Avoid sensitive content. Closing the dialog clears the client key.
 
 ## 5. Inspect the outcome
 

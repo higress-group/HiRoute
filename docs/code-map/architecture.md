@@ -123,6 +123,8 @@ validation, and does not rewrite historical journal bytes.
 
 [Native recovery heads](../../crates/local-storage/src/control/artifact_heads.rs) bind each current workspace/target to its original successful receipt. Admission captures the precise previous owner; terminal success updates or retires it in the journal transaction. Rollback retains it. Publication budget and active Codex access checks select the current managed-configuration owners through these authenticated heads and retain immutable input, exact file/grant receipts and active Secret checks; historical Restore menus retain their separate reader. [Required file dependencies](../../crates/local-storage/src/control/artifact_dependencies.rs) authenticate only current markers/backups, current model catalogs, and unresolved work's direct restore inputs. Settled owners authenticate their immutable admission and exact file-step proof; optional attribution in another step cannot block current file admission, finish or restore. Pending operations retain whole-journal authentication. Optional historical Restore menu entries do not become startup roots; legacy marker authentication/conversion occurs on exact access or explicit full audit. Failure evidence is retained in [step results](../../crates/domain/src/operation/failure.rs) and projected by [status lookup](../../crates/local-storage/src/control/operation_status.rs).
 
+A published connection model name changes on the same Plan through [editor confirmation](../../crates/product-session/src/session/authoring.rs) and [content preview and apply](../../crates/application/src/control_plane/plan_content.rs). The [registry](../../crates/domain/src/agent_plan/mod.rs) reserves the previous alias. The [publication](../../crates/domain/src/publication/plan_state.rs) moves matching grants and protocol selections to the new name. [PostgreSQL regression coverage](../../crates/management-storage/tests/queries.rs) checks the head and both versions.
+
 Cold Operation reconstruction authenticates each [full-content publication effect](../../crates/domain/src/operation/routing_content.rs) at its private immutable constructor and reuses that result for registry admission and the separate Plan/control join. The [stored publication codec](../../crates/domain/src/publication/stored.rs) encodes already validated local values without repeating aggregate projection checks; public mutable inputs and every cold read still enter through full validation. The stored-input reader and journal proofs remain strict; no operation identity or mutable checkpoint is accepted from this derived proof.
 
 `LocalControlAdapter` remains a broad assembly facade. Follow its focused runtime
@@ -134,6 +136,13 @@ The [enterprise model snapshot](../../crates/daemon/src/control/runtime/enterpri
 reads saved network modes from the same PostgreSQL source snapshot. Runtime health stays with
 Gateway/Redis. The [Models page](../../apps/desktop/src/product/ModelManagementPage.tsx) uses
 the workstation capability to separate local network tools from Direct setup in management.
+
+The [model detail](../../apps/desktop/src/features/models/Models.tsx) passes a
+binding ID to the [Direct connection editor](../../apps/desktop/src/features/model-connections/ModelConnectionForm.tsx).
+The [declaration check](../../apps/desktop/src/features/model-connections/state.ts)
+protects sibling facts before submitting changes. The
+[management edit scenario](../../apps/desktop/tests/v3/browser/interaction-consistency-scenarios.mjs)
+covers model selection, confirmation and pricing using mock IPC.
 
 [Trial setup](../../crates/daemon/src/control/runtime/routing/trial.rs) projects safe source and health facts from the same local, catalog and CPA capture as the routing options, revalidating retained subscription admission and describing admitted retained API connections without a V2 owner. The [product-session command](../../crates/product-session/src/commands/trial_setup.rs) validates the current schema and applies the outer session/service fence. Recommendations are descriptive, and the independent management view is not mutation authority for this read. [CPA barrier scenarios](../../crates/daemon/src/control/runtime/subscriptions/login_admission_tests/trial_snapshot_tests.rs) exercise the runtime fence without live provider calls; [retained API capture](../../crates/daemon/src/control/runtime/compute_routing/tests.rs) also covers failed CPA and V2 ownership.
 

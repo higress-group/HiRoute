@@ -29,6 +29,8 @@
 .connection-custom-entry strong { font-size:calc(13px * var(--hr-text-scale));font-weight:600; }
 .connection-custom-entry>span>span { color:var(--text-muted);font-size:calc(11px * var(--hr-text-scale));line-height:1.6; }
 .connection-product-heading,.connection-config-heading { display:flex;align-items:center;gap:12px;min-width:0; }
+.connection-dialog .saved-model-fields { padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid var(--divider);overflow-wrap:anywhere; }
+.connection-dialog .saved-upstream-fields,.connection-dialog .connection-protocol-fields { margin-top:16px; }
 .connection-config-heading { padding:0 0 4px;background:transparent; }
 .connection-config-heading>div,.connection-product-heading>div { min-width:0;overflow-wrap:anywhere; }
 .connection-product-heading>.provider-icon,.connection-config-heading>.provider-icon { flex:none;width:40px;height:40px; }

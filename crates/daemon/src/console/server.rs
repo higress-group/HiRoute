@@ -79,23 +79,22 @@ impl ConsoleService {
     }
     pub(crate) fn start_management(
         client: hiroute_client_core::Client,
-        authority: Arc<dyn HostAuthority>,
+        runtime: &crate::control::enterprise::EnterpriseRuntime,
         control: Arc<ConsoleControl>,
         layout: StandaloneLayout,
         assets: PathBuf,
         diagnostics: Option<Arc<hiroute_diagnostics::runtime::DiagnosticRuntime>>,
-        repository: hiroute_management_storage::repository::PgControlRepository,
     ) -> Result<Self, String> {
         Self::start_with_client(
             client,
-            authority,
+            runtime.authority(),
             control,
             layout,
             assets,
             diagnostics,
             ConsoleRole::Management(
                 ProxyOrigin::from_environment()?,
-                Some(ContentCapture::new(repository)),
+                Some(ContentCapture::new(runtime)),
             ),
         )
         .map_err(|error| error.code().to_owned())
@@ -320,4 +319,4 @@ impl Server {
 }
 
 #[cfg(all(test, unix))]
-mod proxy_tests;
+pub(crate) mod proxy_tests;

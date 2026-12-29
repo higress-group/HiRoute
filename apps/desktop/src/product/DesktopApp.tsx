@@ -1,3 +1,5 @@
+import { RouteMappings } from '../features/models/RouteMappings';
+import { routingEditorEntries } from '../routing-editor-entries';
 import type { Options } from '../plan-editor';
 import { TrialQuickStart } from '../features/trial/TrialQuickStart';
 import { ModelMetadataDirectory } from '../features/model-feed/ModelMetadataDirectory';
@@ -76,7 +78,9 @@ import {
 
 type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'gateway' | 'cluster' | 'settings';
 
+type ModelTab = 'general' | 'decisions' | 'mappings';
 type ModelIntent = {
+  modelRef?: string;
   key: string;
   sourceId?: string | null;
   startAdding?: boolean;
@@ -138,7 +142,7 @@ export function DesktopApp() {
   const checkingNativeStatus = useRef(false);
   const homeObservationActive = page === 'home' && !trialOpen && !observationConnectionLost;
   const home = useDesktopHome(homeObservationActive);
-  const [modelTab, setModelTab] = useState<'general' | 'decisions'>('general');
+  const [modelTab, setModelTab] = useState<ModelTab>('general');
   // Managing an API connection from a decision draft keeps that draft mounted behind the model page.
   const [decisionDetour, setDecisionDetour] = useState(false), [sourceRefreshKey, setSourceRefreshKey] = useState(0);
   const [decisionIntent, setDecisionIntent] = useState<DecisionIntent | null>(null);
@@ -173,9 +177,15 @@ export function DesktopApp() {
   const serviceStatus = deriveHomeServiceStatus(home.reads.service);
   const servicePresentation = deriveHomeServicePresentation(home.reads.service);
   const serviceOperational = serviceStatus.operational;
+  // Retain an open test across a focus refresh. Only mutationAllowed can enable sending.
+  const testRefreshing = home.reads.service.status === 'loading' && !!home.reads.service.previous
+    && home.reads.plans.status === 'loading' && !!home.reads.plans.previous
+    && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available);
   const mutationAllowed = serviceOperational
     && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available)
     && (!management || home.reads.plans.status === 'ready');
+
+  const showOnlineTest = management && host.host === 'console' && (mutationAllowed || testRefreshing);
 
   useEffect(() => {
     if (!mutationAllowed) return;
@@ -465,8 +475,8 @@ export function DesktopApp() {
     openPage('settings');
   }
 
-  async function switchModelTab(next: 'general' | 'decisions') {
-    if (next === modelTab || !await requestEditorReplacement(modelTab === 'general' ? 'models' : 'decisions')) return;
+  async function switchModelTab(next: ModelTab) {
+    if (next === modelTab || !await requestEditorReplacement(modelTab === 'decisions' ? 'decisions' : 'models')) return;
     setModelTab(next);
     if (next === 'decisions' && decisionDetour) { setDecisionDetour(false); setSourceRefreshKey(key => key + 1); }
   }
@@ -492,9 +502,10 @@ export function DesktopApp() {
     openPage('routing');
   }
 
-  const modelTabs = <TabList className="model-category-tabs" focusScope="models" label={language === 'zh' ? '模型类型' : 'Model categories'} value={modelTab}
+  const modelTabs = <TabList<ModelTab> className="model-category-tabs" focusScope="models" label={language === 'zh' ? '模型类型' : 'Model categories'} value={modelTab}
     onChange={switchModelTab} items={[
       { value: 'general', label: language === 'zh' ? '通用模型' : 'General models' },
+      ...(management ? [{ value: 'mappings' as const, label: language === 'zh' ? '模型映射' : 'Model mappings' }] : []),
       { value: 'decisions', label: language === 'zh' ? '决策模型' : 'Decision models' },
     ]} />;
 
@@ -548,6 +559,18 @@ export function DesktopApp() {
     setModelIntent({ key: `models/${randomId()}`, ...intent });
     openPage('models');
     return true;
+  }
+
+  function openMappedModel(sourceId: string, modelRef: string) {
+    void showModels({ sourceId, modelRef });
+  }
+
+  function openModelPlan(planId: string) {
+    const catalog = home.desktopSnapshot?.catalog;
+    if (!catalog) return;
+    const entry = routingEditorEntries(catalog.plans, management ? catalog.drafts : [])
+      .find(item => item.plan?.agent_plan_id === planId && !item.staleDraft);
+    if (entry) void showRouting({ ...entry, initialView: 'configuration', focusAlias: management });
   }
 
   async function addTrialModel() {
@@ -903,6 +926,8 @@ export function DesktopApp() {
             trustedAuthority={mutationAllowed}
             refreshVersion={refreshVersion}
             initialSourceId={modelIntent.sourceId}
+            initialModelRef={modelIntent.modelRef}
+            onlineTest={showOnlineTest}
             startAdding={modelIntent.startAdding}
             startScanning={modelIntent.startScanning}
             notice={modelIntent.notice}
@@ -911,12 +936,13 @@ export function DesktopApp() {
             onChanged={() => void Promise.allSettled([home.refreshCompute(), home.refreshDesktop()])}
             plans={home.desktopSnapshot?.catalog.plans}
             agents={home.agentDirectory ?? undefined}
-            onOpenPlan={planId => {
-              const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId);
-              if (plan) void showRouting({ key: plan.agent_plan_id, plan });
-            }}
+            onOpenPlan={openModelPlan}
             onCreatePlan={request => void showRouting({ key: `routing/${randomId()}`, plan: request.plan, initialModelRoute: request, initialView: 'configuration' })}
           /></div>}
+        {management && !trialOpen && page === 'models' && modelTab === 'mappings' && <RouteMappings onlineTest={showOnlineTest}
+          tabs={modelTabs} language={language} plans={home.desktopSnapshot!.catalog.plans} drafts={home.desktopSnapshot!.catalog.drafts}
+          catalogError={!!home.desktopSnapshot?.catalog_error} mutable={mutationAllowed}
+          onRefresh={async () => { await home.refreshDesktop(); }} onOpenPlan={openModelPlan} onOpenModel={openMappedModel} />}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'decisions'}><DecisionServicesPage
           language={language} active={!trialOpen && page === 'models' && modelTab === 'decisions'}
           workstationModelTools={!workspaceConsole}
@@ -941,6 +967,7 @@ export function DesktopApp() {
             busy={refreshing}
             onOpenServices={addDecisionForRoute}
             initialEditor={routingIntent.editor}
+            onOpenModel={management ? openMappedModel : undefined}
             suggestionPlanIds={trustSuggestions.plans.map(p => p.plan_id)}
             notice={routingIntent.notice}
             onRefresh={async () => { setObserving(true); await home.refreshDesktop(); setRefreshVersion(v => v + 1); }}

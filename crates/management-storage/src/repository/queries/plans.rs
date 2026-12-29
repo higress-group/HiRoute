@@ -145,7 +145,7 @@ pub(super) async fn finish(
             }
             if let Some(old) = &old {
                 if old.status == PlanLifecycleV1::Deleted
-                    || old.model_alias != desired.model_alias
+                    || (old.reference == *r && old.model_alias != desired.model_alias)
                     || (old.reference != *r
                         && old.reference.content_revision.checked_add(1)
                             != Some(r.content_revision))

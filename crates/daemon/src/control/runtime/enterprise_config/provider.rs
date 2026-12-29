@@ -25,6 +25,7 @@ use std::{
 mod budget;
 mod check;
 mod inputs;
+mod online_test;
 mod read;
 mod save;
 pub(in crate::control::runtime) mod saved_check;

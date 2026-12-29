@@ -1,3 +1,4 @@
+import { blankModel } from '../../../src/features/model-connections/state.ts';
 import { scenario } from './scenario-selection.mjs';
 import { seedInteractionAudit, openInteractionAudit, loseInteractionAuthority } from './interaction-audit-fixtures.mjs';
 
@@ -12,6 +13,49 @@ async function fresh(state, language = 'zh') {
   return openInteractionAudit(state, language);
 }
 const writes = () => window.productShell.commands.filter(({command}) => /save_decision|test_decision|cli_entry_(install|remove)|apply_compute|preview_plan_editor/.test(command));
+
+function setTestInput(field, value) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+async function stableTestDialog() {
+  const dialog = all('.model-test')[0];
+  const input = dialog.querySelector('textarea');
+  const output = dialog.querySelector('.model-test-output');
+  const form = dialog.querySelector('.model-test-form');
+  await Promise.all(dialog.getAnimations().map(animation => animation.finished));
+  const bounds = () => [dialog, input, output, dialog.querySelector('.modal-foot')].map(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return [x, y, width, height];
+  });
+  const initial = JSON.stringify(bounds());
+  const scroll = form.scrollTop;
+  return () => {
+    assert(dialog === all('.model-test')[0] && input.isConnected && output.isConnected, 'Dialog or inputs remounted');
+    assert(JSON.stringify(bounds()) === initial && form.scrollTop === scroll && !dialog.querySelector('.modal-body').scrollTop,
+      'Test dialog moved or scrolled');
+  };
+}
+
+async function refreshTestDialog(c, stable) {
+  const previous = c.handlers.desktop_snapshot;
+  const snapshot = structuredClone(c.desktop);
+  let release;
+  c.handlers.desktop_snapshot = () => new Promise(resolve => { release = resolve; });
+  const send = () => all('.model-test .btn-primary')[0];
+  try {
+    window.dispatchEvent(new Event('focus'));
+    await until(() => release && send()?.disabled, 'Sending must wait for current authority');
+    stable();
+    release(snapshot);
+    await until(() => send() && !send().disabled, 'Test did not recover on refresh');
+    stable();
+  } finally {
+    if (previous) c.handlers.desktop_snapshot = previous;
+    else delete c.handlers.desktop_snapshot;
+    release?.(snapshot);
+  }
+}
 
 export const interactionConsistencyScenarios = [
   scenario('desktop.interactions.management-home-models', ['interaction-consistency'], 'Management folds empty announcements into workspace actions without hiding errors or recommendations', async () => {
@@ -51,6 +95,220 @@ export const interactionConsistencyScenarios = [
       await until(() => all('.models-feature').length, 'Models open');
     }
   }),
+  scenario('desktop.interactions.management-online-test', ['interaction-consistency', 'model-connections'], 'Testing uses the selected saved model and requires an explicit send', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    const button = label => all('button').find(node => node.textContent.trim() === label);
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      const source = c.management.sources.find(item => item.source_id === 'source/bailian/coding');
+      c.management.sources = [source];
+      c.management.source_network_modes = { [source.source_id]: 'direct' };
+      source.provenance = 'user_configured';
+      source.target.upstream_protocol = 'responses';
+      const original = source.models[0];
+      const selected = { ...structuredClone(original), binding_id: 'binding/two', model_ref: 'model-ref/two',
+        upstream_model_id: 'group/free-models', display_name: 'Selected model' };
+      source.models.push(selected);
+      const previous = all('.nav')[0];
+      c.remount();
+      await until(() => !previous?.isConnected && all('.sidebar-health .good').length, 'Management ready');
+      all('.nav button').find(node => node.getAttribute('aria-label') === t('模型', 'Models')).click();
+      const open = async model => {
+        const row = () => all('.models-feature .master-list .list-row').find(node => node.textContent.includes(model.display_name));
+        await until(row, 'Saved model list');
+        row().click();
+        const test = () => button(t('上游测试', 'Upstream test'));
+        await until(() => test() && !test().disabled && all('.detail-identity h2').some(node => node.textContent === model.display_name), 'Ready to test');
+        test().click();
+        await until(() => all('.model-test').length, 'Test dialog');
+        const details = all('.model-test dl')[0].innerText;
+        assert(details.includes(model.upstream_model_id) && details.includes('OpenAI Responses'), 'Wrong upstream model or protocol');
+        assert(all('.model-test')[0].textContent.includes(t('可能产生费用', 'may incur charges')), 'Missing billing notice');
+      };
+      const requests = [];
+      let resolve;
+      c.handlers.workspace_model_test = ({ request }) => {
+        requests.push(request);
+        return new Promise(done => { resolve = done; });
+      };
+      await open(original);
+      all('.model-test .modal-head button')[0].click();
+      await until(() => !all('.model-test').length, 'Dialog dismissed');
+      all('.oc-model-back button')[0]?.click();
+      await open(selected);
+      assert(requests.length === 0, 'Opening sent a request');
+      const send = () => all('.model-test .btn-primary')[0];
+      const message = () => all('.model-test textarea')[0];
+      setTestInput(message(), '  ');
+      await until(() => send().disabled, 'Blank message accepted');
+      setTestInput(message(), 'custom question');
+      await until(() => !send().disabled, 'Send disabled');
+      const stable = await stableTestDialog();
+      await refreshTestDialog(c, stable);
+      assert(message().value === 'custom question', 'Lost question on focus refresh');
+      send().click();
+      send().click();
+      await until(() => requests.length === 1 && send().disabled, 'Repeated or missing request');
+      stable();
+      const request = requests[0];
+      assert(request.kind === 'upstream' && request.source_id === source.source_id
+        && request.binding_id === selected.binding_id && request.expected_source_revision === source.revision
+        && request.expected_model_revision === selected.revision && request.message === 'custom question'
+        && !('client_key' in request) && !('model_alias' in request), 'Incorrect binding or credential scope');
+      resolve({ reply: '<b>safe answer</b>', model: 'actual', inputTokens: 0, outputTokens: 3 });
+      await until(() => all('.model-test-reply').length, 'Missing result');
+      stable();
+      const result = all('.model-test-result')[0];
+      assert(result.textContent.includes('<b>safe answer</b>') && !result.querySelector('b')
+        && result.textContent.includes('actual') && result.textContent.includes('0')
+        && result.textContent.includes('3') && all('.model-test .test-time').length, 'Incorrect result');
+      send().click();
+      await until(() => requests.length === 2 && send().disabled, 'Retry did not start');
+      stable();
+      resolve({ reply: 'long answer '.repeat(600) });
+      await until(() => all('.model-test-reply')[0]?.textContent.startsWith('long answer'), 'No long reply');
+      stable();
+      const pane = all('.model-test-result')[0];
+      assert(pane.scrollHeight > pane.clientHeight && pane.scrollTop === 0, 'Long reply must scroll independently from its start');
+      setTestInput(message(), 'second');
+      await until(() => !all('.model-test-result').length, 'Stale result retained');
+      send().click();
+      await until(() => requests.length === 3, 'No send after editing');
+      button(t('停止等待', 'Stop waiting')).click();
+      resolve({ reply: 'late reply' });
+      await until(() => !all('.model-test').length, 'Closed');
+    }
+  }),
+  scenario('desktop.interactions.management-model-edit', ['interaction-consistency', 'model-connections'], 'Editing a saved model checks the selected binding, retains its sibling and keeps pricing separate', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    const button = label => all('button').find(node => node.textContent.trim() === label);
+    const input = (field, value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      const source = c.management.sources.find(item => item.source_id === 'source/bailian/coding');
+      c.management.sources = [source];
+      c.management.source_network_modes = { [source.source_id]: 'direct' };
+      source.provenance = 'user_configured';
+      const other = source.models[0];
+      other.membership = 'user_declared';
+      other.capabilities = blankModel().capabilities;
+      other.capabilities.vision = { basis: 'unknown', value: null };
+      const model = { ...structuredClone(other), binding_id: 'binding/two', model_ref: 'model-ref/two',
+        upstream_model_id: 'group/free-models', display_name: 'Original', capabilities: blankModel().capabilities };
+      source.models.push(model);
+      let submitted, preview, mismatch = true;
+      c.handlers.check_model_connection_v2 = payload => {
+        submitted = payload.request.request;
+        const response = c.fixtureResponse('check_model_connection_v2', payload);
+        response.check.candidate.existing_source_id = source.source_id;
+        response.check.candidate.models = submitted.draft.models.map((item, index) => ({
+          ...item, model_ref: source.models[index].model_ref, selectable: true,
+          display_name: mismatch ? 'Wrong model' : item.display_name,
+        }));
+        return response;
+      };
+      c.handlers.preview_compute_save_v4 = payload => {
+        preview = payload.change;
+        return c.fixtureResponse('preview_compute_save_v4', payload);
+      };
+      c.handlers.get_compute_save_result = payload => {
+        c.management = { ...c.management, sources: [{ ...source, models: [other, { ...model, ...submitted.draft.models[1] }] }] };
+        return { ...c.fixtureResponse('get_compute_save_result', payload), source_id: source.source_id };
+      };
+      const previous = document.querySelector('.nav');
+      c.remount();
+      await until(() => !previous?.isConnected && all('.sidebar-health .good').length, 'Management ready');
+      all('.nav button').find(node => node.getAttribute('aria-label') === t('模型', 'Models')).click();
+      const row = () => all('.models-feature .master-list .list-row').find(node => node.textContent.includes(model.display_name));
+      await until(row, 'Saved model list');
+      row().click();
+      const edit = () => button(t('编辑模型', 'Edit model'));
+      await until(edit, 'Edit model entry');
+      const check = () => button(t('检查并继续', 'Check and continue'));
+      const open = async () => {
+        await until(() => edit() && !edit().disabled && !edit().closest('[inert]') && !all('[role="dialog"]').length, 'Ready to edit');
+        edit().click();
+        await until(() => check() && !check().disabled, preview ? 'Reopened saved direct editor' : 'Loaded saved direct editor');
+      };
+      await open();
+      const displayName = () => all('.saved-model-fields input')[0];
+      const upstream = all('.saved-upstream-fields input')[0];
+      assert(upstream.readOnly && upstream.value === model.upstream_model_id, 'Binding ID not retained');
+      assert(displayName().value === 'Original', 'Wrong model selected');
+      const help = field => document.getElementById(field.getAttribute('aria-describedby'))?.textContent;
+      assert(upstream.labels[0].textContent === t('上游模型名称（model）', 'Upstream model name (model)')
+        && help(upstream)?.includes(t('网关向上游', 'gateway sends')), 'Upstream request value is unclear');
+      assert(displayName().labels[0].textContent === t('模型显示名称', 'Model display name')
+        && help(displayName())?.includes(t('仅用于', 'Shown only')), 'Display name lacks scope');
+      const endpoint = all('#mc-connection-form input[inputmode="url"]')[0];
+      const controls = all('#mc-connection-form input, #mc-connection-form select');
+      assert(controls[controls.indexOf(endpoint) + 1] === upstream
+        && upstream.getBoundingClientRect().top >= endpoint.getBoundingClientRect().bottom,
+        'Upstream model must follow the primary Base URL');
+      const url = endpoint.value;
+      input(endpoint, 'https://another.example.test');
+      check().click();
+      await until(() => all('[data-error-code="SAVED_NATIVE_FRESH_KEY_REQUIRED"]').length, 'New destination requires a fresh key');
+      assert(!submitted, 'Changed destination checked with saved key');
+      input(endpoint, url);
+      input(displayName(), 'Renamed');
+      all('#mc-connection-form button').find(node => node.textContent === t('调整价格', 'Edit pricing')).click();
+      await until(() => all('dialog.discard-dialog').length, 'Unsaved name guarded before switching to pricing');
+      button(t('继续编辑', 'Keep editing')).click();
+      await until(() => !all('dialog.discard-dialog').length, 'Resume editing');
+      assert(displayName().value === 'Renamed', 'Discard cancellation lost edits');
+      all('.manual-capability-fields summary')[0].click();
+      const tools = all('.manual-capability-fields select')[0];
+      tools.value = 'unsupported';
+      tools.dispatchEvent(new Event('change', { bubbles: true }));
+      check().click();
+      await until(() => all('[data-error-code="SAVED_MODEL_DECLARATION_CHANGED"]').length, 'Unexpected model name blocked');
+      assert(!preview && !writes().length, 'Mismatch reached save');
+      mismatch = false;
+      check().click();
+      const save = () => button(t('保存模型', 'Save model'));
+      await until(save, 'Review checked model');
+      assert(all('.model-selection')[0].innerText.includes('Original → Renamed'), 'New name missing from review');
+      const { draft } = submitted;
+      assert(!submitted.input_candidate && !draft.inference_model_id && draft.expected_source_revision === source.revision, 'Unexpected key, inference or revision');
+      assert(draft.models[1].upstream_model_id === model.upstream_model_id && draft.models[1].capabilities.tool.value === false, 'Target declaration lost');
+      assert(JSON.stringify(draft.models[0].capabilities) === JSON.stringify(other.capabilities), 'Sibling facts replaced');
+      assert(!writes().length, 'Saved before confirmation');
+      save().click();
+      await until(() => !save() && all('.models-feature .detail-hero')[0]?.innerText.includes('Renamed'), 'Read back renamed binding');
+      assert(preview.key_edits.length === 0 && preview.selected_model_refs.join() === source.models.map(item => item.model_ref).join(), 'Binding or key changed');
+      assert(writes().length === 1, 'Unexpected writes');
+      await open();
+      assert(displayName().value === 'Renamed', 'Editor reopened on stale data');
+      all('.manual-capability-fields summary')[0].click();
+      assert(all('.manual-capability-fields select')[0].value === 'unsupported', 'Stale tool capability');
+      all('#mc-connection-form button').find(node => node.textContent === t('调整价格', 'Edit pricing')).click();
+      await until(() => !check() && all('[role="dialog"]').some(dialog => dialog.innerText.includes('Renamed')), 'Independent price editor');
+      assert(writes().length === 1, 'Price navigation issued a save');
+      button(t('取消', 'Cancel')).click();
+      await open();
+      input(all('#mc-connection-form input[type="password"]')[0], 'synthetic-unsaved-input');
+      button(t('新建接入', 'New connection')).click();
+      await until(() => button(t('放弃修改', 'Discard changes')), 'New connection guards pending edits');
+      button(t('放弃修改', 'Discard changes')).click();
+      await until(() => all('#mc-connection-form .connection-manual-entry').length, 'New connection with manual ID entry');
+      assert(!all('#mc-connection-form input[type="password"]')[0].value && !all('#mc-connection-form input[inputmode="url"]')[0].value,
+        'New connection inherited a secret or destination');
+      all('#mc-connection-form .connection-manual-entry')[0].click();
+      await until(() => all('.manual-capability-fields input').length, 'Manual ID available');
+      const id = all('.manual-capability-fields input')[0];
+      assert(!id.readOnly && !id.value && writes().length === 1, 'Opening a new connection modified or copied an existing binding');
+    }
+  }),
   scenario('desktop.interactions.management-model-summary', ['interaction-consistency', 'model-connections'], 'Management hides missing runtime details but retains model and connection failures', async () => {
     if (window.fixtureTransport !== 'console') return;
     const c = window.productShell;
@@ -88,7 +346,7 @@ export const interactionConsistencyScenarios = [
       };
       await open();
       assert(all('.models-feature .detail-section').some(section => section.innerText.includes(source.display_name)), 'Connection missing from details');
-      assert(hero().innerText.trim() === model.display_name, 'Unexpected configuration or runtime placeholder in the header');
+      assert(hero().querySelector('.detail-identity').innerText.trim() === model.display_name && !hero().querySelector('.badge'), 'Unexpected configuration or runtime placeholder in the header');
       assert(!all('.models-feature .model-origin-details').length, 'Missing metadata displayed as an effective status');
       assert(control('.models-feature button', t('查看路由候选', 'Review routing candidates')), 'Unknown model treated as available');
       for (const selector of ['.model-defaults-editor', '.native-network']) {
@@ -584,6 +842,147 @@ export const interactionConsistencyScenarios = [
     buttons[0].click(); await until(()=>section.textContent.includes('尚未安装'),'Retry did not read back entry state');
     assert(reads===1 && writes().length===0,'CLI read retry submitted a write or duplicate request');
   }),
+  scenario('desktop.interactions.management-mappings', ['interaction-consistency', 'model-connections'], 'Mappings follow exact bindings, current drafts and route access', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    for (const language of ['zh', 'en']) {
+      const t = (zh, en) => language === 'zh' ? zh : en;
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      const plan = c.desktop.catalog.plans.find(p => p.agent_plan_id === 'plan/daily-coding');
+      const source = c.management.sources.find(s => s.source_id === 'source/bailian/coding');
+      source.models.unshift({ ...source.models[0], binding_id: 'binding/sibling', model_ref: 'ref/sibling', display_name: 'Sibling' });
+      const { editor } = c.fixtureResponse('plan_editor_options', { input: { authoring: { plan_id: plan.agent_plan_id } } }).authoring;
+      editor.custom_alias = 'pending-name';
+      c.desktop.catalog.drafts = [{ draft_id: 'draft/daily', plan_id: plan.agent_plan_id, base_head_revision: plan.head.head_revision, revision: 1, editor }];
+      const mappings = async () => {
+        const previous = document.querySelector('.nav');
+        c.remount();
+        await until(() => !previous?.isConnected && all('.nav').length, 'Remount');
+        await openInteractionAudit('models', language);
+        const tab = all('.model-category-tabs button').find(b => b.textContent === t('模型映射', 'Model mappings'));
+        assert(tab, 'Missing mappings tab');
+        tab.click();
+        await until(() => all('article.mapping-row').length, 'Published mappings');
+        const row = all('article.mapping-row').find(r => r.textContent.includes(plan.model_alias));
+        assert(row && !row.textContent.includes('pending-name') && row.textContent.includes(t('有草稿', 'Draft')), 'Draft replaced published alias');
+        assert(row.scrollWidth <= row.clientWidth + 1, 'Mapping row overflows');
+        return row;
+      };
+      const row = await mappings();
+      const test = [...row.querySelectorAll('button')].find(b => b.textContent === t('网关测试', 'Gateway test'));
+      assert(test, 'Missing gateway test entry');
+      const requests = [];
+      c.handlers.workspace_model_test = ({ request }) => {
+        requests.push(request);
+        return requests.length === 1 ? { error: 'authorization', raw: request.client_key } : { reply: 'ok' };
+      };
+      test.click();
+      const key = () => all('.model-test input[type=password]')[0];
+      const send = () => all('.model-test .btn-primary')[0];
+      await until(key, 'Missing temporary client credential');
+      assert(!key().value && send().disabled && requests.length === 0, 'Unexpected initial credential or request');
+      const protocol = all('.model-test select')[0];
+      protocol.value = 'chat_completions';
+      protocol.dispatchEvent(new Event('change', { bubbles: true }));
+      setTestInput(key(), 'ephemeral-fixture');
+      await until(() => !send().disabled, 'Missing gateway send');
+      const stable = await stableTestDialog();
+      await refreshTestDialog(c, stable);
+      assert(key().value === 'ephemeral-fixture' && protocol.value === 'chat_completions', 'Gateway inputs lost on focus refresh');
+      send().click();
+      await until(() => all('.model-test [role=alert]').length, 'Gateway failure missing');
+      stable();
+      assert(!all('.model-test')[0].innerText.includes('ephemeral-fixture') &&
+        requests[0].kind === 'gateway' && requests[0].model_alias === plan.model_alias &&
+        requests[0].head_revision === plan.head.head_revision && requests[0].agent_plan_id === plan.agent_plan_id &&
+        requests[0].protocol === 'chat_completions' && requests[0].client_key === 'ephemeral-fixture', 'Wrong mapping or key leaked');
+      send().click();
+      await until(() => all('.model-test-reply')[0]?.innerText === 'ok', 'Gateway retry failed');
+      stable();
+      all('.model-test .modal-head button')[0].click();
+      await until(() => !key(), 'Gateway test did not close');
+      test.click();
+      await until(key, 'Gateway test did not reopen');
+      assert(!key().value && !all('.model-test-result').length && requests.length === 2, 'Leaked test state');
+      all('.model-test .modal-head button')[0].click();
+      await until(() => !key(), 'Gateway test did not close');
+      const edit = r => r.querySelector('.btn');
+      assert(edit(row).textContent === t('编辑映射', 'Edit mapping'), 'No edit entry');
+      edit(row).click();
+      const preview = () => all('.mapping-preview')[0];
+      const alias = () => all('.plan-alias-field')[0];
+      await until(() => alias()?.value === 'pending-name' && preview()?.textContent.includes(plan.model_alias), 'Draft diff against published route');
+      assert(preview().textContent.includes('pending-name') && !alias().matches(':disabled'), 'Missing editable draft');
+      const link = () => all('.mapping-review .mapping-link').find(b => b.textContent.includes('qwen3-coder-plus'));
+      await until(link, 'Model deep link');
+      link().click();
+      await until(() => all('.models-feature .detail-identity h2').some(h => h.textContent === 'Qwen3-Coder-Plus'), 'Opened a sibling instead of the selected model');
+      const back = () => all('.models-feature .v3-linked').find(b => b.textContent.includes(plan.model_alias));
+      await until(back, 'No route alias in model details');
+      back().click();
+      await until(() => alias()?.value === 'pending-name', 'Lost route draft on return');
+      assert(!writes().length, 'Mapping navigation wrote data');
+      c.desktop.service.mutation_available = false;
+      const readOnly = await mappings();
+      assert(!readOnly.innerText.includes(t('网关测试', 'Gateway test')), 'Read-only gateway send exposed');
+      assert(edit(readOnly).textContent === t('查看映射', 'View mapping'), 'Read-only action mislabeled');
+      edit(readOnly).click();
+      await until(() => alias()?.matches(':disabled'), 'Read-only alias editable');
+    }
+  }),
+  scenario('desktop.interactions.rename-model-alias', ['interaction-consistency'], 'Renaming a published model alias keeps the route ID and warns clients before publication', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    for (const language of ['zh', 'en']) {
+      const zh = language === 'zh';
+      await seedInteractionAudit(c, { state: 'routing', language });
+      c.desktop.service.daemon_role = 'management';
+      const previous = document.querySelector('.nav');
+      c.remount();
+      await until(() => !previous?.isConnected && all('.sidebar-health .good').length, 'Management ready');
+      await openInteractionAudit('routing', language);
+      const alias = () => all('.plan-alias-field')[0];
+      await until(() => alias()?.value, 'Published name');
+      assert(alias().labels[0].textContent === (zh ? '对外模型名称（model）' : 'Client-facing model name (model)'), 'Client-facing name is unclear');
+      const old = alias().value;
+      const plan = c.desktop.catalog.plans.find(p => p.model_alias === old);
+      assert(plan && !alias().readOnly && !alias().matches(':disabled'), 'Alias is not editable');
+      const change = value => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(alias(), value);
+        alias().dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const publish = () => all('.routing-page button').find(node => node.textContent.trim() === (zh ? '发布更改' : 'Publish changes'));
+      let submitted, cancel;
+      c.handlers.preview_plan_editor = async ({ input }) => {
+        submitted = input;
+        await new Promise(resolve => { cancel = resolve; });
+        return { state: 'cancelled_before_apply', operation: null };
+      };
+      change('fresh-model');
+      await until(() => all('.plan-alias [role="status"]')[0]?.textContent.includes(old), 'Previous name and consequence visible');
+      const preview = all('.mapping-preview')[0];
+      assert(preview?.textContent.includes(old) && preview.textContent.includes('fresh-model'), 'Live preview missing rename');
+      assert(preview.querySelectorAll('tbody tr').length === 1, 'Rename preview reported unrelated changes');
+      assert(!submitted, 'Editing an alias began publication');
+      await until(() => publish() && !publish().disabled, 'Publish alias edit');
+      publish().click();
+      await until(() => submitted && alias().matches(':disabled'), 'Lock editor while confirming');
+      cancel();
+      await until(() => !alias().matches(':disabled'), 'Cancelled alias confirmation');
+      assert(submitted.action === 'publish' && submitted.editor.custom_alias === 'fresh-model', 'New alias lost');
+      assert(submitted.plan_id === plan.agent_plan_id && submitted.expected_head_revision === plan.head.head_revision, 'Wrong route or revision');
+      assert(plan.model_alias === old && alias().value === 'fresh-model', 'Cancel changed the route or discarded the edit');
+      change(old);
+      await until(() => !all('.plan-alias [role="status"]').length, 'Warning disappears on revert');
+      c.desktop.service.mutation_available = false;
+      const nav = document.querySelector('.nav');
+      c.remount();
+      await until(() => !nav?.isConnected && all('.nav').length, 'Management read-only session');
+      await openInteractionAudit('routing', language);
+      await until(() => alias()?.matches(':disabled') && publish()?.disabled, 'Read-only alias and publish');
+    }
+  }),
   scenario('desktop.interactions.route-actions', ['interaction-consistency'], 'Routing actions are in the page toolbar and create actions follow Cancel, draft, Enable order', async () => {
     await fresh('routing');
     const toolbar=all('.routing-page .toolbar-actions')[0];
@@ -591,6 +990,7 @@ export const interactionConsistencyScenarios = [
     await openInteractionAudit('routing-new');
     const buttons=all('.routing-page .toolbar-actions button');
     assert(buttons[0].textContent==='取消' && buttons.at(-1).textContent==='启用','Create route actions differ from other editors');
+    await until(() => all('.new-plan-workspace .plan-alias-field').length, 'New route editor loaded');
     buttons[0].click(); await until(()=>!all('.new-plan-workspace').length,'Cancel did not close a clean route draft');
     assert(writes().length===0,'Opening and cancelling a route persisted configuration');
   }),

@@ -15,11 +15,12 @@ import { connectionName } from '../../ui/provider-identity';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '../../host/index.ts';
 import type { Plan } from '../../plan-editor';
-import { branchSelections } from '../decision-services/types';
+import { activePlanSelections } from './route-mapping';
+import { UpstreamTest } from './UpstreamTest';
 import { Dialog, Disclosure, UiIcon } from '../../ui';
 import { confirmDiscard, useDiscardGuard } from '../../ui/discard-guard';
 import type { PriceDisplay } from '../model-reference/types';
-import { clientOperationId } from '../model-connections/state';
+import { canEditSavedDeclarations, clientOperationId } from '../model-connections/state';
 import { addDraftKey, buildCredentialEdits, buildKeyBudgetEdits, validateDraftBudgets, clearSecrets, createDraft, maskEnteredKey, moveDraftKey, type ModelDraft } from './model-draft';
 import { subscriptionAttentionCopy } from './subscription-copy';
 import { managementIssueText, managementStatus, savedIssue } from './management-status';
@@ -40,7 +41,9 @@ type Props = {
   language: 'zh' | 'en';
   snapshot: ManagementSnapshot;
   workstationModelTools?: boolean;
+  onlineTest?: boolean;
   initialSourceId?: string | null;
+  initialModelRef?: string;
   busy?: boolean;
   onRefresh(): Promise<void>;
   onPrepareKeyInput(sourceId: string, input: ProtectedKeyInput): Promise<PreparedKeyInput>;
@@ -59,7 +62,7 @@ type Props = {
   supportsSavedDirect?(source: ManagedSource): boolean;
   onRecheck?(source: ManagedSource, checkId: string, editRevision: number, continueCheck: (stage?: 'saving') => boolean, onEvidence: (evidence: ConnectionCheckEvidence) => void): Promise<'saved' | 'unverified' | 'uncertain'>;
   onCancelRecheck?(checkId: string): Promise<void>;
-  onReconnect?(source: ManagedSource): void;
+  onReconnect?(source: ManagedSource, edit?: { bindingId: string; pricing: boolean }): void;
   onAppend?(source: ManagedSource): void;
   onSourceStateSaved?(enabled: boolean): void;
   mutable: boolean;
@@ -132,7 +135,7 @@ export function Models(props: Props) {
   const [lifecycle, setLifecycle] = useState<{ source: ManagedSource; model?: ManagedModel; action: 'rename' | 'remove' | 'delete' } | null>(null);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(props.initialSourceId ?? props.snapshot.sources[0]?.source_id ?? null);
   const appliedInitialSource = useRef<string | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(props.initialModelRef ?? null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [networkDirty, setNetworkDirty] = useState(false);
   const [networkReveal, setNetworkReveal] = useState(0);
@@ -162,7 +165,9 @@ export function Models(props: Props) {
 
   const selectedEntry = entries.find(item => item.source.source_id === selectedSourceId
     && (view === 'connections' || !selectedModelId || item.model?.model_ref === selectedModelId));
-  const activeEntry = selectedEntry ?? entries[0];
+  const missingTarget = selectedModelId && selectedModelId === props.initialModelRef && selectedSourceId === props.initialSourceId
+    && !props.snapshot.sources.some(item => item.source_id === selectedSourceId && item.models.some(m => m.model_ref === selectedModelId));
+  const activeEntry = missingTarget ? undefined : selectedEntry ?? entries[0];
   const source = activeEntry?.source;
   const model = activeEntry?.model;
   const access = source ? sourceAccess(source) : 'unknown';
@@ -183,9 +188,7 @@ export function Models(props: Props) {
   const canReauthorize = Boolean(props.mutable && source?.actions.includes('reauthorize') && props.onReauthorize);
   const usedPlans = useMemo(() => !model ? [] : (props.plans ?? []).filter(plan => {
     if (plan.head.status === 'deleted') return false;
-    const strategy = plan.desired.strategy;
-    const selections = strategy.routing ? branchSelections(strategy.routing)
-      : [...(strategy.candidates ?? []), ...(strategy.economy ?? []), ...(strategy.primary ?? [])];
+    const selections = activePlanSelections(plan);
     return selections.some(selection => selection.binding_id === model.binding_id);
   }), [model, props.plans]);
 
@@ -201,11 +204,11 @@ export function Models(props: Props) {
     appliedInitialSource.current = props.initialSourceId;
     setFilter('all');
     setQuery('');
-    setSelectedModelId(null);
+    setSelectedModelId(props.initialModelRef ?? null);
     setSelectedSourceId(props.initialSourceId);
     setNetworkReveal(0);
     setDetailOpen(true);
-  }, [props.initialSourceId, props.snapshot.sources, networkDirty]);
+  }, [props.initialSourceId, props.initialModelRef, props.snapshot.sources, networkDirty]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -477,7 +480,19 @@ export function Models(props: Props) {
         {source ? <div className="detail-inner">
           <div className="detail-hero">
             <div className="detail-identity"><ProviderIcon optionId={source.display_template_id ?? source.connection_identity?.connection_option_id} language={props.language} /><div><h2>{model?.display_name ?? (workstationModelTools ? source.display_name : nameLabel(source))}</h2>{workstationModelTools && <p>{sourceLabel}</p>}</div></div>
-            <StatusBadge value={status} reason={reason} subscription={access === 'subscription'} cluster={Boolean(clusterStatus)} language={props.language} />
+            <div className="actions">
+              <StatusBadge value={status} reason={reason} subscription={access === 'subscription'} cluster={Boolean(clusterStatus)} language={props.language} />
+              {props.onlineTest && model && savedDirect && <UpstreamTest
+                key={JSON.stringify([source.source_id, source.revision, model.binding_id, model.revision])}
+                source={source} model={model} t={text} disabled={!props.mutable || source.state !== 'ready'
+                  || networkDirty || submitting || Boolean(rechecking || draft || props.busy)} />}
+              {!workstationModelTools && model && access !== 'subscription' && !connectorManaged && props.onReconnect &&
+                <button className="btn" type="button"
+                  disabled={submitting || networkDirty || Boolean(rechecking)}
+                  onClick={() => props.onReconnect?.(source, { bindingId: model.binding_id, pricing: canEditPrice && props.mutable })}>
+                  {props.mutable && (canEditPrice || (savedDirect && (source.provenance === 'registered' || canEditSavedDeclarations(source)))) ? text('编辑模型', 'Edit model') : text('查看模型设置', 'Review model settings')}
+                </button>}
+            </div>
           </div>
 
           {model && props.onCreatePlan && <CreateModelRoute key={model.binding_id} model={model} snapshot={props.snapshot} plans={props.plans ?? []} language={props.language} review={!workstationModelTools && !submitting && !networkDirty} disabled={!props.mutable || submitting || networkDirty || status !== 'available'} onCreate={props.onCreatePlan} onOpenPlan={props.onOpenPlan} />}
@@ -548,12 +563,12 @@ export function Models(props: Props) {
 
           {model && (workstationModelTools || usedPlans.length > 0) && <section className="detail-section">
             <div className="detail-section-head"><h3>{text('用于这些路由', 'Used in these routes')}</h3></div>
-            {usedPlans.length ? usedPlans.map(plan => <button className="list-row v3-linked" type="button" key={plan.agent_plan_id} onClick={() => props.onOpenPlan?.(plan.agent_plan_id)} disabled={!props.onOpenPlan || networkDirty}><UiIcon name="route" /><span className="row-main">{plan.desired.display_name}{plan.head.status === 'disabled' ? text('（已停用）', ' (disabled)') : ''}</span><UiIcon name="chevronRight" /></button>) : <><p className="muted">{text('还没有加入已发布的路由。', 'Not used by a published route yet.')}</p></>}
+            {usedPlans.length ? usedPlans.map(plan => <button className="list-row v3-linked" type="button" key={plan.agent_plan_id} onClick={() => props.onOpenPlan?.(plan.agent_plan_id)} disabled={!props.onOpenPlan || networkDirty}><UiIcon name="route" /><span className="row-main">{plan.desired.display_name}{!workstationModelTools && <small className="mapping-alias">{plan.model_alias}</small>}{plan.head.status === 'disabled' ? text('（已停用）', ' (disabled)') : ''}</span><UiIcon name="chevronRight" /></button>) : <><p className="muted">{text('还没有加入已发布的路由。', 'Not used by a published route yet.')}</p></>}
           </section>}
 
           {model && <section className="detail-section"><div className="detail-section-head"><h3>{text('移除模型', 'Remove model')}</h3><button className="btn btn-quiet" type="button" disabled={!canReviewSource || submitting || networkDirty} onClick={() => setLifecycle({ source, model, action: 'remove' })}>{text('移除模型', 'Remove model')}</button></div><p className="muted">{text('仅从所属接入移除这个模型。', 'Remove this model from its connection.')}</p></section>}
 
-        </div> : <div className="empty-state"><div><div className="empty-icon"><UiIcon name="models" /></div><h3>{text('选择一个模型', 'Select a model')}</h3></div></div>}
+        </div> : <div className="empty-state"><div><div className="empty-icon"><UiIcon name="models" /></div><h3>{missingTarget ? text('原模型接入已不可用', 'The requested model is unavailable') : text('选择一个模型', 'Select a model')}</h3></div></div>}
       </section>
     </div>
 

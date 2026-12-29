@@ -108,7 +108,7 @@ try {
     await field('Base URL', 'https://example.test/v1'); await field('API Key', 'fixture-key-a');
     await click('summary', 'Advanced settings'); await click('button', 'Add protocol endpoint');
     await fieldAt('Base URL', 'https://example.test/v1', 1); await fieldAt('Authentication', 'none', 1); await fieldAt('Protocol', 'responses', 0);
-    await click('.connection-manual-entry'); await field('Model ID', 'example-model'); await click('.modal-foot button', 'Check and save');
+    await click('.connection-manual-entry'); await field('Upstream model name (model)', 'example-model'); await click('.modal-foot button', 'Check and save');
     await waitFor(client, `Boolean(document.querySelector('.discard-dialog[open]'))`);
     assert.equal(await evaluate(client, `connectionFlowTrace.saves.length`), 0, 'the unsaved Key is protected before save');
     await click('.discard-dialog button', 'Discard changes'); await waitFor(client, `!document.querySelector('.connection-flow')`);
@@ -217,7 +217,7 @@ try {
   await run('review-r7-check-does-not-absorb-manual-model', async () => {
     await open('connection-flow.html', 'lang=en&options=one-noauth'); await click('.connection-custom-entry');
     await click('summary', 'Use connection prefill'); await field('Connection prefill (optional)', 'template:anthropic.platform.global.v1');
-    await click('.connection-manual-entry'); await field('Model ID', 'qwen3-coder-plus'); await field('Model name (optional)', 'qwen3-coder-plus');
+    await click('.connection-manual-entry'); await field('Upstream model name (model)', 'qwen3-coder-plus'); await field('Model display name (optional)', 'qwen3-coder-plus');
     await click('.modal-foot button', 'Back'); await click('.modal-foot button', 'Check and continue');
     await waitFor(client, `Boolean(document.querySelector('.model-selection input[type=checkbox]:not(:disabled)'))`);
     await click('.model-selection input[type=checkbox]'); await click('.model-selection button', 'Test tool calling');
@@ -355,7 +355,7 @@ try {
     await open('connection-flow.html', 'lang=en&kind=custom');
     await field('Base URL', 'https://example.test/v1'); await field('API Key', 'fixture-key-a');
     await click('summary', 'Advanced settings'); await field('Authentication', 'none');
-    await click('.connection-manual-entry'); await field('Model ID', 'example-model');
+    await click('.connection-manual-entry'); await field('Upstream model name (model)', 'example-model');
     await click('.modal-foot button', 'Check and save'); await waitFor(client, `Boolean(document.querySelector('.discard-dialog[open]'))`);
     assert.deepEqual(await evaluate(client, `({registered:connectionFlowTrace.registered.length,saves:connectionFlowTrace.saves.length,applies:connectionFlowTrace.applies.length,hasInput:'input_candidate' in connectionFlowTrace.checks[0]})`), { registered: 0, saves: 0, applies: 0, hasInput: false });
     await click('.discard-dialog button', 'Keep editing'); await click('.modal-foot button', 'Back');
@@ -536,7 +536,7 @@ try {
     await click('.connection-manual-entry'); await click('#mc-manual-form button', 'Remove model'); await click('.modal-head button');
     assert.equal(await evaluate(client, `Boolean(document.querySelector('.discard-dialog'))`), false);
     await open('connection-flow.html', 'lang=en&kind=custom'); await click('.connection-manual-entry');
-    await field('Model name (optional)', 'Partial name'); await click('.modal-head button');
+    await field('Model display name (optional)', 'Partial name'); await click('.modal-head button');
     await waitFor(client, `Boolean(document.querySelector('.discard-dialog[open]'))`);
     await open('connection-flow.html', 'lang=en&kind=custom'); await click('.connection-manual-entry');
     await click('summary', 'Capabilities and limits'); await field('Image input', 'supported'); await click('.modal-head button');
@@ -663,9 +663,9 @@ try {
     await click('.modal-head button');
     assert.equal(await evaluate(client, `Boolean(document.querySelector('.discard-dialog'))`), false, 'opening an empty manual row is a generated default');
     await open('connection-flow.html', 'lang=en&kind=custom');
-    await click('.connection-manual-entry'); await field('Model ID', 'example-model');
+    await click('.connection-manual-entry'); await field('Upstream model name (model)', 'example-model');
     await click('.modal-head button'); await waitFor(client, `Boolean(document.querySelector('.discard-dialog[open]'))`);
-    await click('.discard-dialog button', 'Keep editing'); await field('Model ID', '');
+    await click('.discard-dialog button', 'Keep editing'); await field('Upstream model name (model)', '');
     await click('.modal-head button');
     assert.equal(await evaluate(client, `Boolean(document.querySelector('.discard-dialog'))`), false, 'a reverted model declaration does not remain touched');
     await open('connection-flow.html', 'lang=en&kind=custom');

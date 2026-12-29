@@ -9,8 +9,11 @@ pub mod control;
 mod gateway_instances;
 mod host_settings;
 mod http;
+mod model_test;
 mod origin;
 mod server;
+#[cfg(all(test, unix))]
+pub(crate) use server::proxy_tests::exercise_online_test;
 mod transport;
 mod upstream_capture;
 pub use server::ConsoleService;

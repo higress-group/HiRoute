@@ -287,6 +287,7 @@ async fn checked(
     }
     let capture_command = ContentCaptureCommand::from_path(endpoint);
     let storage_command = super::capture_storage::Command::from_path(endpoint);
+    let model_test = endpoint == "/workspace/model-test";
     let gateway_query = super::gateway_instances::Query::from_path(endpoint);
     let upstream_attempts = endpoint == "/workspace/upstream-capture/attempts";
     let command = endpoint
@@ -296,6 +297,7 @@ async fn checked(
     if capture_command.is_none()
         && storage_command.is_none()
         && command.is_none()
+        && !model_test
         && gateway_query.is_none()
         && !upstream_attempts
     {
@@ -329,6 +331,11 @@ async fn checked(
         let value = command
             .execute(server.clone(), identity, context, &context_id, &bytes)
             .await?;
+        return Ok(json_reply(StatusCode::OK, value));
+    }
+    if model_test {
+        audit_command(server, &identity, &context_id, "workspace_model_test", None).await?;
+        let value = super::model_test::run(server.clone(), identity, context, &bytes).await?;
         return Ok(json_reply(StatusCode::OK, value));
     }
     if let Some(query) = gateway_query {

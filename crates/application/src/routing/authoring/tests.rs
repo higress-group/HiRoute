@@ -170,7 +170,7 @@ fn preview_is_read_only_and_seals_proposed_alias_and_registry() {
     assert_eq!(second.plan_head, after_commit.plan_head);
 }
 #[test]
-fn manual_alias_survives_name_changes_and_published_alias_cannot_change() {
+fn alias_rename_preserves_identity_reseals_grants_and_retires_old_name() {
     let mut change = change();
     let mut state = state();
     change.editor.custom_alias = Some("my-coding".into());
@@ -193,16 +193,123 @@ fn manual_alias_survives_name_changes_and_published_alias_cannot_change() {
         .unwrap();
     state.current_head = Some(first.plan_head.clone());
     change.target = PlanContentTargetV2::Update {
-        plan_id: first.plan_head.reference.plan_id,
+        plan_id: first.plan_head.reference.plan_id.clone(),
         expected_head_revision: 1,
     };
     let updated = preview_plan_content(&change, &state).unwrap();
     assert_eq!(updated.plan_head.model_alias.as_str(), "my-coding");
     assert_eq!(updated.plan_head.reference.content_revision, 2);
+    let id = &first.plan_head.reference.plan_id;
+    let revision = |n| GatewayPublicationRevision::new(n).unwrap();
+    let initial = GatewayPublicationV1::new(
+        state.workspace.clone(),
+        revision(1),
+        AliasRegistryV1::default(),
+        vec![],
+    )
+    .unwrap()
+    .next_with_plan_content(
+        revision(1),
+        state.aliases.clone(),
+        first.plan_version.compiled.clone(),
+        vec![first.plan_head.clone()],
+    )
+    .unwrap();
+    let protocol = AgentIngressProtocolV1::Responses;
+    let scope = AgentModelGrantV2::from_employee_plans(
+        "employee/test",
+        protocol,
+        [id.clone()].into(),
+        &initial,
+    )
+    .unwrap();
+    let grant = GatewayAccessGrantV1::new(
+        "employee/test",
+        1,
+        CanonicalDigest::of_bytes(b"fixture"),
+        protocol,
+        scope,
+    )
+    .unwrap();
+    let active = initial.next_with_access_grant(revision(2), grant).unwrap();
+    state.active_publication = Some(active.clone());
     change.editor.custom_alias = Some("different".into());
+    let renamed = preview_plan_content(&change, &state).unwrap();
+    assert_eq!(&renamed.plan_head.reference.plan_id, id);
+    assert_eq!(renamed.plan_head.head_revision, 2);
+    assert_eq!(renamed.plan_head.model_alias.as_str(), "different");
+    assert_eq!(state.aliases, active.alias_registry);
+    let mut aliases = state.aliases.clone();
+    aliases
+        .rename(
+            id,
+            &first.plan_head.model_alias,
+            renamed.plan_head.model_alias.clone(),
+        )
+        .unwrap();
+    let next = active
+        .next_with_plan_content(
+            revision(3),
+            aliases.clone(),
+            renamed.plan_version.compiled.clone(),
+            vec![renamed.plan_head.clone()],
+        )
+        .unwrap();
+    assert_eq!(next.grants[0].generation, 2);
+    assert_eq!(
+        active.grants[0].bearer_token_sha256,
+        next.grants[0].bearer_token_sha256
+    );
+    assert!(active.grants[0].permits_plan(&first.plan_head.model_alias));
+    assert!(!next.grants[0].permits_plan(&first.plan_head.model_alias));
+    assert!(next.grants[0].permits_plan(&renamed.plan_head.model_alias));
+    assert_eq!(next.aliases.len(), 1);
+    assert_eq!(
+        next.aliases[0].served_model_id,
+        renamed.plan_head.model_alias
+    );
+    let mut invalid = next.clone();
+    invalid.alias_registry.tombstones.clear();
+    assert_eq!(
+        invalid.validate_transition_from(&active),
+        Err(PublicationError::AliasLifecycleConflict)
+    );
+    let record = PublicationRecordV1::from_publication(state.workspace.clone(), &next).unwrap();
+    let spec = ChangeSpecV1 {
+        schema_version: hiroute_domain::CHANGE_SPEC_SCHEMA_V1,
+        command_id: "routing.apply".into(),
+        resource_id: Some(format!("agent-plan/{}", id.as_str())),
+        desired_state: serde_json::to_value(&change).unwrap(),
+    };
+    let transaction = TransactionPlanV1::from_plan_content_planner(
+        spec,
+        renamed.plan_version.clone(),
+        renamed.plan_head.clone(),
+        Some(first.plan_head.clone()),
+        None,
+        record.clone(),
+        Some(active.digest().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        routing_publication_record(&transaction.external()[0]).unwrap(),
+        Some(record)
+    );
+    state.current_head = Some(renamed.plan_head);
+    state.aliases = aliases;
+    state.active_publication = Some(next);
     assert_eq!(
         preview_plan_content(&change, &state),
-        Err(PlanPreviewError::AliasImmutable)
+        Err(PlanPreviewError::Stale)
+    );
+    change.target = PlanContentTargetV2::Update {
+        plan_id: id.clone(),
+        expected_head_revision: 2,
+    };
+    change.editor.custom_alias = Some("my-coding".into());
+    assert_eq!(
+        preview_plan_content(&change, &state),
+        Err(PlanPreviewError::AliasUnavailable)
     );
 }
 

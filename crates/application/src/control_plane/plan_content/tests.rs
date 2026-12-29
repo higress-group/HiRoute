@@ -4,7 +4,7 @@ use crate::control::{ControlReadError, ControlStatePort, RoutingCompilationSnaps
 use crate::routing::PlanAuthoringSnapshotV2;
 use hiroute_domain::{OperationId, OperationV1};
 
-struct WorkspaceFacts(WorkspaceId);
+struct WorkspaceFacts(WorkspaceId, Option<GatewayPublicationV1>);
 impl RoutingFactsPort for WorkspaceFacts {
     fn routing_compilation_snapshot(
         &self,
@@ -21,10 +21,18 @@ impl RoutingFactsPort for WorkspaceFacts {
         assert_eq!(workspace, &self.0);
         Ok(PlanAuthoringSnapshotV2 {
             workspace: workspace.clone(),
-            aliases: AliasRegistryV1::default(),
-            active_publication: None,
-            plan_heads: vec![],
-            current_head: None,
+            aliases: self
+                .1
+                .as_ref()
+                .map(|p| p.alias_registry.clone())
+                .unwrap_or_default(),
+            active_publication: self.1.clone(),
+            plan_heads: self
+                .1
+                .as_ref()
+                .map(|p| p.plan_heads.clone())
+                .unwrap_or_default(),
+            current_head: self.1.as_ref().and_then(|p| p.plan_heads.first().cloned()),
             legacy_source: None,
             draft: None,
             facts: compilation_facts(),
@@ -43,7 +51,7 @@ impl RoutingFactsPort for WorkspaceFacts {
 #[test]
 fn preview_and_writer_reproduction_use_the_enterprise_workspace_and_plan_identity() {
     let workspace = WorkspaceId::parse("enterprise/content-test").unwrap();
-    let facts = WorkspaceFacts(workspace.clone());
+    let facts = WorkspaceFacts(workspace.clone(), None);
     let change: PlanContentChangeV2 = serde_json::from_value(serde_json::json!({
         "schema": PLAN_CONTENT_CHANGE_SCHEMA_V2,
         "target": {"intent":"create", "creation_key":"enterprise-key"},
@@ -75,7 +83,7 @@ fn preview_and_writer_reproduction_use_the_enterprise_workspace_and_plan_identit
         &facts,
         &workspace,
         &PlanContentApplyRequestV2 {
-            change,
+            change: change.clone(),
             accept_digest: preview.change_digest,
             expected_revisions: preview.expected_revisions,
             idempotency_key: "enterprise-key".into(),
@@ -87,6 +95,44 @@ fn preview_and_writer_reproduction_use_the_enterprise_workspace_and_plan_identit
     let control = plan.plan_content_control().unwrap().unwrap();
     assert_eq!(control.plan_head.reference.workspace_id, workspace);
     assert_eq!(control.plan_version.reference.plan_id, expected);
+
+    // A second publication changes only the public name. Reproduce the editor
+    // request through the writer, including the digest accepted by the user.
+    let record: PublicationRecordV1 =
+        serde_json::from_value(plan.external()[0].desired()["publication_record"].clone()).unwrap();
+    let facts = WorkspaceFacts(workspace.clone(), Some(record.verify_current().unwrap()));
+    let mut rename = change;
+    rename.target = PlanContentTargetV2::Update {
+        plan_id: expected.clone(),
+        expected_head_revision: control.plan_head.head_revision,
+    };
+    rename.editor.custom_alias = Some("updated-model".into());
+    let approved = super::preview(&facts, &workspace, &rename).unwrap();
+    let spec = ChangeSpecV1 {
+        desired_state: serde_json::to_value(&rename).unwrap(),
+        ..spec
+    };
+    let mut request = PlanContentApplyRequestV2 {
+        change: rename,
+        accept_digest: approved.change_digest,
+        expected_revisions: approved.expected_revisions,
+        idempotency_key: "enterprise-rename".into(),
+        include_model_budget_conflict: false,
+    };
+    let changed = reproduce_plan(&facts, &workspace, &request, &spec).unwrap();
+    let after = changed.plan_content_control().unwrap().unwrap();
+    assert_eq!(after.plan_head.reference.plan_id, expected);
+    assert_eq!(after.plan_head.model_alias.as_str(), "updated-model");
+    assert_eq!(after.before_head, Some(control.plan_head));
+    assert_eq!(
+        after.plan_version.configuration,
+        control.plan_version.configuration
+    );
+    request.change.editor.custom_alias = Some("unconfirmed-model".into());
+    assert!(matches!(
+        reproduce_plan(&facts, &workspace, &request, &spec),
+        Err(ErrorCode::ChangePreviewStale)
+    ));
 }
 
 impl ControlStatePort for WorkspaceFacts {
@@ -130,7 +176,7 @@ fn early_apply_replay_uses_the_writer_workspace() {
     let workspace = WorkspaceId::parse("enterprise/replay-test").unwrap();
     assert!(
         replay_apply(
-            &WorkspaceFacts(workspace.clone()),
+            &WorkspaceFacts(workspace.clone(), None),
             &workspace,
             PrincipalKind::InteractiveUser,
             "ApplyAgentPlanChange",

@@ -13,6 +13,9 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct ContentCapture {
+    pub(super) test_gateway_origin: Option<String>,
+    pub(super) model_provider:
+        Option<Arc<crate::control::runtime::enterprise_config::provider::EnterpriseProvider>>,
     pub(super) repository: PgControlRepository,
     pub(super) upstream_captures:
         OnceLock<Arc<hiroute_management_storage::observation_query::PgObservationStore>>,
@@ -20,9 +23,19 @@ pub(super) struct ContentCapture {
 }
 
 impl ContentCapture {
-    pub(super) fn new(repository: PgControlRepository) -> Self {
+    pub(super) fn new(runtime: &crate::control::enterprise::EnterpriseRuntime) -> Self {
+        Self {
+            model_provider: runtime.model_provider(),
+            test_gateway_origin: std::env::var("HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN").ok(),
+            ..Self::from_repository(runtime.repository())
+        }
+    }
+
+    pub(super) fn from_repository(repository: PgControlRepository) -> Self {
         Self {
             repository,
+            model_provider: None,
+            test_gateway_origin: None,
             upstream_captures: OnceLock::new(),
             managed_listener: OnceLock::new(),
         }

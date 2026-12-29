@@ -159,7 +159,17 @@ fn reproduce_plan(
     }
     let mut aliases = state.aliases.clone();
     let head = &reproduced.plan_head;
-    if state.current_head.is_none() {
+    if let Some(previous) = &state.current_head {
+        if previous.model_alias != head.model_alias {
+            aliases
+                .rename(
+                    &head.reference.plan_id,
+                    &previous.model_alias,
+                    head.model_alias.clone(),
+                )
+                .map_err(|_| ErrorCode::ChangePreviewStale)?;
+        }
+    } else {
         let alias = if payload.change.editor.custom_alias.is_some() {
             aliases.allocate_custom(head.reference.plan_id.clone(), head.model_alias.clone())
         } else {

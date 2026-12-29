@@ -179,6 +179,102 @@ fn real_pg_price_identity_cas_activation_compensation_and_read_ports() {
 
 #[test]
 #[ignore = "requires an exclusive owned PostgreSQL fixture"]
+fn real_pg_plan_alias_rename_keeps_plan_id_and_prior_version() {
+    let fixture = Fixture::load();
+    fixture.bootstrap();
+    let workspace = workspace();
+    let repository = fixture.repository(workspace.clone());
+    let read: &dyn PlanManagementReadPort = &repository;
+    repository
+        .reconcile_plan_versions(&workspace, &[], 1)
+        .unwrap();
+    let initial = content_plan(&workspace);
+    let content = initial.plan_content_control().unwrap().unwrap();
+    let original: PublicationRecordV1 =
+        serde_json::from_value(initial.external()[0].desired()["publication_record"].clone())
+            .unwrap();
+    let active = original.verify_current().unwrap();
+    let mut create = operation_from_plan(&workspace, "queries-alias-create", 0, initial);
+    let effect = apply(&repository, &create);
+    repository.activate_control(&effect).unwrap();
+    terminal(&repository, &mut create, OperationState::Succeeded);
+
+    let before = &content.plan_head;
+    let id = &before.reference.plan_id;
+    let alias = ModelAlias::parse_custom("pg-renamed").unwrap();
+    let mut registry = active.alias_registry.clone();
+    registry
+        .rename(id, &before.model_alias, alias.clone())
+        .unwrap();
+    let mut body = content.plan_version.compiled.body.as_ref().clone();
+    body.identity.model_alias = alias.clone();
+    body.agent_plan_revision += 1;
+    let version = PlanVersionV1::new(
+        workspace.clone(),
+        content.plan_version.configuration.clone(),
+        CompiledAgentPlanV1::seal_current(body).unwrap(),
+    )
+    .unwrap();
+    let mut head = before.clone();
+    head.reference = version.reference.clone();
+    head.head_revision += 1;
+    head.model_alias = alias;
+    let mut heads = active.plan_heads.clone();
+    *heads
+        .iter_mut()
+        .find(|h| &h.reference.plan_id == id)
+        .unwrap() = head.clone();
+    let next = active
+        .next_with_plan_content(
+            GatewayPublicationRevision::new(2).unwrap(),
+            registry,
+            version.compiled.clone(),
+            heads,
+        )
+        .unwrap();
+    let spec = ChangeSpecV1 {
+        schema_version: CHANGE_SPEC_SCHEMA_V1,
+        command_id: "routing.apply".into(),
+        resource_id: Some(format!("agent-plan/{}", id.as_str())),
+        desired_state: json!({
+            "schema":"hiroute.plan-content-change/v2",
+            "target":{"intent":"update","plan_id":id,"expected_head_revision":before.head_revision},
+            "editor":version.configuration.editor(Some(head.model_alias.as_str().into())).unwrap(),
+            "consumed_draft":null
+        }),
+    };
+    let record = PublicationRecordV1::from_publication(workspace.clone(), &next).unwrap();
+    let plan = TransactionPlanV1::from_plan_content_planner(
+        spec,
+        version.clone(),
+        head.clone(),
+        Some(before.clone()),
+        None,
+        record,
+        Some(active.digest().unwrap()),
+    )
+    .unwrap();
+    let mut rename = operation_from_plan(&workspace, "queries-alias-rename", 1, plan);
+    let effect = apply(&repository, &rename);
+    assert_eq!(
+        read.plan_head(&workspace, id).unwrap().as_ref(),
+        Some(before)
+    );
+    repository.activate_control(&effect).unwrap();
+    terminal(&repository, &mut rename, OperationState::Succeeded);
+    assert_eq!(read.plan_heads(&workspace).unwrap(), vec![head]);
+    assert_eq!(
+        read.lookup_exact_plan_version(&version.reference).unwrap(),
+        version
+    );
+    assert_eq!(
+        read.lookup_exact_plan_version(&before.reference).unwrap(),
+        content.plan_version
+    );
+}
+
+#[test]
+#[ignore = "requires an exclusive owned PostgreSQL fixture"]
 fn real_pg_plan_draft_terminal_cas_content_reference_and_recovery_queries() {
     let fixture = Fixture::load();
     fixture.bootstrap();

@@ -59,10 +59,11 @@ export function resolvePersistedEditor<P extends PersistedPlan, D extends Persis
   }
 
   const plan = catalog.plans.find(candidate =>
-    candidate.agent_plan_id === identity.planId
-      || (Boolean(identity.modelAlias) && candidate.model_alias === identity.modelAlias),
+    identity.planId ? candidate.agent_plan_id === identity.planId
+      : Boolean(identity.modelAlias) && candidate.model_alias === identity.modelAlias,
   );
-  if (!plan || identity.targetHeadRevision == null
+  if (!plan || (identity.modelAlias && plan.model_alias !== identity.modelAlias)
+    || identity.targetHeadRevision == null
     || !plan.head || plan.head.head_revision !== identity.targetHeadRevision) return null;
   return plan ? { key: plan.agent_plan_id, plan } : null;
 }
@@ -79,8 +80,8 @@ export function persistenceTargetWasSuperseded<P extends PersistedPlan, D extend
       && draft.revision > identity.targetDraftRevision);
   }
   const plan = catalog.plans.find(candidate =>
-    candidate.agent_plan_id === identity.planId
-      || (Boolean(identity.modelAlias) && candidate.model_alias === identity.modelAlias),
+    identity.planId ? candidate.agent_plan_id === identity.planId
+      : Boolean(identity.modelAlias) && candidate.model_alias === identity.modelAlias,
   );
   return Boolean(plan?.head && identity.targetHeadRevision != null
     && plan.head.head_revision > identity.targetHeadRevision);

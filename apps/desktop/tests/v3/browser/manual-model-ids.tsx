@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { mockIPC } from './host-mock';
 import { createRoot } from 'react-dom/client';
 import { ModelConnectionForm } from '../../../src/features/model-connections/ModelConnectionForm';
 import { blankModel } from '../../../src/features/model-connections/state';
@@ -30,6 +31,15 @@ function input(index: number, value: string) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
   element.dispatchEvent(new Event('input', { bubbles: true }));
 }
+// Reopening the saved declaration also reads its network policy from the host.
+mockIPC((command, payload) => {
+  if (command === 'native_source_network' && (payload as { input: { source_id: string } }).input.source_id === 'source/existing') {
+    return { source_id: 'source/existing', source_revision: 1, network_revision: 0, policy: { mode: 'direct' },
+      applied_revision: 0, application_state: 'applied', operation: null, routes: [], models: [], decisions: [] };
+  }
+  throw new Error('Unexpected host call ' + command);
+});
+
 const digest: `sha256:${string}` = `sha256:${'a'.repeat(64)}`;
 const operation = { operation_id: 'operation/test', state: 'succeeded' as const, sequence: 1, cancellable: false };
 
@@ -77,33 +87,36 @@ async function mounted(existingId: string | null, observedId: string | null, run
 const scenarios: [string, () => Promise<void>][] = [
   ['manual IDs reject new Unicode before check/save, preserve input and recover with ASCII', () => mounted(null, null, async trace => {
     button('手工维护模型').click(); await tick();
+    const fields = document.querySelectorAll<HTMLInputElement>('#mc-manual-form input');
+    assert(fields[0].labels?.[0].textContent === '上游模型名称（model）', 'Missing upstream model label');
+    assert(fields[1].labels?.[0].textContent === '模型显示名称（可选）', 'Missing display name label');
     input(0, '中文模型'); await tick(); input(1, '中文显示名称'); await tick();
-    button('保存接入').click();
+    button('检查并保存').click();
     await until(() => Boolean(document.querySelector('[data-error-code="MODEL_ID_ASCII_REQUIRED"]')), 'ASCII entry explanation');
-    assert(document.querySelector('[role="alert"]')?.textContent?.includes('模型名称'), 'Error did not explain the name field');
+    assert(document.querySelector('[role="alert"]')?.textContent?.includes('模型显示名称'), 'Error did not explain the name field');
     assert(trace.checks.length === 0 && trace.protectedInputs === 0 && trace.saves === 0, 'Rejected input reached the backend');
     assert(document.querySelector<HTMLInputElement>('#mc-manual-form input')?.value === '中文模型', 'Rejected input was discarded');
-    button('返回').click(); await tick(); button('检查接入').click(); await tick();
+    button('返回').click(); await tick(); button('检查并继续').click(); await tick();
     assert(trace.checks.length === 0, 'Returning to connection check bypassed manual validation');
-    button('手工维护模型').click(); await tick(); input(0, 'vendor/model-v1'); await tick(); button('保存接入').click();
+    button('手工维护模型').click(); await tick(); input(0, 'vendor/model-v1'); await tick(); button('检查并保存').click();
     await until(() => trace.saves === 1, 'corrected ASCII save');
     assert(trace.checks[0].draft.models[0].upstream_model_id === 'vendor/model-v1', 'ASCII correction changed');
     assert(trace.checks[0].draft.models[0].display_name === '中文显示名称', 'Localized display name changed');
   })],
   ['saved Unicode ID permits name edits but not a new non-ASCII replacement', () => mounted('旧模型\ufeff', null, async trace => {
-    button('手工维护模型').click(); await tick(); input(0, '另一个模型'); await tick(); button('保存接入').click();
+    button('手工维护模型').click(); await tick(); input(0, '另一个模型'); await tick(); button('检查并保存').click();
     await until(() => Boolean(document.querySelector('[data-error-code="MODEL_ID_ASCII_REQUIRED"]')), 'new replacement rejected');
     assert(trace.checks.length === 0 && trace.saves === 0, 'Changed Unicode ID inherited the saved exception');
-    input(0, '旧模型\ufeff'); await tick(); input(1, '更新后的中文名称'); await tick(); button('保存接入').click();
+    input(0, '旧模型\ufeff'); await tick(); input(1, '更新后的中文名称'); await tick(); button('检查并保存').click();
     await until(() => trace.saves === 1, 'unchanged existing ID saved');
     assert(trace.checks[0].draft.models[0].upstream_model_id === '旧模型\ufeff', 'Existing ID normalized or changed');
     assert(trace.checks[0].draft.models[0].display_name === '更新后的中文名称', 'Name edit was blocked');
   })],
   ['directory-provided Unicode ID remains editable and saveable', () => mounted(null, '目录模型🧠', async trace => {
-    button('检查接入').click();
+    button('检查并继续').click();
     await until(() => Boolean(document.querySelector('.model-result-row')), 'observed catalog');
     document.querySelector<HTMLInputElement>('.model-result-row input[type="checkbox"]')!.click(); await tick();
-    button('编辑所选模型 / 添加模型').click(); await tick(); input(1, '自定义目录名称'); await tick(); button('保存接入').click();
+    button('编辑所选模型 / 添加模型').click(); await tick(); input(1, '自定义目录名称'); await tick(); button('检查并保存').click();
     await until(() => trace.saves === 1, 'observed Unicode save');
     assert(trace.checks[1].draft.models[0].upstream_model_id === '目录模型🧠', 'Observed ID rejected or rewritten');
     assert(trace.checks[1].draft.models[0].display_name === '自定义目录名称', 'Observed model name edit lost');
