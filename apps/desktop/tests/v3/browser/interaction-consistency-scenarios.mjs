@@ -405,9 +405,25 @@ export const interactionConsistencyScenarios = [
       c.handlers[command] = () => ({ instances, truncated: false });
       await until(entry, 'Cluster entry');
       entry().click();
-      await until(() => all('.gateway-cluster li').length === 2, 'Two observed gateways');
+      const history = () => all('.gateway-cluster summary')[0];
+      const rows = () => all('.gateway-cluster li');
+      await until(history, 'Stale observations grouped');
+      assert(rows().length === 1 && rows()[0].textContent.includes('gateway-a')
+        && history().textContent.includes('1'), 'Only recent gateways should be visible initially');
+      history().click();
+      await until(() => rows().length === 2, 'Expand stale observations');
       assert(all('.gateway-rejection')[0]?.textContent.includes(language === 'zh' ? '摘要不匹配' : 'Digest mismatch'),
         'Rejected configuration reason missing');
+      history().click();
+      await until(() => rows().length === 1, 'Collapse history');
+      c.handlers[command] = () => ({ instances: [instances[1]], truncated: false });
+      refresh().click();
+      await until(() => history() && !rows().length && all('.gateway-cluster [role="status"]').length,
+        'All stale observations must remain accessible with a visible warning');
+      c.handlers[command] = () => ({ instances: [{ ...instances[1], contact: 'recent' }], truncated: false });
+      refresh().click();
+      await until(() => !history() && all('.gateway-rejection').length,
+        'A recent rejection must remain visible without an empty history section');
       c.handlers[command] = () => { throw { code: 'GATEWAY_INSTANCES_UNAVAILABLE' }; };
       refresh().click();
       await until(() => all('.gateway-cluster [role="alert"]').length, 'Read failure');

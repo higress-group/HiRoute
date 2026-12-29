@@ -90,7 +90,7 @@ After service startup, `hiroute console open` prints a two-minute, single-use lo
 
 Enterprise builds also provide a foreground management role with a PostgreSQL workspace. To sign in through a reverse proxy, set `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` to its exact origin in the management daemon environment and use a named console token. [Enterprise management startup](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.md#enterprise-management-process)
 
-In the Management Console, open **Gateway cluster** and select **Refresh** to compare target and confirmed versions for each Gateway. Check rejection reasons and last contact. Contact becomes stale after 60 seconds without a successful sync. Check Kubernetes for Pod readiness.
+In the Management Console, open **Gateway cluster** and select **Refresh** to compare target and confirmed versions for each Gateway. Check rejection reasons and last contact. Expand **History** to see instances that have not synced successfully in the last 60 seconds. Recent rejections remain visible when history is collapsed. Check Kubernetes for Pod readiness.
 
 On a deployment prepared for managed capture, an administrator can open **Gateway configuration → Workspace content capture** to turn request and response body capture on or off. The workspace policy defaults to Off. Saving requires neither Gateway registration nor a restart. Gateways apply the policy after syncing, and the Console shows the saved policy with application still unverified. Static deployments show the toggle as unavailable. [Workspace content capture](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#workspace-content-capture)
 

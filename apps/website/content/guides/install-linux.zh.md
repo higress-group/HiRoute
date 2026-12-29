@@ -90,7 +90,7 @@ hiroute console init --mode loopback --port 5838
 
 企业构建可用前台管理角色连接 PostgreSQL 工作区。通过反代登录时，在管理进程环境的 `HIROUTE_MANAGEMENT_CONSOLE_ORIGINS` 中配置精确 origin，再用控制台具名 token 登录。[企业管理进程启动说明](https://github.com/higress-group/HiRoute/blob/main/docs/standalone-cli.zh-CN.md#企业管理进程)
 
-在管理控制台打开**网关集群**并选择**刷新**，对比各网关的目标版本与已确认版本，查看拒绝原因和最近联系时间。超过 60 秒未成功同步会标记为联系超时。请在 Kubernetes 中确认 Pod 就绪状态。
+在管理控制台打开**网关集群**并选择**刷新**，对比各网关的目标版本与已确认版本，查看拒绝原因和最近联系时间。展开**历史记录**可查看超过 60 秒未成功同步的实例。最近联系的实例若拒绝了配置，折叠历史记录后仍会显示拒绝原因。请在 Kubernetes 中确认 Pod 就绪状态。
 
 在已部署受管采集的环境中，管理员可通过**网关配置 → 工作区内容采集**开启或关闭请求与响应正文采集。工作区策略默认关闭，保存时无需注册 Gateway 或重启服务。Gateway 同步后应用策略，控制台显示已保存状态，尚未确认各 Gateway 是否已应用。静态部署下切换不可用。[工作区内容采集](https://github.com/higress-group/HiRoute/blob/main/docs/web-console.md#workspace-content-capture)
 

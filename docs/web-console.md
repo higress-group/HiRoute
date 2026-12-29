@@ -200,8 +200,9 @@ In a trusted Management Console session, open **Gateway cluster** and use
 target version with each Gateway's last confirmed version. A rejection shows
 the affected version and a reason. A different control epoch cannot be ranked
 by revision alone. Contact becomes stale after 60 seconds without a successful
-sync. A stale row can belong to a replaced Pod. Check Kubernetes separately
-for readiness and expected replicas.
+sync. Expand **History** to see stale sessions, including those from replaced
+Pods. Recent rejections remain visible when history is collapsed. Check
+Kubernetes separately for readiness and expected replicas.
 
 The owner-authenticated JSON POST to `/api/console/v1/workspace/gateway-instances/read`
 accepts only `{}`. The server selects the workspace. The response contains

@@ -29,3 +29,6 @@
 }
 .gateway-cluster dt { color: var(--text-muted); }
 .gateway-cluster dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.gateway-cluster .gateway-history { border-top: 1px solid var(--divider); }
+.gateway-cluster .gateway-history > summary { padding-inline: 18px; }

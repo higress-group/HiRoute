@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { safeDiagnosticCode } from '../error-code';
 import { invoke } from '../host/index.ts';
-import { ProductPage, UiIcon, type Language } from '../ui';
+import { Disclosure, ProductPage, UiIcon, type Language } from '../ui';
 import {
   clusterState, configurationState, readClusterView, rejectionLabel, validVersion,
   type ClusterVersion, type ClusterView, type GatewayInstancesReply, type GatewayObservation,
@@ -89,12 +89,18 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
 }) {
   const zh = language === 'zh';
   const state = clusterState(view);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const rows = view.state === 'ready' ? view.instances : [];
+  const recent = rows.filter(row => row.contact === 'recent');
+  const history = rows.filter(row => row.contact === 'stale');
+  const renderRow = (instance: GatewayObservation) =>
+    <InstanceRow key={instance.instance} instance={instance} language={language} />;
   const message = {
     disconnected: zh ? '尚未接入网关实例数据' : 'Gateway instance data is not connected yet',
     loading: zh ? '正在读取网关实例…' : 'Loading gateway instances…',
     failed: zh ? '无法读取网关实例' : 'Could not load gateway instances',
     unknown: zh ? '无法确认网关实例状态' : 'Gateway instance status is unknown',
-    observed: zh ? '已观测实例' : 'Observed instances',
+    observed: zh ? `活跃实例（${recent.length}）` : `Active instances (${recent.length})`,
     empty: zh ? '尚未观测到网关实例' : 'No gateway instances observed yet',
   }[state];
   const refresh = onRefresh && view.state !== 'disconnected' && <button type="button" className="btn btn-quiet"
@@ -108,12 +114,21 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
           <header className="surface-header">
             <h2 className="surface-title" id="gateway-instances">{message}</h2>
           </header>
-          <p className="muted">{zh
-            ? '超过 60 秒未成功同步会标记为联系超时。请在 Kubernetes 中确认 Pod 是否就绪。'
-            : 'Contact is stale after 60 seconds without a successful sync. Check Pod readiness in Kubernetes.'}</p>
+          {recent.length > 0
+            ? <p className="muted">{zh
+              ? '显示最近 60 秒内成功同步的实例。请在 Kubernetes 中确认 Pod 是否就绪。'
+              : 'These instances synced in the last 60 seconds. Check Pod readiness in Kubernetes.'}</p>
+            : <p role="status">{zh
+              ? '最近 60 秒内没有实例成功同步。请检查网关连接，或展开历史记录查看上次联系时间。'
+              : 'No instances synced in the last 60 seconds. Check connectivity or expand history to see the last contact.'}</p>}
           {view.truncated && <p role="status" className="muted">{zh
             ? '仅显示最近联系的 100 个实例。' : 'Showing the 100 most recently contacted instances.'}</p>}
-          <ul>{view.instances.map(instance => <InstanceRow key={instance.instance} instance={instance} language={language} />)}</ul>
+          {recent.length > 0 && <ul>{recent.map(renderRow)}</ul>}
+          {history.length > 0 && <Disclosure className="gateway-history" language={language}
+            open={historyOpen} onOpenChange={setHistoryOpen}
+            label={zh ? `历史记录（${history.length}）· 联系超时` : `History (${history.length}) · Stale contact`}>
+            {historyOpen && <ul>{history.map(renderRow)}</ul>}
+          </Disclosure>}
         </section>
       : <div className="surface v3-ready" role={view.state === 'failed' ? 'alert' : 'status'}>
           <UiIcon name={view.state === 'failed' ? 'warning' : 'info'} />
