@@ -205,13 +205,24 @@ async fn real_postgres_tls_roles_pool_timeouts_and_reconnect() {
         .await
         .unwrap()
         .get(0);
+    let prior = bounded.metrics();
+    assert_eq!((prior.max_size, prior.available, prior.failures), (1, 0, 0));
     let started = Instant::now();
     assert!(matches!(bounded.get().await, Err(PgError::AcquireTimeout)));
     let acquire_elapsed = started.elapsed();
     assert!(
         acquire_elapsed >= Duration::from_millis(60) && acquire_elapsed < Duration::from_secs(1)
     );
-    assert_eq!(bounded.status().size, 1);
+    let metrics = bounded.metrics();
+    assert_eq!((metrics.size, metrics.available), (1, 0));
+    assert_eq!(metrics.completed, prior.completed + 1);
+    assert_eq!((metrics.failures, metrics.timeouts), (1, 1));
+    let failure = metrics.last_failure.unwrap();
+    assert!(matches!(failure.phase, "wait" | "deadline"));
+    assert_eq!(failure.error, PgError::AcquireTimeout);
+    assert!(failure.elapsed_us >= 60_000);
+    assert!(metrics.max_elapsed_us >= failure.elapsed_us);
+    assert_eq!(metrics.elapsed_us - prior.elapsed_us, failure.elapsed_us);
     drop(held);
     let next = bounded.get().await.unwrap();
     assert_eq!(
@@ -222,6 +233,8 @@ async fn real_postgres_tls_roles_pool_timeouts_and_reconnect() {
         pid
     );
     drop(next);
+    assert_eq!(bounded.metrics().failures, 1);
+    assert_eq!(bounded.metrics().available, 1);
     let mut query_bound = config.clone();
     query_bound.statement_timeout_ms = 150;
     let queries = PgPool::open(query_bound).await.unwrap();

@@ -79,7 +79,7 @@ impl PgGatewaySnapshots {
         let workspace = repo.workspace().to_string();
         let key = self.protection.clone();
         repo.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let mut client=pool.get().await.map_err(acquire_error)?;
             let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             if let Some(state)=read(&tx,&schema,&workspace,&key).await?{tx.commit().await.map_err(database)?;return Ok(state.epoch);}

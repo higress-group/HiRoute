@@ -21,7 +21,7 @@ impl PgGatewaySnapshots {
         let session_id = session_id.to_owned();
         let operation_id = operation_id.to_owned();
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.transaction().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             let state=state::read(&tx,&schema,&workspace,&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
             if state.epoch != control_epoch {
@@ -51,7 +51,7 @@ impl PgGatewaySnapshots {
         let key = self.protection.clone();
         let cursor = cursor.clone();
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.transaction().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             let state=state::read(&tx,&schema,&workspace,&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
             if cursor.control_epoch!=state.epoch || cursor.sequence>state.deletion_head{return Err(conflict("snapshot.deletion.retention_cursor"));}

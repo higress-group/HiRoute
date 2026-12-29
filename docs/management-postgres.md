@@ -32,14 +32,38 @@ with `tokio-postgres=0.7.19`, `deadpool-postgres=0.15.0` and
 immutable selected image is recorded by digest and architecture. Native arm64
 macOS server qualification and the image's executable identity are separate;
 the full container lifecycle remains a separate acceptance scope. The
-[Kubernetes guide](enterprise-kubernetes.zh-CN.md) provides raw manifests, not a Helm chart.
+[Kubernetes guide](enterprise-kubernetes.zh-CN.md) covers the Helm deployment.
 
-The management-only crate uses a reusable async pool with 8 connections by
-default. A single acquisition deadline covers pool wait, recycle and connect;
-the default is 1000ms, with a 2000ms connection-create bound. Recycling verifies
-connections. TLS is required, validates the configured hostname and explicit CA,
-and never falls back to plaintext or system roots. The existing AWS-LC provider
-is selected explicitly, avoiding process-global provider changes.
+The management-only crate defaults to eight connections. The 1000 ms checkout
+deadline covers waiting, recycling and establishing a connection together. It
+can expire before the separate 2000 ms connect limit. Fast recycling checks
+whether the connection is closed without issuing a verification query.
+The client uses rustls with the ring provider and checks the host and explicit CA.
+
+### Inspecting connection acquisition
+
+With an authenticated Management owner session and client context, POST
+`{}` to `/api/console/v1/workspace/gateway-instances/pool`. This reads the
+local process's shared pool without waiting for a connection or issuing SQL.
+Values reset when the pool is replaced. Use the same replica for comparisons.
+
+- `max_size`, `size`, `available` and `waiting` are approximate point-in-time
+  gauges. Eight open sessions may all be idle.
+- `completed`, `failures` and `timeouts` count completed checkouts, failed
+  checkouts and acquisition timeouts. The first count includes the other two.
+  Cancelled futures do not count. `elapsed_us` is cumulative and `max_elapsed_us`
+  is the largest duration. Both include backup admission when applicable.
+- `last_failure` is null until the first failure. It reports the Unix timestamp
+  in milliseconds, phase, static error category, duration and pool gauges.
+  A `deadline` means the overall budget expired. Only the driver's explicit
+  timeouts identify `wait`, `create` or `recycle`. The sample follows failure,
+  so the waiting count can already have fallen. Backup checks after checkout
+  are outside the acquisition deadline.
+
+Snapshot failures log a static reason such as `snapshot.pg.acquire.timeout`
+or `snapshot.pg.acquire.permission`. The Gateway still receives Unavailable.
+An acquisition failure alone does not authorize retrying a partially completed
+publication or renewing a lease from cached data.
 
 Example config (no inline password/DSN):
 

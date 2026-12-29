@@ -13,7 +13,7 @@ impl PgGatewaySnapshots {
         let workspace = self.workspace().to_string();
         let ids = source_ids.to_vec();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let rows=client.query(&format!("SELECT s.source_json,s.source_digest,b.binding_json,b.binding_digest,s.source_id,b.binding_id FROM \"{schema}\".compute_sources s JOIN \"{schema}\".source_bindings b USING(workspace_id,source_id) WHERE s.workspace_id=$1 AND s.source_id=ANY($2::text[]) ORDER BY b.binding_id"),&[&workspace,&ids]).await.map_err(database)?;
             rows.iter().map(|row|{
                 let source:ComputeSourceV1=decode(&field::<String>(row,0)?)?;let binding:SourceBindingV1=decode(&field::<String>(row,2)?)?;
@@ -31,7 +31,7 @@ impl PgGatewaySnapshots {
         let workspace = self.workspace().clone();
         let ids = source_ids.to_vec();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let rows=client.query(&format!("SELECT override_json,override_digest,revision,source_id FROM \"{schema}\".source_price_overrides WHERE workspace_id=$1 AND source_id=ANY($2::text[]) ORDER BY target_digest"),&[&workspace.as_str(),&ids]).await.map_err(database)?;
             rows.iter().map(|row|{
                 let value:SourcePriceOverrideV1=decode(&field::<String>(row,0)?)?;value.validate().map_err(|_|corrupt("snapshot.price.shape"))?;
@@ -50,7 +50,7 @@ impl PgGatewaySnapshots {
         let source = source_id.to_owned();
         let lineage = lineage.clone();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let row=client.query_opt(&format!("SELECT record_json,record_digest,network_revision::text FROM \"{schema}\".gateway_native_routes WHERE workspace_id=$1 AND source_id=$2 AND lineage_digest=$3 ORDER BY network_revision DESC LIMIT 1"),&[&workspace,&source,&lineage.as_str()]).await.map_err(database)?;
             row.map(|row|{let record:NativeSourceNetworkRecordV1=decode(&field::<String>(&row,0)?)?;record.validate().map_err(|_|corrupt("snapshot.network.shape"))?;if record.source_id!=source || record.lineage_digest!=lineage || record.network_revision!=number(field(&row,2)?)? || CanonicalDigest::of(&record).map_err(|_|corrupt("snapshot.network.digest"))?.as_str()!=field::<String>(&row,1)?{return Err(corrupt("snapshot.network.scope"));}Ok(record)}).transpose()
         })
@@ -72,7 +72,7 @@ impl PgGatewaySnapshots {
         let key = self.protection.clone();
         let period = period.clone();
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.transaction().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             let state=state::read(&tx,&schema,&workspace,&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
             let row=tx.query_opt(&format!("SELECT definition_json,definition_digest FROM \"{schema}\".key_budget_definitions WHERE workspace_id=$1 AND budget_id=$2"),&[&workspace,&period.definition.budget_id]).await.map_err(database)?.ok_or_else(||invalid("snapshot.budget.missing"))?;
@@ -98,7 +98,7 @@ impl PgGatewaySnapshots {
         let key = self.protection.clone();
         let definition = definition.clone();
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).read_only(true).start().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).read_only(true).start().await.map_err(database)?;
             let state=state::read(&tx,&schema,&workspace,&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
             let row=tx.query_opt(&format!("SELECT definition_digest,budget_epoch::text,period_id,expires_at_ms FROM \"{schema}\".gateway_budget_periods WHERE workspace_id=$1 AND control_epoch=$2 AND budget_id=$3 ORDER BY budget_epoch DESC LIMIT 1"),&[&workspace,&state.epoch,&definition.budget_id]).await.map_err(database)?;
             let result=row.map(|row|{if CanonicalDigest::of(&definition).map_err(|_|invalid("snapshot.budget.digest"))?.as_str()!=field::<String>(&row,0)?{return Err(unavailable("snapshot.budget.reprovision_required"));}Ok(KeySpendingBudgetV1{definition,budget_epoch:number(field(&row,1)?)?,period_id:field(&row,2)?,expires_at_unix_ms:unsigned(field(&row,3)?)?})}).transpose()?;

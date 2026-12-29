@@ -310,7 +310,10 @@ mod tests {
             "snapshot.control_writer_pending"
         )));
         for reason in [
-            "snapshot.pg.acquire",
+            "snapshot.pg.acquire.timeout",
+            "snapshot.pg.acquire.query_timeout",
+            "snapshot.pg.acquire.connection",
+            "snapshot.pg.acquire.permission",
             "control.pg.operation_timeout",
             "snapshot.bundle.material_revoked",
             "snapshot.recovery.not_fenced",

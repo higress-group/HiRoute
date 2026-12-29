@@ -23,7 +23,7 @@ pub mod tier1;
 
 pub use config::PgConfig;
 pub use migration::RollbackRange;
-pub use pool::{PgPool, PgSession, ServerIdentity};
+pub use pool::{PgPool, PgPoolMetrics, PgSession, ServerIdentity};
 pub use repository::ContentCapturePolicy;
 pub use repository::snapshot::GatewayEpochStatus;
 pub use schema::BootstrapReceipt;

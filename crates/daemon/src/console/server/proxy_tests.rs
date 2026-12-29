@@ -281,19 +281,23 @@ fn workspace_capture_requires_console_owner_context_and_management_role() {
     let (status, failure) = fixture.request(PRIMARY, "POST", set, &contextual, input());
     assert_eq!(status, 403);
     assert_eq!(failure["code"], "CONTENT_CAPTURE_DENIED");
-    let path = "/api/console/v1/workspace/gateway-instances/read";
-    for (headers, body, expected) in [
-        (headers, json!({}), 401),
-        (&authenticated, json!({}), 400),
-        (&contextual, json!({"workspace_id":"other"}), 400),
-        (&contextual, json!({}), 403),
+    for path in [
+        "/api/console/v1/workspace/gateway-instances/read",
+        "/api/console/v1/workspace/gateway-instances/pool",
     ] {
-        assert_eq!(
-            fixture
-                .request(PRIMARY, "POST", path, headers, Some(body))
-                .0,
-            expected
-        );
+        for (headers, body, expected) in [
+            (headers, json!({}), 401),
+            (&authenticated, json!({}), 400),
+            (&contextual, json!({"workspace_id":"other"}), 400),
+            (&contextual, json!({}), 403),
+        ] {
+            assert_eq!(
+                fixture
+                    .request(PRIMARY, "POST", path, headers, Some(body))
+                    .0,
+                expected
+            );
+        }
     }
     for (action, input) in [
         ("read", json!({})),
@@ -389,4 +393,82 @@ fn local_role_preserves_loopback_hosts_and_default_origin_rejection() {
         fixture.request(PRIMARY, "GET", "/", wrong_port, None).0,
         403
     );
+}
+
+#[test]
+#[ignore = "requires an exclusive owned PostgreSQL 16.16 TLS fixture"]
+fn management_pool_read_works_while_every_connection_is_held() {
+    #[allow(dead_code)]
+    mod common {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../management-storage/tests/repository/common.rs"
+        ));
+    }
+    let db = common::Fixture::load_native();
+    db.bootstrap();
+    let repository = db.repository(common::workspace());
+    let pool = repository.usage_pool().unwrap();
+    let fixture = Fixture::new(ConsoleRole::Management(
+        Vec::new(),
+        Some(ContentCapture::new(repository)),
+    ));
+    let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
+    let created = fixture
+        .console
+        .server
+        .control
+        .auth
+        .lock()
+        .unwrap()
+        .create_token("pool-test".into(), Some(1))
+        .unwrap();
+    let (status, exchange) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/session/token",
+        headers,
+        Some(json!({"token": created.token})),
+    );
+    assert_eq!(status, 200);
+    let bearer = exchange["bearer"].as_str().unwrap();
+    let headers = format!(
+        "{headers}Authorization: Bearer {bearer}\r\nX-HiRoute-Context: 00000000000000000000000000000000\r\n"
+    );
+    let held = fixture.runtime.block_on(async {
+        let mut held = Vec::new();
+        for _ in 0..pool.status().max_size {
+            held.push(pool.get().await.unwrap());
+        }
+        assert!(matches!(
+            pool.get().await,
+            Err(hiroute_management_storage::PgError::AcquireTimeout)
+        ));
+        held
+    });
+    let path = "/api/console/v1/workspace/gateway-instances/pool";
+    let prior = pool.metrics();
+    let (status, result) = fixture.request(PRIMARY, "POST", path, &headers, Some(json!({})));
+    assert_eq!(status, 200);
+    assert_eq!(result["available"], 0);
+    assert_eq!(result["size"], held.len());
+    assert_eq!(result["timeouts"], 1);
+    assert_eq!(result["last_failure"]["error"], "acquire_timeout");
+    assert_eq!(pool.metrics().completed, prior.completed);
+    fixture
+        .console
+        .server
+        .control
+        .auth
+        .lock()
+        .unwrap()
+        .revoke_token(&created.metadata.id)
+        .unwrap();
+    assert_eq!(
+        fixture
+            .request(PRIMARY, "POST", path, &headers, Some(json!({})))
+            .0,
+        401
+    );
+    drop(held);
 }

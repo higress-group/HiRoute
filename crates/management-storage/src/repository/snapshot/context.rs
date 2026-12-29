@@ -102,10 +102,7 @@ impl PgGatewaySnapshots {
         let workspace = self.workspace().clone();
         let key = self.protection.clone();
         self.repository.run(move |pool| async move {
-            let mut client = pool
-                .get()
-                .await
-                .map_err(|_| unavailable("snapshot.pg.acquire"))?;
+            let mut client = pool.get().await.map_err(acquire_error)?;
             let tx = client
                 .build_transaction()
                 .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

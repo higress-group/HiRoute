@@ -137,6 +137,10 @@ shown. Each version includes a control epoch, decimal-string revision and digest
 An empty list means no sessions were observed. A failed read offers retry, while
 older services without this endpoint show an unsupported-version message.
 
+For [Management pool diagnostics](management-postgres.md#inspecting-connection-acquisition),
+send an authenticated POST with `{}` to `/api/console/v1/workspace/gateway-instances/pool`.
+It uses the same owner and context checks and remains available when the database pool is full.
+
 ## Workspace content capture
 
 In an enterprise management Console, open **Gateway configuration → Workspace content capture**. An administrator signed in with a management

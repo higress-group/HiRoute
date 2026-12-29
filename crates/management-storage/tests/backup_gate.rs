@@ -75,6 +75,9 @@ fn real_management_freeze_blocks_new_writes_and_requires_explicit_boot_drain() {
         fixture.runtime().block_on(pool.get_fast()),
         Err(hiroute_management_storage::PgError::Permission)
     ));
+    let last = repository.pool_metrics().last_failure.unwrap();
+    assert_eq!(last.phase, "backup_frozen");
+    assert_eq!(last.error, hiroute_management_storage::PgError::Permission);
     // A direct test owns no network listeners. Actual native qualification must
     // first join RPC/Console/Control and their admitted transport responses.
     repository

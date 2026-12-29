@@ -152,6 +152,10 @@ impl Bridge {
         Ok(())
     }
 
+    pub(super) fn pool_metrics(&self) -> crate::PgPoolMetrics {
+        self.pool.metrics()
+    }
+
     pub(super) fn schema(&self) -> &str {
         &self.schema
     }

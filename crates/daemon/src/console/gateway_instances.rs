@@ -19,7 +19,23 @@ const UNAVAILABLE: Failure = (
     "GATEWAY_INSTANCES_UNAVAILABLE",
 );
 
+pub(super) enum Query {
+    Instances,
+    Pool,
+}
+
+impl Query {
+    pub(super) fn from_path(path: &str) -> Option<Self> {
+        match path {
+            "/workspace/gateway-instances/read" => Some(Self::Instances),
+            "/workspace/gateway-instances/pool" => Some(Self::Pool),
+            _ => None,
+        }
+    }
+}
+
 pub(super) async fn read(
+    query: Query,
     server: Arc<Server>,
     identity: SessionIdentity,
     context: Arc<Context>,
@@ -39,12 +55,16 @@ pub(super) async fn read(
             Ok(())
         };
         verify()?;
-        let instances = management
-            .repository
-            .gateway_instances()
-            .map_err(|_| UNAVAILABLE)?;
+        let repository = &management.repository;
+        let reply = match query {
+            Query::Instances => {
+                serde_json::to_value(repository.gateway_instances().map_err(|_| UNAVAILABLE)?)
+            }
+            Query::Pool => serde_json::to_value(repository.pool_metrics()),
+        }
+        .map_err(|_| UNAVAILABLE)?;
         verify()?;
-        serde_json::to_value(instances).map_err(|_| UNAVAILABLE)
+        Ok(reply)
     })
     .await
     .map_err(|_| UNAVAILABLE)?

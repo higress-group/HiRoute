@@ -17,7 +17,7 @@ impl PgGatewaySnapshots {
         let reference = reference.clone();
         let key = self.protection.clone();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let row=client.query_opt(&format!("SELECT reference_json,fingerprint,nonce,ciphertext,valid_until_ms,revoked FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind='provider' AND material_id=$2 AND generation=$3::text::numeric"),&[&workspace,&reference.credential_id(),&reference.generation().to_string()]).await.map_err(database)?.ok_or_else(||unavailable("snapshot.credential.missing"))?;
             let value=decode_credential(&row,&workspace,&key)?;
             if value.reference!=reference{return Err(conflict("snapshot.credential.scope"));} Ok(value)
@@ -32,7 +32,7 @@ impl PgGatewaySnapshots {
         let id = id.to_owned();
         let key = self.protection.clone();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let row=client.query_opt(&format!("SELECT reference_json,fingerprint,nonce,ciphertext,valid_until_ms,revoked FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind='provider' AND material_id=$2 ORDER BY generation DESC LIMIT 1"),&[&workspace,&id]).await.map_err(database)?.ok_or_else(||unavailable("snapshot.header.missing"))?;
             let value=decode_credential(&row,&workspace,&key)?;
             if value.reference.credential_id()!=id || value.reference.owner_scope()!=workspace || value.reference.subject()!="hirouted" || value.reference.purpose()!="http-header" || !value.reference.allowed_destinations().is_empty(){return Err(invalid("snapshot.header.scope"));} Ok(value)
@@ -44,7 +44,7 @@ impl PgGatewaySnapshots {
         let workspace = self.workspace().to_string();
         let key = self.protection.clone();
         self.repository.run(move|pool|async move{
-            let client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let client=pool.get().await.map_err(acquire_error)?;
             let row=client.query_opt(&format!("SELECT reference_json,fingerprint,nonce,ciphertext,valid_until_ms,revoked FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind='hmac' AND material_id='workspace-hmac' AND generation=$2::text::numeric"),&[&workspace,&epoch.to_string()]).await.map_err(database)?.ok_or_else(||unavailable("snapshot.hmac.missing"))?;
             let reference:String=field(&row,0)?;let fingerprint:String=field(&row,1)?;
             if reference!=encode(&("workspace-hmac",epoch))? || field::<bool>(&row,5)?{return Err(corrupt("snapshot.hmac.identity"));}
@@ -82,7 +82,7 @@ impl PgGatewaySnapshots {
         )?;
         let (nonce, ciphertext) = key.seal(&aad, secret.expose())?;
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.transaction().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             state::read(&tx,&schema,&workspace,&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
             let existing=tx.query_opt(&format!("SELECT reference_json,fingerprint,valid_until_ms,revoked,nonce,ciphertext FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind='provider' AND material_id=$2 AND generation=$3::text::numeric"),&[&workspace,&reference.credential_id(),&reference.generation().to_string()]).await.map_err(database)?;
@@ -104,7 +104,7 @@ impl PgGatewaySnapshots {
         let workspace = self.workspace().to_string();
         let key_id = key_id.to_owned();
         self.repository.run(move|pool|async move{
-            let mut client=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;let tx=client.transaction().await.map_err(database)?;
+            let mut client=pool.get().await.map_err(acquire_error)?;let tx=client.transaction().await.map_err(database)?;
             super::super::records::lock_workspace(&tx,&schema,&workspace).await?;
             let changed=tx.execute(&format!("UPDATE \"{schema}\".gateway_protected_materials SET revoked=true WHERE workspace_id=$1 AND material_id=$2 AND generation=$3::text::numeric AND kind='provider' AND NOT revoked"),&[&workspace,&key_id,&generation.to_string()]).await.map_err(database)?;
             if changed>0{tx.execute(&format!("UPDATE \"{schema}\".gateway_sync_workspaces SET material_revision=material_revision+1 WHERE workspace_id=$1"),&[&workspace]).await.map_err(database)?;}
@@ -169,7 +169,7 @@ impl PgGatewaySnapshots {
         let configured = configured.clone();
         let key = self.protection.clone();
         self.repository.run(move|pool|async move{
-            let mut db=pool.get().await.map_err(|_|unavailable("snapshot.pg.acquire"))?;
+            let mut db=pool.get().await.map_err(acquire_error)?;
             let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).read_only(true).start().await.map_err(database)?;
             let row=tx.query_one(&format!("SELECT reference_json,fingerprint,nonce,ciphertext,valid_until_ms,revoked FROM \"{schema}\".gateway_protected_materials WHERE workspace_id=$1 AND kind='provider' AND material_id=$2 AND generation=$3::text::numeric"),&[&workspace,&reference.credential_id(),&reference.generation().to_string()]).await.map_err(database)?;
             let material=decode_credential(&row,&workspace,&key)?;

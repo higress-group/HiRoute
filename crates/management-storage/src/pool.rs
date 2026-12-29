@@ -1,6 +1,9 @@
+mod metrics;
+pub use metrics::PgPoolMetrics;
+
 use crate::{PgConfig, PgError};
 use deadpool_postgres::{
-    Hook, HookError, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime,
+    Hook, HookError, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
 };
 use std::{
     sync::{
@@ -22,6 +25,7 @@ pub struct PgPool {
     pub(crate) observation_query_enabled: Arc<AtomicBool>,
     pub(crate) compensation_installed: Arc<AtomicBool>,
     backup_lock_since: Arc<OnceLock<Instant>>,
+    counters: Arc<metrics::Counters>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -32,6 +36,31 @@ pub struct ServerIdentity {
     pub server_version_num: i32,
     pub tls_version: String,
     pub backend_pid: i32,
+}
+
+enum Admission {
+    Checked,
+    Fast,
+    Raw,
+}
+
+fn checkout_error(error: PoolError) -> (&'static str, PgError) {
+    match error {
+        PoolError::Timeout(kind) => (
+            match kind {
+                TimeoutType::Wait => "wait",
+                TimeoutType::Create => "create",
+                TimeoutType::Recycle => "recycle",
+            },
+            PgError::AcquireTimeout,
+        ),
+        PoolError::Backend(e) if e.code().is_none() => ("connect", PgError::Connection),
+        PoolError::Backend(e) => ("connect", PgError::database(e)),
+        PoolError::PostCreateHook(HookError::Backend(e)) => ("backup_lock", PgError::database(e)),
+        PoolError::PostCreateHook(_) => ("post_create", PgError::Connection),
+        PoolError::Closed => ("closed", PgError::Connection),
+        PoolError::NoRuntimeSpecified => ("runtime", PgError::Connection),
+    }
 }
 
 impl PgPool {
@@ -119,6 +148,7 @@ impl PgPool {
             observation_query_enabled: Arc::new(AtomicBool::new(false)),
             compensation_installed: Arc::new(AtomicBool::new(false)),
             backup_lock_since,
+            counters: Arc::default(),
         })
     }
 
@@ -129,40 +159,12 @@ impl PgPool {
     }
 
     pub async fn get(&self) -> Result<PgSession, PgError> {
-        let session = self.raw_get().await?;
-        if self.backup_admission.load(Ordering::Acquire) {
-            crate::backup_gate::require_open(&session, &self.config.schema).await?;
-        }
-        Ok(session)
+        self.checkout(Admission::Checked).await
     }
 
-    /// Check out a runtime session using the backup participant's shared freeze
-    /// flag. The participant and runtime locks fence backup cuts while avoiding
-    /// a backup-gate query on every telemetry, read or sync operation.
+    /// Use the participant's shared freeze flag while retaining the runtime lock.
     pub async fn get_fast(&self) -> Result<PgSession, PgError> {
-        if self.backup_frozen.load(Ordering::Acquire) {
-            return Err(PgError::Permission);
-        }
-        let session = self.raw_get().await;
-        if self.backup_frozen.load(Ordering::Acquire) {
-            return Err(PgError::Permission);
-        }
-        let session = session?;
-        if self.backup_admission.load(Ordering::Acquire)
-            && self
-                .backup_lock_since
-                .get()
-                .is_none_or(|since| PgSession::metrics(&session).created <= *since)
-        {
-            // Admission can switch on while a checkout is already in progress.
-            crate::backup_gate::hold_runtime_lock(&session)
-                .await
-                .map_err(PgError::database)?;
-            if self.backup_frozen.load(Ordering::Acquire) {
-                return Err(PgError::Permission);
-            }
-        }
-        Ok(session)
+        self.checkout(Admission::Fast).await
     }
 
     pub(crate) async fn get_for_direct_usage(&self) -> Result<PgSession, PgError> {
@@ -170,22 +172,58 @@ impl PgPool {
     }
 
     pub(crate) async fn raw_get(&self) -> Result<PgSession, PgError> {
-        // One deadline covers waiting, recycling and connection establishment,
-        // rather than allowing each pool phase to consume the full wait budget.
-        tokio::time::timeout(
+        self.checkout(Admission::Raw).await
+    }
+
+    async fn checkout(&self, mode: Admission) -> Result<PgSession, PgError> {
+        let start = Instant::now();
+        let result = self.acquire(mode).await;
+        self.observe_checkout(start.elapsed(), result.as_ref().err().copied());
+        result.map_err(|(_, error)| error)
+    }
+
+    async fn acquire(&self, mode: Admission) -> Result<PgSession, (&'static str, PgError)> {
+        let check_freeze = || {
+            if matches!(mode, Admission::Fast) && self.backup_frozen.load(Ordering::Acquire) {
+                return Err(("backup_frozen", PgError::Permission));
+            }
+            Ok(())
+        };
+        check_freeze()?;
+        // The outer deadline covers wait, recycle and create together. It
+        // cannot tell us which phase was in progress when the budget expired.
+        let result = tokio::time::timeout(
             Duration::from_millis(self.config.acquire_timeout_ms),
             self.pool.get(),
         )
-        .await
-        .map_err(|_| PgError::AcquireTimeout)?
-        .map_err(|error| match error {
-            PoolError::Timeout(_) => PgError::AcquireTimeout,
-            PoolError::Backend(error) if error.code().is_none() => PgError::Connection,
-            PoolError::Backend(error) | PoolError::PostCreateHook(HookError::Backend(error)) => {
-                PgError::database(error)
+        .await;
+        check_freeze()?;
+        let session = result
+            .map_err(|_| ("deadline", PgError::AcquireTimeout))?
+            .map_err(checkout_error)?;
+        if self.backup_admission.load(Ordering::Acquire) {
+            match mode {
+                Admission::Checked => {
+                    crate::backup_gate::require_open(&session, &self.config.schema)
+                        .await
+                        .map_err(|e| ("backup_gate", e))?
+                }
+                Admission::Fast
+                    if self
+                        .backup_lock_since
+                        .get()
+                        .is_none_or(|since| PgSession::metrics(&session).created <= *since) =>
+                {
+                    // Admission can switch on while a checkout is in progress.
+                    crate::backup_gate::hold_runtime_lock(&session)
+                        .await
+                        .map_err(|e| ("backup_lock", PgError::database(e)))?;
+                    check_freeze()?;
+                }
+                Admission::Fast | Admission::Raw => {}
             }
-            _ => PgError::Connection,
-        })
+        }
+        Ok(session)
     }
 
     pub fn status(&self) -> deadpool_postgres::Status {
@@ -248,6 +286,24 @@ impl PgPool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn classify_pool_timeouts_without_assuming_saturation() {
+        for (kind, phase) in [
+            (TimeoutType::Wait, "wait"),
+            (TimeoutType::Create, "create"),
+            (TimeoutType::Recycle, "recycle"),
+        ] {
+            assert_eq!(
+                checkout_error(PoolError::Timeout(kind)),
+                (phase, PgError::AcquireTimeout)
+            );
+        }
+        assert_eq!(
+            checkout_error(PoolError::Closed),
+            ("closed", PgError::Connection)
+        );
+    }
+
     #[tokio::test]
     async fn clones_share_fast_freeze_and_capability_flags() {
         let config = serde_json::from_value(serde_json::json!({
@@ -282,5 +338,19 @@ mod tests {
         assert!(matches!(clone.get_fast().await, Err(PgError::Permission)));
         assert!(clone.observation_query_enabled.load(Ordering::Relaxed));
         assert!(clone.compensation_installed.load(Ordering::Acquire));
+        let summary = pool.metrics();
+        assert_eq!(
+            (summary.completed, summary.failures, summary.timeouts),
+            (4, 4, 0)
+        );
+        let last = summary.last_failure.unwrap();
+        assert_eq!(
+            (last.phase, last.error),
+            ("backup_frozen", PgError::Permission)
+        );
+        let json = serde_json::to_string(&summary).unwrap();
+        for private in ["localhost", "password", "ca.pem", "username"] {
+            assert!(!json.contains(private));
+        }
     }
 }

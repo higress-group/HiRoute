@@ -75,6 +75,11 @@ impl PgControlRepository {
         self.bridge.close_and_drain(timeout)
     }
 
+    /// Diagnostics remain readable even if every connection is in use.
+    pub fn pool_metrics(&self) -> crate::PgPoolMetrics {
+        self.bridge.pool_metrics()
+    }
+
     pub fn workspace(&self) -> &WorkspaceId {
         &self.workspace
     }

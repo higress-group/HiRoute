@@ -88,7 +88,7 @@ impl PgGatewaySnapshots {
         let protection = self.protection.clone();
         let version = version.clone();
         self.repository.run(move |pool| async move {
-            let mut client = pool.get_fast().await.map_err(|_| unavailable("snapshot.pg.acquire"))?;
+            let mut client = pool.get_fast().await.map_err(acquire_error)?;
             let tx = client.build_transaction()
                 .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
                 .read_only(true).start().await.map_err(database)?;
