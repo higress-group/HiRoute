@@ -26,7 +26,7 @@ management:
   imagePullPolicy: IfNotPresent
   paused: false
   tlsSecret: "" # tls.crt, tls.key
-  caConfigMap: "" # ca.pem (mounted by Gateway only)
+  caConfigMap: "" # ca.pem (Management readiness and Gateway RPC trust)
   rootsSecret: "" # protection.key, cursor.key
   storage:
     existingClaim: ""

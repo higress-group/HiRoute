@@ -1,6 +1,8 @@
 {{- $phase := .Values.phase | default "database" -}}
 {{- if ne $phase "database" }}
 {{- $management := .Values.management }}
+{{- $dns := printf "management.%s.svc" .Release.Namespace }}
+{{- $handshake := printf "exec openssl s_client -brief -connect 127.0.0.1:7443 -servername %s -alpn h2" $dns }}
 {{- $claim := default "hiroute-management-state" $management.storage.existingClaim }}
 {{- $deletion := .Values.redis.deletion | default dict }}
 {{- $rbac := printf "%s-hiroute-tokenreview" .Release.Namespace }}
@@ -144,15 +146,36 @@ spec:
           ports:
             - {name: sync, containerPort: 7443}
           startupProbe:
-            tcpSocket: {port: sync}
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  {{ $handshake }}
+                  </dev/null >/dev/null 2>&1
+            timeoutSeconds: 2
             periodSeconds: 5
             failureThreshold: 60
           livenessProbe:
-            tcpSocket: {port: sync}
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  {{ $handshake }}
+                  </dev/null >/dev/null 2>&1
+            timeoutSeconds: 2
             periodSeconds: 10
             failureThreshold: 6
           readinessProbe:
-            tcpSocket: {port: sync}
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  {{ $handshake }} -verify_return_error -verify_hostname {{ $dns }} -CAfile /run/ca/ca.pem -no-CApath -no-CAstore
+                  </dev/null >/dev/null 2>&1
+            timeoutSeconds: 2
             periodSeconds: 3
           resources:
             {{- toYaml $management.resources | nindent 12 }}
@@ -162,6 +185,7 @@ spec:
             - {name: config, mountPath: /run/config, readOnly: true}
             - {name: roots, mountPath: /run/roots, readOnly: true}
             - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: management-ca, mountPath: /run/ca, readOnly: true}
             - {name: state, mountPath: /state}
             {{- if $deletion.username }}
             - {name: redis-deletion, mountPath: /run/redis-deletion, readOnly: true}
@@ -184,6 +208,10 @@ spec:
             secretName: {{ $management.rootsSecret | quote }}
             defaultMode: 0440
             items: [{key: protection.key, path: protection.key}, {key: cursor.key, path: cursor.key}]
+        - name: management-ca
+          configMap:
+            name: {{ required "set management.caConfigMap for Management readiness" $management.caConfigMap | quote }}
+            items: [{key: ca.pem, path: ca.pem}]
         - name: tls
           secret:
             secretName: {{ $management.tlsSecret | quote }}

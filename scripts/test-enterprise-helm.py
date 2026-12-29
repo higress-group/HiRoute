@@ -428,6 +428,36 @@ class ChartTest(unittest.TestCase):
             with self.subTest(setting=setting):
                 self.assert_chart_error(self.template(*base, "--set", setting), error)
 
+    def test_management_probes_complete_tls_on_loopback(self):
+        base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
+        for phase in ("management", "gateway", "serving"):
+            with self.subTest(phase=phase):
+                rendered = self.render(*base, "--set", f"phase={phase}", namespace="probe-lab")
+                spec = pod(rendered["Deployment", "hiroute-management"])
+                container = by_name(spec["containers"])["management"]
+                for kind in ("startupProbe", "readinessProbe", "livenessProbe"):
+                    probe = container[kind]
+                    self.assertNotIn("tcpSocket", probe)
+                    shell, flags, command = probe["exec"]["command"]
+                    self.assertEqual((shell, flags), ("/bin/sh", "-ec"))
+                    self.assertIn("openssl s_client", command)
+                    self.assertIn("-connect 127.0.0.1:7443", command)
+                    self.assertIn("-servername management.probe-lab.svc", command)
+                    self.assertIn("-alpn h2", command)
+                    self.assertIn("</dev/null", command)
+                    self.assertEqual(probe["timeoutSeconds"], 2)
+                    self.assertEqual("-verify_return_error" in command, kind == "readinessProbe")
+                ready = container["readinessProbe"]["exec"]["command"][-1]
+                self.assertIn("-verify_hostname management.probe-lab.svc", ready)
+                self.assertIn("-CAfile /run/ca/ca.pem", ready)
+                mount = by_name(container["volumeMounts"])["management-ca"]
+                self.assertTrue(mount["readOnly"])
+                self.assertEqual(mount["mountPath"], "/run/ca")
+                self.assertEqual(by_name(spec["volumes"])["management-ca"]["configMap"],
+                                 {"name": "hiroute-management-ca", "items": [{"key": "ca.pem", "path": "ca.pem"}]})
+        self.assert_chart_error(self.template(*base, "--set", "phase=management,management.caConfigMap="),
+                                "management.caConfigMap")
+
     def test_gateway_direct_staging_and_management_authority(self):
         base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
         management = self.render(*base, "--set", "phase=management")

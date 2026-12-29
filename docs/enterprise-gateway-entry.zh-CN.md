@@ -14,7 +14,7 @@ Gateway 保留 `/_hiroute/ready` 和至少一台 Ready 的 PDB。首次拿到有
 共享状态和故障降级策略处理。启动与存活探针都检查本进程 TCP 监听器，
 分别给初始监听约 5 分钟和运行中连续约 1 分钟的失败窗口。
 [Management 模板](../deploy/helm/hiroute/templates/management.yaml) 的 7443 是 TLS gRPC，
-启动、存活和现有就绪探针均检查 TCP 监听器。业务验证另查证书、发布、同步及持久 ACK。
+启动与存活探针在回环地址完成 TLS 握手，就绪探针另校验管理 RPC CA 和服务名。业务验证另查发布、同步及持久 ACK。
 监听器启动后，PG/Redis 的短暂异常不参与存活重启判定。监听前的启动错误仍由原进程处理，
 连续无法监听会耗尽启动探针预算。Management 使用单副本 Recreate 和独占状态卷，
 维护窗口由操作者安排。

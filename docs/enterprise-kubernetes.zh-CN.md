@@ -135,8 +135,10 @@ TTL 清理后重新 apply 会创建新 Job，重复执行相同 schema 的 boots
 （例如 `2770`），再核对应用目录可读写。fsGroup 不会替应用迁移旧文件的所有者。
 
 管理端和 Gateway 的 CPU 上限均为 2 核、内存上限均为 1 GiB。Gateway 的内存上限为内部缓冲留出余量，
-仍须按实际并发与请求大小核验容量。管理端 readiness 目前使用 7443 端口的 TCP 连接，
-生产管理 RPC 仅提供 TLS gRPC 服务，未注册专用非 TLS HTTP 或 gRPC health 服务；TCP 成功只说明监听端口可连接，
+仍须按实际并发与请求大小核验容量。管理端使用 OpenSSL 3 在回环地址 7443 完成 TLS 握手并声明 h2。
+就绪探针另用 `/run/ca/ca.pem` 校验 `management.<namespace>.svc`，不依赖 Service 已有就绪端点。
+证书校验失败会摘除端点，存活探针不因证书过期而重启进程。
+管理 RPC 未注册额外的 HTTP 或 gRPC health 服务。
 业务就绪仍须通过发布版本、Gateway 同步和持久 ACK 验证。
 Gateway readiness 使用 `/_hiroute/ready`，liveness 使用 TCP 监听端口，避免外部 Redis 或配置快照失效引起反复重启。
 Gateway `preStop` 先等待 10 秒供 kube-proxy/Ingress 端点摘除，再由 SIGTERM 进入 `GATEWAY_DRAINING`；

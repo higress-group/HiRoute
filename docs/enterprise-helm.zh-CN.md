@@ -19,7 +19,7 @@
 | `postgresql.caConfigMap` | `ca.pem`，来自对应 PG 的 CA |
 | `postgresql.bundled.tlsSecret` | 随包模式的 `tls.crt` 和 `tls.key`，证书 SAN 包含 `hiroute-postgres.<namespace>.svc` |
 | `management.tlsSecret` | `tls.crt` 和 `tls.key`，证书 SAN 包含 `management.<namespace>.svc` |
-| `management.caConfigMap` | Gateway 信任的管理 RPC CA，键为 `ca.pem` |
+| `management.caConfigMap` | 管理端就绪探针和 Gateway 使用的 RPC CA，从 management 阶段起提供 `ca.pem` |
 | `management.rootsSecret` | 两份独立的非零 32 字节原始二进制密钥 `protection.key`、`cursor.key` |
 | `redis.existingSecret` | Gateway 始终需要的 Redis 连接凭据，含 `password` 和 `ca.pem` |
 | `redis.contentEncryption.existingSecret` | 仅在启用会话内容加密时需要。单独的 Secret，键为 `content.key`，用 64 个十六进制字符编码 32 字节密钥 |
@@ -103,7 +103,7 @@ deploy_hiroute install -f "$PG_VALUES" -f "$CHART/examples/workloads.yaml" -f "$
 
 ## 二、发布模型和授权
 
-Management 的 Console 只在 Pod loopback 上监听。通过 [Console 转发、首次发布与员工授权](enterprise-kubernetes.zh-CN.md#首次启动顺序)操作，或使用同一容器内的 `hiroute` 与 `hiroute-management-db`。容器名为 `management`，CLI 工作目录为 `/state/project`，数据库运行配置为 `/run/pg-config/runtime.json`。真实打开 Console、验证登录和静态资源、保存 Native 来源与价格、发布 Plan，并为两次验收请求签发最小权限员工授权。TCP 探针只检查监听，实际 TLS、TokenReview 及发布在下一阶段验证。
+Management 的 Console 只在 Pod loopback 上监听。通过 [Console 转发、首次发布与员工授权](enterprise-kubernetes.zh-CN.md#首次启动顺序)操作，或使用同一容器内的 `hiroute` 与 `hiroute-management-db`。容器名为 `management`，CLI 工作目录为 `/state/project`，数据库运行配置为 `/run/pg-config/runtime.json`。真实打开 Console、验证登录和静态资源、保存 Native 来源与价格、发布 Plan，并为两次验收请求签发最小权限员工授权。管理端镜像需提供 OpenSSL 3 的 `s_client`。启动与存活探针在回环地址完成 TLS 握手，就绪探针另用管理 RPC CA 校验证书及服务名。TokenReview 和发布在下一阶段验证。
 
 Management 内置 TokenReview 正向缓存 5 秒，最多 1024 个身份，管理端投射令牌读取间隔 1 秒。拒绝和失败不缓存。PG 连接池获取超时固定为 1 秒，连接超时 2 秒。`postgresql.statementTimeoutMs` 仍可按数据库负载调整，默认 10000 毫秒。
 
