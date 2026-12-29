@@ -13,7 +13,7 @@ export function decisionDocsData(language: 'zh' | 'en', now = Date.now()) {
     { model_configuration_id: 'qwen-max', display_name: 'Qwen 3.8 Max', native_model: 'qwen3.8-max' },
   ];
   const services: DecisionService[] = [
-    { id: 'docs-bailian', revision: 1, name: text('百炼决策模型', 'Bailian decision model'), connection: { kind: 'system_one', provider: 'bailian-token-plan', model: 'decision-model-preview', endpoint: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone', timeout_ms: 10000, auth_header: { name: 'Authorization', value_secret_ref: 'docs-key-not-a-real-credential' } } },
+    { id: 'docs-bailian', revision: 1, name: text('百炼决策模型', 'Bailian decision model'), connection: { kind: 'system_one', provider: 'bailian-token-plan', model: 'decision-model', endpoint: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone', timeout_ms: 10000, auth_header: { name: 'Authorization', value_secret_ref: 'docs-key-not-a-real-credential' } } },
     { id: 'docs-openrouter', revision: 1, name: 'Jev · OpenRouter', connection: { kind: 'system_one', provider: 'openrouter', model: 'typesafe/jev-1.13', endpoint: 'https://openrouter.ai/api/alpha/decisions', timeout_ms: 10000, auth_header: { name: 'Authorization', value_secret_ref: 'docs-key-not-a-real-credential' } } },
     { id: 'docs-custom', revision: 1, name: text('团队决策扩展', 'Team decision extension'), connection: { kind: 'custom', endpoint: 'https://classifier.example/v1/decisions', timeout_ms: 10000 } },
   ];

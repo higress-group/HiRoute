@@ -925,10 +925,10 @@ const scenarios = [
     mode(1).click(); await pause(40);
     await click('OpenAI'); await click('百炼');
     const modelOptions = Array.from(input('model').list.options, option => option.value);
-    assert(input('model').value === 'decision-model' && modelOptions.join() === 'decision-model,decision-model-preview', 'Selecting Bailian should open the workspace stable model with preview available');
-    setInput(input('model'), modelOptions[1]); await pause(40);
+    assert(input('model').value === 'decision-model' && modelOptions.join() === 'decision-model', 'New workspace options must exclude the stopped preview');
+    setInput(input('model'), 'decision-model-preview'); await pause(40);
     await click('Token Plan');
-    assert(input('model').value === 'decision-model-preview' && !input('model').list, 'Workspace selection leaked into Token Plan');
+    assert(input('model').value === 'decision-model' && !input('model').list, 'Workspace selection leaked into Token Plan');
     await click('业务空间');
     assert(input('model').value === 'decision-model-preview', 'Workspace lost its explicit preview selection');
     setInput(input('credential'), 'pending-independent-key'); await pause(40);

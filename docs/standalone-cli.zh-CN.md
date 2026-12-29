@@ -1091,7 +1091,12 @@ hiroute decision connections test --service routing-decision@SAVED_REVISION --ou
 
 新建百炼业务空间连接时，使用 `--provider bailian-workspace`，通过 `--endpoint` 填写工作空间的完整
 System One 地址。模型默认使用 `decision-model`，北京和新加坡的自动上下文为 268,288 token。
-如需使用 65,536 token 的预览版，请加上 `--model decision-model-preview`。Token Plan 预设使用预览版。
+
+新建 `--provider bailian-token-plan` 连接使用 `decision-model`，地址为
+`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。
+请使用北京地域个人版或团队版的订阅 Key，分别核对模型权限及 Credits 额度。Token Plan 自动窗口回退到 32,000 token。
+百炼已于 2026 年 12 月 14 日停止提供 `decision-model-preview`。已保存的连接和已发布的计划保留原 ID。
+如需切换到稳定版，请保存新的连接修订并重新发布相关计划。
 
 保存并测试后，通过已有的路由编辑流程引用返回的版本：
 
@@ -1139,7 +1144,7 @@ hiroute decision services test --help
         "connection": {
           "kind": "system_one",
           "provider": "bailian-token-plan",
-          "model": "decision-model-preview",
+          "model": "decision-model",
           "endpoint": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone",
           "timeout_ms": 10000,
           "auth_header": {"name": "Authorization", "value_secret_ref": "decision/main/r1"}

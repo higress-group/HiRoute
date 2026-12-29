@@ -171,6 +171,81 @@ mod tests {
         }
     }
     #[test]
+    fn unsupported_price_dimensions_do_not_freeze_a_precise_quote() {
+        use hiroute_application::prices::{PriceIndexEntryV1, PriceSnapshot, PriceSnapshotHandle};
+        use hiroute_domain::*;
+
+        let snapshot: OfficialModelSnapshotV1 = serde_json::from_slice(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/release-facts/current/bundle/official-model-data.json"
+        )))
+        .unwrap();
+        snapshot.validate().unwrap();
+        let monday = 1_798_416_000; // 2026-12-28 00:00 UTC
+        // The meter only has an attempt clock. Neither endpoint of a crossing can
+        // establish the correct price without the completion and calendar contract.
+        let examples = [
+            ("cross into peak", monday + 3540, Some(monday + 3660)),
+            ("cross out of peak", monday + 14340, Some(monday + 14460)),
+            ("holiday", 1_790_816_400, Some(1_790_816_520)),
+            ("makeup weekend", 1_789_866_000, Some(1_789_866_120)),
+            ("missing completion", monday + 3660, None),
+        ];
+        for (product, id) in [
+            ("openai-platform-global", "gpt-6.3-astra"),
+            ("deepseek-platform", "deepseek-flash"),
+            ("bailian-payg-cn", "deepseek-v4.1-flash-1214"),
+            (
+                "bailian-payg-ap-southeast-1-international",
+                "deepseek-v4.1-flash-1214",
+            ),
+            ("volcengine-ark-payg-cn", "deepseek-v4-1-flash-261214"),
+            ("vertex-gemini", "gemini-4-neon"),
+            ("vertex-gemini", "gemini-helium"),
+        ] {
+            let price = snapshot
+                .data
+                .pricing_facts
+                .iter()
+                .find(|p| p.product_key == product && p.upstream_model_id == id)
+                .unwrap();
+            let target = PriceTargetV1 {
+                workspace_id: WorkspaceId::default(),
+                source_id: product.into(),
+                source_identity_digest: CanonicalDigest::of_bytes(product.as_bytes()),
+                model_identity: PriceModelIdentityV1::CatalogModel(id.into()),
+                currency: price.currency.clone(),
+                valuation_kind: PriceValuationKindV1::UsageEstimate,
+            };
+            let entry = PriceIndexEntryV1 {
+                target: target.clone(),
+                execution_binding_id: None,
+                actual_offer_ref: Some("fixture".into()),
+                reference_model_offer_ref: None,
+                catalog_rules: rules(&[price], &price.currency, snapshot.data_revision).unwrap(),
+                legacy_overrides: vec![],
+                source_override: None,
+            };
+            let handle = PriceSnapshotHandle::Available(std::sync::Arc::new(
+                PriceSnapshot::build(1, vec![], vec![entry]).unwrap(),
+            ));
+            for (case, start, completion) in examples {
+                for at in [Some(start), completion].into_iter().flatten() {
+                    let quote = handle
+                        .freeze_price(&target, at, PriceBillingContextV1::StandardTokens)
+                        .unwrap();
+                    assert_eq!(
+                        quote.rates,
+                        TokenRatesV1::unknown(PriceUnknownReasonV1::UnsupportedBillingCondition),
+                        "{product}/{id}: {case} at {at}"
+                    );
+                    assert!(quote.applied_schedule.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn model_prices_preserve_four_components_zero_currency_and_unsupported_conditions() {
         let mut p = price();
         let rule = rules(&[&p], "USD", 3).unwrap().remove(0);

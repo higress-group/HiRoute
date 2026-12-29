@@ -1528,8 +1528,15 @@ Typesafe can continue to use independent configuration. The source API never ret
 
 For a new Bailian workspace connection, use `--provider bailian-workspace` and supply its
 full System One URL with `--endpoint`. The model defaults to `decision-model` (268,288 tokens
-for the Beijing and Singapore bindings). Use `--model decision-model-preview` for the
-65,536-token preview. The Token Plan preset uses the preview.
+for the Beijing and Singapore bindings).
+
+New `--provider bailian-token-plan` connections use `decision-model` at
+`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`.
+Use a Beijing Personal or Team subscription key. Check eligibility and Credits separately.
+The automatic Token Plan window falls back to 32,000 tokens.
+Bailian stopped `decision-model-preview` on December 14, 2026. Saved connections and published
+plans keep their original IDs. To move to the stable model, save a new connection revision
+and republish the affected plans.
 
 Native connections resolve context windows automatically from exact endpoint, codec and model
 metadata. Unknown windows use a conservative **32,000 tokens**. The Preview and saved V3 record
@@ -1647,7 +1654,7 @@ contains `schema_version` and `spec`; the inner ChangeSpec has its own `schema_v
         "connection": {
           "kind": "system_one",
           "provider": "bailian-token-plan",
-          "model": "decision-model-preview",
+          "model": "decision-model",
           "endpoint": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone",
           "timeout_ms": 10000,
           "auth_header": {"name": "Authorization", "value_secret_ref": "decision/main/r1"}

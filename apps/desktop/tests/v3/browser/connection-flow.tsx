@@ -54,6 +54,10 @@ function Harness() {
         trace.optionReads++;
         if (mode === 'fail') throw new Error('fixture options unavailable');
         const options = await invoke('compute_connection_options');
+        if (params.has('current_metadata')) {
+          const bundle = await import('../../../../../assets/release-facts/current/bundle/model-data.json');
+          options.metadata_catalog = bundle.default.metadata_catalog;
+        }
         if (params.has('prefill_model')) options.options = options.options.map((option: { connection_option_id: string }) => option.connection_option_id === 'anthropic.platform.global.v1'
           ? { ...option, known_models: { 'fixture-prefill-model': 'Fixture prefill model' } } : option);
         if (mode === 'hold-one' || mode === 'hold-fail') await new Promise<void>(resolve => pendingOptions.push(resolve));

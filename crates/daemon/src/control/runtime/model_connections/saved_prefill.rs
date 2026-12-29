@@ -355,6 +355,239 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_recheck_respects_wire_input_budgets_and_preserves_explicit_values() {
+        let catalog = crate::release_catalog::current_fixture_catalog();
+        let metadata = catalog.model_metadata();
+        let openai = "https://api.openai.com/v1";
+        let bailian = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        for (base, protocol, path, id, input, output) in [
+            (
+                openai,
+                UpstreamProtocol::ChatCompletions,
+                "/chat/completions",
+                "gpt-6.3-astra",
+                922_000,
+                128_000,
+            ),
+            (
+                openai,
+                UpstreamProtocol::Responses,
+                "/responses",
+                "gpt-6.3-astra",
+                922_000,
+                128_000,
+            ),
+            (
+                bailian,
+                UpstreamProtocol::ChatCompletions,
+                "/chat/completions",
+                "qwen4-35b-a3b",
+                200_000,
+                32_768,
+            ),
+            (
+                "https://dashscope.aliyuncs.com/apps/anthropic",
+                UpstreamProtocol::Messages,
+                "/v1/messages",
+                "qwen4-35b-a3b",
+                200_000,
+                32_768,
+            ),
+            (
+                bailian,
+                UpstreamProtocol::Responses,
+                "/responses",
+                "qwen4-35b-a3b",
+                200_000,
+                32_768,
+            ),
+            (
+                "https://api.anthropic.com",
+                UpstreamProtocol::Messages,
+                "/v1/messages",
+                "claude-opus-5-6",
+                872_000,
+                128_000,
+            ),
+        ] {
+            let mut offered = registered_product_candidates(metadata, base, path, protocol)
+                .into_iter()
+                .find(|m| m.upstream_model_id == id)
+                .expect("same-product append declaration");
+            let limits = &mut offered.capabilities;
+            assert_eq!(
+                limits.context_tokens.basis,
+                NativeCandidateFactBasisV1::UserDeclared
+            );
+            assert_eq!(limits.context_tokens.value, Some(input), "{id} {path}");
+            assert_eq!(limits.max_output_tokens.value, Some(output));
+            limits.context_tokens.value = Some(160_000);
+            limits.max_output_tokens.value = Some(8_192);
+            let explicit = offered.clone();
+            fill_unknown_registered_model(&mut offered, metadata, base, path, protocol);
+            assert_eq!(offered, explicit);
+        }
+        let router = registered_product_candidates(
+            metadata,
+            "https://openrouter.ai/api/v1",
+            "/chat/completions",
+            UpstreamProtocol::ChatCompletions,
+        );
+        assert!(!router.iter().any(|m| matches!(
+            m.upstream_model_id.as_str(),
+            "anthropic/claude-opus-5.6" | "anthropic/claude-sonnet-5.6"
+        )));
+    }
+
+    #[test]
+    fn bailian_shared_qwen_declaration_reaches_every_native_profile() {
+        use crate::control::runtime::candidate_execution::materialize_management_candidate;
+        use hiroute_application::compute_management::{
+            ComputeManagementCompilationFactV2, ComputeManagementCredentialCompilationV2,
+            ComputeManagementEligibilityV2,
+        };
+        use hiroute_domain::{
+            CanonicalDigest, ComputeCredentialSelectionV2, ComputeManagedCapabilitiesV2,
+            ComputeManagementFactBasisV2, ComputeManagementFactValueV2,
+            ComputeManagementProvenanceV2, ComputeManagementTargetV2, ComputeNativeEndpointV3,
+            CredentialRefV1,
+        };
+
+        fn declared<T: Clone>(
+            fact: &NativeCandidateFactValueV1<T>,
+        ) -> ComputeManagementFactValueV2<T> {
+            assert_eq!(fact.basis, NativeCandidateFactBasisV1::UserDeclared);
+            ComputeManagementFactValueV2 {
+                value: fact.value.clone(),
+                basis: ComputeManagementFactBasisV2::UserDeclared,
+            }
+        }
+
+        let catalog = crate::release_catalog::current_fixture_catalog();
+        let resolved = catalog
+            .resolve_connection_option("bailian.payg.cn.v1")
+            .unwrap();
+        let endpoints = &resolved.endpoint_profile.protocol_endpoints;
+        let chat = endpoints
+            .iter()
+            .min_by_key(|e| e.stable_preference)
+            .unwrap();
+        assert_eq!(chat.protocol, UpstreamProtocol::ChatCompletions);
+        // A primary switch moves endpoints but keeps the original Chat declaration.
+        let prefill = registered_product_candidates(
+            catalog.model_metadata(),
+            &chat.base_url,
+            &chat.request_path,
+            chat.protocol,
+        )
+        .into_iter()
+        .find(|model| model.upstream_model_id == "qwen4-35b-a3b")
+        .unwrap();
+        let interfaces: Vec<_> = endpoints
+            .iter()
+            .map(|e| ComputeNativeEndpointV3 {
+                target: ComputeManagementTargetV2 {
+                    scheme: "https".into(),
+                    authority: e.base_url.strip_prefix("https://").unwrap().into(),
+                    port: 443,
+                    request_path: e.request_path.clone(),
+                    upstream_protocol: e.protocol,
+                    protocol_profile_id: e.adapter_ref.clone(),
+                    protocol_profile_revision: e.adapter_revision,
+                },
+                authentication: e.authentication_semantics.clone().unwrap(),
+                recheck: None,
+            })
+            .collect();
+        assert_eq!(interfaces.len(), 3);
+        let credential_ref = CredentialRefV1::new(
+            "credential/scoped-api",
+            "source/source-qwen",
+            "hirouted",
+            "provider-auth",
+            interfaces
+                .iter()
+                .map(|e| e.target.credential_destination().unwrap()),
+            1,
+        )
+        .unwrap();
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            for manual in [None, Some(420_000)] {
+                let mut model = prefill.clone();
+                if let Some(value) = manual {
+                    model.capabilities.context_tokens.value = Some(value);
+                }
+                let before = model.clone();
+                fill_unknown_registered_model(
+                    &mut model,
+                    catalog.model_metadata(),
+                    &endpoint.base_url,
+                    &endpoint.request_path,
+                    endpoint.protocol,
+                );
+                assert_eq!(model, before);
+                let caps = model.capabilities;
+                let mut additional_native_endpoints = interfaces.clone();
+                let primary = additional_native_endpoints.remove(index);
+                let fact = ComputeManagementCompilationFactV2 {
+                    source_id: "source-qwen".into(),
+                    source_revision: 1,
+                    source_lineage_digest: CanonicalDigest::of_bytes(b"qwen-source"),
+                    binding_id: "binding/qwen".into(),
+                    binding_revision: 1,
+                    model_ref: "model/qwen".into(),
+                    upstream_model_id: model.upstream_model_id,
+                    display_name: model.display_name,
+                    catalog_configuration_id: model.catalog_configuration_id,
+                    eligibility: ComputeManagementEligibilityV2::UserConfirmed,
+                    provenance: ComputeManagementProvenanceV2::UserConfigured {
+                        configuration_revision: 1,
+                        evidence_digest: CanonicalDigest::of_bytes(b"qwen-declaration"),
+                    },
+                    target: primary.target,
+                    authentication: primary.authentication,
+                    additional_native_endpoints,
+                    capabilities: ComputeManagedCapabilitiesV2 {
+                        tool: declared(&caps.tool),
+                        vision: declared(&caps.vision),
+                        streaming: declared(&caps.streaming),
+                        context_tokens: declared(&caps.context_tokens),
+                        max_output_tokens: declared(&caps.max_output_tokens),
+                        native_reasoning: declared(&caps.native_reasoning),
+                    },
+                    default_preferences: Default::default(),
+                    capability_evidence_digest: CanonicalDigest::of_bytes(b"qwen-capabilities"),
+                    native_reasoning: caps.native_reasoning.value.unwrap(),
+                    credential: ComputeManagementCredentialCompilationV2::Native {
+                        ordered: vec![ComputeCredentialSelectionV2::Credential {
+                            credential_ref: credential_ref.clone(),
+                        }],
+                    },
+                };
+                let candidate = materialize_management_candidate(&fact, Some(&catalog)).unwrap();
+                candidate.validate().unwrap();
+                let input = manual.unwrap_or(200_000);
+                assert_eq!(candidate.protocol_profiles.len(), 3);
+                for face in endpoints {
+                    let profile = candidate
+                        .protocol_profiles
+                        .iter()
+                        .find(|p| p.ingress_protocol == face.protocol)
+                        .unwrap();
+                    assert_eq!(profile.connector.upstream_protocol, face.protocol);
+                    let context = &profile.capability.context;
+                    assert_eq!(context.max_input_tokens.exact(), Some(&input));
+                    assert_eq!(context.max_output_tokens.exact(), Some(&32_768));
+                    assert_eq!(
+                        context.max_total_tokens.exact(),
+                        Some(&Some(input + 32_768))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn saved_token_plan_append_candidates_are_product_scoped_declarations() {
         let catalog = crate::release_catalog::current_fixture_catalog();
         let candidates = registered_product_candidates(
