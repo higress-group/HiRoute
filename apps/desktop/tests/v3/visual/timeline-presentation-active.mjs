@@ -120,10 +120,27 @@ try {
   });
   await check('capacity-requires-explicit-retry', async () => {
     await open('scope'); await waitFor(client, `!!document.querySelector('[data-error-code]')`);
+    // A capacity limit is terminal, so the live line must not describe it as a
+    // transient delay that recovers on its own.
+    const live = await evaluate(client, `({status:document.querySelector('.routing-live').textContent,blocked:document.querySelector('.routing-live').dataset.capacityBlocked})`);
+    assert.equal(live.blocked, 'true', JSON.stringify(live));
+    assert.ok(live.status.includes('Over read limit'), live.status);
+    assert.doesNotMatch(live.status, /Update delayed|Waiting to read/);
     await sleep(4200);
     assert.equal(await evaluate(client, 'presentationFixture.reads.length'), 1);
     await evaluate(client, `document.querySelector('[data-error-code] button').click();true`);
     await waitFor(client, `document.querySelectorAll('.routing-turn').length===18`);
+    assert.ok(await evaluate(client, `document.querySelector('.routing-live').textContent.includes('Live')`));
+    assert.ok(!await evaluate(client, `document.querySelector('.routing-live').dataset.capacityBlocked`));
+  });
+  await check('capacity-blocked-status-localized', async () => {
+    await open('scope', 'zh', 'dark', 755, 600);
+    await waitFor(client, `!!document.querySelector('[data-error-code]')`);
+    const live = await evaluate(client, `document.querySelector('.routing-live').textContent`);
+    assert.ok(live.includes('已超出读取范围'), live);
+    assert.doesNotMatch(live, /更新延迟|等待读取/);
+    await evaluate(client, `document.querySelector('.routing-live').scrollIntoView({block:'start'});true`);
+    await shot('capacity-blocked-zh');
   });
   for (const lang of ['en', 'zh']) await check(`extension-late-assessment-${lang}`, async () => {
     await open('extension-late-assessment', lang);
