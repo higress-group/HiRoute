@@ -116,9 +116,6 @@ impl PgPool {
         self.probe().await.map_err(failed)?;
         let mut db = self.get().await.map_err(failed)?;
         let tx = db.transaction().await.map_err(failed)?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(failed)?;
         let companion = issuer(&tx, &self.config.schema).await?;
         let current = witness(
             &tx,
@@ -190,9 +187,6 @@ impl PgPool {
         self.probe().await.map_err(failed)?;
         let mut db = self.get().await.map_err(failed)?;
         let tx = db.transaction().await.map_err(failed)?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(failed)?;
         let companion = companion_schema(&self.config.schema);
         install::require_schema(&tx, &self.config.schema, &companion).await?;
         let ok: bool = tx

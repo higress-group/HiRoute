@@ -78,6 +78,7 @@ rcgen = "=0.13.2"
 time = "=0.3.55"
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 hiroute-observation = { path = "../observation", features = ["test-support"] }
+hiroute-management-storage = { path = "../management-storage", features = ["test-support"] }
 base64.workspace = true
 hiroute-integrations = { path = "../integrations", features = ["test-support"] }
 fs2.workspace = true

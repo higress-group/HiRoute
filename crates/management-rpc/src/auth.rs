@@ -80,7 +80,7 @@ impl AuthBoundary {
         &self,
         req: &Request<T>,
         claimed: Option<&InstanceIdentity>,
-    ) -> Result<WorkloadIdentity, Status> {
+    ) -> Result<Arc<WorkloadIdentity>, Status> {
         let token = bearer(req.metadata())?;
         let deadline = review_deadline(req, self.0.timeout)?;
         if Instant::now() >= deadline {

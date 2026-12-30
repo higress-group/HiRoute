@@ -74,14 +74,9 @@ pub(super) async fn revisions<C: GenericClient + Sync>(
         .map(|row| unsigned(field(&row, 0)?))
         .transpose()?
         .unwrap_or(0);
-    let rows=db.query(&format!("SELECT dependency_key,revision FROM \"{schema}\".dependency_revisions WHERE workspace_id=$1 ORDER BY dependency_key"),&[&workspace]).await.map_err(database)?;
-    let mut dependencies = BTreeMap::new();
-    for row in rows {
-        dependencies.insert(field(&row, 0)?, unsigned(field(&row, 1)?)?);
-    }
     Ok(RevisionSetV1 {
         target,
-        dependencies,
+        dependencies: BTreeMap::new(),
     })
 }
 
@@ -103,11 +98,14 @@ pub(super) async fn share_workspace(
     schema: &str,
     workspace: &str,
 ) -> PortResult<u64> {
+    let stmt = db
+        .prepare_cached(&format!(
+            r#"SELECT revision FROM "{schema}".workspace_revision_heads WHERE workspace_id=$1 FOR SHARE"#
+        ))
+        .await
+        .map_err(database)?;
     let row = db
-        .query_opt(
-            &format!(r#"SELECT revision FROM "{schema}".workspace_revision_heads WHERE workspace_id=$1 FOR SHARE"#),
-            &[&workspace],
-        )
+        .query_opt(&stmt, &[&workspace])
         .await
         .map_err(database)?
         .ok_or_else(|| unavailable("snapshot.workspace.uninitialized"))?;

@@ -228,7 +228,9 @@ async fn retries_preserve_identity_version_and_payload_for_success_and_duplicate
             assert!(calls[0] == calls[1]);
             assert!(calls[2] == calls[3]);
             assert_ne!(calls[0].capture_id, calls[2].capture_id);
-            assert!(calls[0].payload == serde_json::to_vec(&capture(legacy_bytes)).unwrap());
+            let small = decode_compact_upload(&calls[0].payload).unwrap().unwrap();
+            assert!(small.request.unwrap().bytes == vec![255; legacy_bytes]);
+            assert!(small.response.unwrap().bytes == vec![255; legacy_bytes]);
             let compact = decode_compact_upload(&calls[2].payload).unwrap().unwrap();
             assert!(compact.request.unwrap().bytes == vec![255; compact_bytes]);
             assert!(compact.response.unwrap().bytes == vec![255; compact_bytes]);

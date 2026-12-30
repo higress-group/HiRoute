@@ -33,8 +33,8 @@ pub(super) async fn pending(
     now: i64,
 ) -> Result<bool, Error> {
     let cutoff = now.saturating_sub(hiroute_observation::managed_text::RETENTION_MS);
-    let due: bool = tx
-        .query_one(
+    let stmt = tx
+        .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM observation_query_request
              WHERE workspace=$1 AND control_epoch=$2 AND started_at_ms<=$3)
          OR EXISTS(SELECT 1 FROM observation_analysis_scope
@@ -46,8 +46,11 @@ pub(super) async fn pending(
                  AND s.price_id=p.id AND s.expires_ms>$4))
          OR EXISTS(SELECT 1 FROM observation_query_numeric_dirty
              WHERE workspace=$1 AND control_epoch=$2)",
-            &[&workspace, &epoch, &cutoff, &now],
         )
+        .await
+        .map_err(storage)?;
+    let due: bool = tx
+        .query_one(&stmt, &[&workspace, &epoch, &cutoff, &now])
         .await
         .map_err(storage)?
         .get(0);

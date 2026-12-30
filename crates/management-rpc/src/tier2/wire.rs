@@ -37,7 +37,7 @@ impl GatewayTier2 for Tier2Rpc {
         let value = request.into_inner();
         self.receiver
             .announce_before(
-                caller,
+                std::sync::Arc::unwrap_or_clone(caller),
                 value
                     .instance
                     .ok_or_else(|| Status::invalid_argument("missing Tier2 instance"))?,
@@ -98,7 +98,12 @@ impl GatewayTier2 for Tier2Rpc {
         }
         let outcomes = self
             .receiver
-            .receive_before(caller, instance, records, deadline)
+            .receive_before(
+                std::sync::Arc::unwrap_or_clone(caller),
+                instance,
+                records,
+                deadline,
+            )
             .await?;
         Ok(Response::new(encode_outcomes(outcomes)?))
     }

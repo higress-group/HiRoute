@@ -116,6 +116,7 @@ impl Maintenance {
                         Err(hiroute_domain::ObservationQueryError::ReaderBusy)
                     );
                     retention_schedule.observe(busy, std::time::Instant::now());
+                    let retention_idle = matches!(retention, Ok(0));
                     let retention_ok = retention.is_ok() || busy;
                     let shared_ok = shared_deletion.as_ref().is_none_or(|shared| {
                         super::deletion_worker::step(
@@ -127,10 +128,17 @@ impl Maintenance {
                             &mut deletion_sweep,
                         )
                     });
-                    interval = if retention_ok && shared_ok {
-                        normal
+                    let idle_cap = if shared_deletion.is_some() {
+                        Duration::from_secs(5)
                     } else {
+                        Duration::from_secs(15)
+                    };
+                    interval = if !retention_ok || !shared_ok {
                         interval.saturating_mul(2).min(Duration::from_secs(60))
+                    } else if retention_idle {
+                        interval.saturating_mul(2).min(idle_cap)
+                    } else {
+                        normal
                     };
                 }
             })

@@ -254,9 +254,9 @@ async fn deletion_failure_rolls_back_body_tombstones_outbox_and_cursor_then_repl
             .operation_id,
         operation
     );
-    let jobs = case
+    let (_, jobs) = case
         .store
-        .pending_shared_deletions(&case.principal, 0, 32)
+        .pending_shared_deletions_in_sweep(&case.principal, 0, None, 32)
         .unwrap();
     reader.rollback().await.unwrap();
     assert_eq!(jobs.len(), 1);
@@ -424,8 +424,9 @@ async fn sync_ack_clears_only_issued_exact_process_and_restart_does_not_retire_o
     assert!(!pending.all_cleanup_complete);
     let job = case
         .store
-        .pending_shared_deletions(&case.principal, 0, 32)
+        .pending_shared_deletions_in_sweep(&case.principal, 0, None, 32)
         .unwrap()
+        .1
         .remove(0);
     case.store
         .confirm_shared_deletion(&case.principal, &job, "explicit-component-receipt")

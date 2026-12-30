@@ -137,7 +137,6 @@ async fn participate(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let registration = async {
-        session.batch_execute("SET synchronous_commit=on").await.map_err(PgError::database)?;
         session.query_one("SELECT pg_advisory_lock_shared($1)", &[&MIGRATION_LOCK])
             .await.map_err(PgError::database)?;
         let gate = format!("\"{schema}\".management_backup_gate");
@@ -232,16 +231,27 @@ pub(crate) async fn hold_runtime_lock(
 }
 
 pub(crate) async fn require_open(session: &crate::PgSession, schema: &str) -> Result<(), PgError> {
-    hold_runtime_lock(session)
+    require_open_with_lock(session, schema, true).await
+}
+
+pub(crate) async fn require_open_with_lock(
+    session: &crate::PgSession,
+    schema: &str,
+    needs_lock: bool,
+) -> Result<(), PgError> {
+    if needs_lock {
+        hold_runtime_lock(session)
+            .await
+            .map_err(PgError::database)?;
+    }
+    let stmt = session
+        .prepare_cached(&format!(
+            "SELECT freeze_id IS NULL AND previous_connection_limit IS NULL FROM \"{schema}\".management_backup_gate WHERE singleton"
+        ))
         .await
         .map_err(PgError::database)?;
     let row = session
-        .query_opt(
-            &format!(
-                "SELECT freeze_id IS NULL AND previous_connection_limit IS NULL FROM \"{schema}\".management_backup_gate WHERE singleton"
-            ),
-            &[],
-        )
+        .query_opt(&stmt, &[])
         .await
         .map_err(PgError::database)?;
     if row.is_some_and(|row| row.get::<_, bool>(0)) {

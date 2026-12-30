@@ -152,8 +152,30 @@ impl ConsoleService {
         let worker=std::thread::Builder::new().name("hiroute-console".into()).spawn(move||{
             runtime.block_on(async {
                 let mut tick=tokio::time::interval(Duration::from_secs(30));
-                loop {tokio::select!{_ = stop.cancelled()=>break,_ = tick.tick()=>{for context in state.contexts.retire(&state.control.auth,false){tokio::spawn(async move{context.close().await;});}}}}
-                let mut closing=tokio::task::JoinSet::new();for context in state.contexts.retire(&state.control.auth,true){closing.spawn(async move{context.close().await;});}
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = tick.tick() => {
+                            let retiring = Arc::clone(&state);
+                            if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                                retiring.contexts.retire(&retiring.control.auth, false)
+                            }).await {
+                                for context in contexts {
+                                    tokio::spawn(async move { context.close().await; });
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut closing = tokio::task::JoinSet::new();
+                let retiring = Arc::clone(&state);
+                if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                    retiring.contexts.retire(&retiring.control.auth, true)
+                }).await {
+                    for context in contexts {
+                        closing.spawn(async move { context.close().await; });
+                    }
+                }
                 let _=tokio::time::timeout(Duration::from_secs(35),async{while closing.join_next().await.is_some(){}}).await;
             });
             if local_service_controls {

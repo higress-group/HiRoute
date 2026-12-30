@@ -89,9 +89,43 @@ pub(super) fn save(root: &std::path::Path, tokens: &[StoredToken]) -> Result<(),
 /// Append bytes without rewriting or interpreting earlier records. Rotation retains two
 /// bounded generations, all published through the platform's private-file boundary.
 pub(super) fn audit(root: &std::path::Path, event: &AuditEvent<'_>) -> Result<(), AuthError> {
-    let mut bytes = read(root, "audit.jsonl", MAX_AUDIT as u64)?.unwrap_or_default();
+    use std::io::Write;
     let mut row = serde_json::to_vec(event).map_err(|_| AuthError::Unavailable)?;
     row.push(b'\n');
+    let path = root.join("audit.jsonl");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    match options.open(&path) {
+        Ok(mut file) => {
+            private_fs::verify_single_link(&file).map_err(|_| AuthError::Unavailable)?;
+            let metadata = file.metadata().map_err(|_| AuthError::Unavailable)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if metadata.uid() != nix::unistd::geteuid().as_raw()
+                    || metadata.mode() & 0o077 != 0
+                {
+                    return Err(AuthError::Unavailable);
+                }
+            }
+            let len = usize::try_from(metadata.len()).map_err(|_| AuthError::Unavailable)?;
+            if len <= MAX_AUDIT && len.saturating_add(row.len()) <= MAX_AUDIT {
+                file.write_all(&row).map_err(|_| AuthError::Unavailable)?;
+                file.sync_data().map_err(|_| AuthError::Unavailable)?;
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return durable::write_private_atomic(&path, &row).map_err(|_| AuthError::Unavailable);
+        }
+        Err(_) => return Err(AuthError::Unavailable),
+    }
+    let mut bytes = read(root, "audit.jsonl", MAX_AUDIT as u64)?.unwrap_or_default();
     if bytes.len() + row.len() > MAX_AUDIT {
         if let Some(previous) = read(root, "audit.1.jsonl", MAX_AUDIT as u64)? {
             durable::write_private_atomic(&root.join("audit.2.jsonl"), &previous)
@@ -102,6 +136,5 @@ pub(super) fn audit(root: &std::path::Path, event: &AuditEvent<'_>) -> Result<()
         bytes.clear();
     }
     bytes.extend_from_slice(&row);
-    durable::write_private_atomic(&root.join("audit.jsonl"), &bytes)
-        .map_err(|_| AuthError::Unavailable)
+    durable::write_private_atomic(&path, &bytes).map_err(|_| AuthError::Unavailable)
 }

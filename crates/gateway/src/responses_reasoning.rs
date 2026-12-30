@@ -317,9 +317,6 @@ impl ResponsesReasoningReplay {
             ..Self::default()
         };
         if capacity == 0 {
-            store
-                .lookup(&scope, result.shared.as_ref(), &[], deadline)
-                .await;
             return result;
         }
         let Some(layout) = request.native_history_layout() else {

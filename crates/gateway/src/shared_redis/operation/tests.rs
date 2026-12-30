@@ -22,7 +22,7 @@ async fn client() -> (Arc<SharedRedis>, tokio::io::DuplexStream) {
         .await
         .unwrap();
     tokio::spawn(driver);
-    *client.connection.lock() = Some(Arc::new(Connection {
+    *client.connection.write() = Some(Arc::new(Connection {
         multiplexed,
         failed: std::sync::atomic::AtomicBool::new(false),
     }));

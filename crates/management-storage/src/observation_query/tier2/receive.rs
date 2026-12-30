@@ -31,39 +31,46 @@ impl PgTier2Store {
                 return Err(Error::Unauthorized);
             }
         }
-        // Resolve once per bundle in this operation. These read-only lookups
-        // happen before holding the observation write fence or a pool checkout.
-        let mut versions = BTreeMap::new();
+        // Resolve once per bundle in this operation. Hit the in-memory bundle
+        // authority cache directly when warm, falling back to blocking PG decode
+        // only on misses; `admit_authority` enforces live revocation under FOR SHARE.
+        let mut authorities = BTreeMap::new();
+        let mut missing = BTreeMap::new();
         for record in records
             .iter()
             .filter(|record| self.content_enabled && matches!(&record.payload, Payload::Content(_)))
         {
-            versions
-                .entry(record.source.encode_to_vec())
-                .or_insert_with(|| record.source.clone());
+            let id = record.source.encode_to_vec();
+            if authorities.contains_key(&id) || missing.contains_key(&id) {
+                continue;
+            }
+            if let Some(cached) = self
+                .snapshots
+                .cached_tier2_authority(&record.source, self.managed_capture, false)
+            {
+                authorities.insert(id, Ok(cached));
+            } else {
+                missing.insert(id, record.source.clone());
+            }
         }
-        let authorities = if versions.is_empty() {
-            BTreeMap::new()
-        } else {
+        if !missing.is_empty() {
             let snapshots = self.snapshots.clone();
             let managed = self.managed_capture;
-            tokio::task::spawn_blocking(move || {
-                versions
+            let loaded = tokio::task::spawn_blocking(move || {
+                missing
                     .into_iter()
                     .map(|(id, version)| {
-                        let authority = if managed {
-                            snapshots.managed_tier2_content_authority(&version)
-                        } else {
-                            snapshots.tier2_content_authority(&version).map(Some)
-                        };
+                        let authority =
+                            snapshots.resolve_cached_tier2_authority(&version, managed, false);
                         (id, authority.map_err(storage))
                     })
                     .collect::<BTreeMap<_, _>>()
             })
             .await
             .map_err(storage)
-            .inspect_err(|_| receive_failure("authority_join"))?
-        };
+            .inspect_err(|_| receive_failure("authority_join"))?;
+            authorities.extend(loaded);
+        }
         if Instant::now() >= deadline {
             return Err(Error::ReadTimeout);
         }
@@ -78,10 +85,6 @@ impl PgTier2Store {
             .await
             .map_err(storage)
             .inspect_err(|_| receive_failure("begin"))?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(storage)
-            .inspect_err(|_| receive_failure("sync_commit_setting"))?;
         let mut admitted_versions = BTreeSet::new();
         for record in records {
             if admitted_versions.insert(record.source.encode_to_vec()) {
@@ -93,7 +96,10 @@ impl PgTier2Store {
                     &record.source,
                 )
                 .await
-                .inspect_err(|_| receive_failure("admit_source"))?;
+                .inspect_err(|_| {
+                    self.snapshots.invalidate_tier2_authority(&record.source);
+                    receive_failure("admit_source");
+                })?;
             }
         }
         let content_enabled = if self.managed_capture && !authorities.is_empty() {
@@ -126,7 +132,10 @@ impl PgTier2Store {
                         authority,
                     )
                     .await
-                    .inspect_err(|_| receive_failure("admit_authority"))?,
+                    .inspect_err(|_| {
+                        self.snapshots.invalidate_tier2_authority(authority.version());
+                        receive_failure("admit_authority");
+                    })?,
                     Ok(None) => {}
                     Err(_) => {
                         receive_failure("authority_lookup");
@@ -159,23 +168,50 @@ impl PgTier2Store {
         let mut outcomes = Vec::new();
         let mut changed = false;
         let mut origin_proofs = BTreeSet::new();
+        let mut verified_registrations = BTreeSet::new();
+        let mut verified_requests = BTreeSet::new();
+        let stream_read_stmt = tx
+            .prepare_cached(
+                "SELECT s.contiguous::text, s.accounted::text, EXISTS(
+                 SELECT 1 FROM observation_tier2_capacity_rejection
+                 WHERE $3::text='conversation_content' AND workspace=$1 AND control_epoch=$2
+                   AND channel=$3 AND producer_id=$4
+                   AND producer_epoch=$5 AND stream_id=$6 AND sequence=$7::text::numeric
+             ), r.id
+             FROM observation_tier2_stream s
+             LEFT JOIN observation_tier2_receipt_stream r
+                USING (workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
+             WHERE s.workspace=$1 AND s.control_epoch=$2 AND s.channel=$3 AND s.producer_id=$4
+               AND s.producer_epoch=$5 AND s.stream_id=$6 FOR UPDATE OF s",
+            )
+            .await
+            .map_err(storage)
+            .inspect_err(|_| receive_failure("stream_read"))?;
         for (index, record) in records.iter().enumerate() {
             if let Some(grant) = grants.get(index).and_then(Option::as_ref) {
                 let instance = instance.ok_or(Error::Unauthorized)?;
                 let stream = record.stream();
-                super::registration::require(
-                    &tx,
-                    self.workspace.as_str(),
-                    &self.epoch,
-                    instance,
-                    grant,
+                if verified_registrations.insert((
+                    grant.authorization_id.clone(),
                     record.channel(),
-                    stream.producer_id.as_str(),
-                    stream.producer_epoch.as_str(),
-                    stream.stream_id.as_str(),
-                )
-                .await
-                .inspect_err(|_| receive_failure("holder_binding"))?;
+                    stream.producer_id.as_str().to_owned(),
+                    stream.producer_epoch.as_str().to_owned(),
+                    stream.stream_id.as_str().to_owned(),
+                )) {
+                    super::registration::require(
+                        &tx,
+                        self.workspace.as_str(),
+                        &self.epoch,
+                        instance,
+                        grant,
+                        record.channel(),
+                        stream.producer_id.as_str(),
+                        stream.producer_epoch.as_str(),
+                        stream.stream_id.as_str(),
+                    )
+                    .await
+                    .inspect_err(|_| receive_failure("holder_binding"))?;
+                }
             }
             if Instant::now() >= deadline {
                 return Err(Error::ReadTimeout);
@@ -184,25 +220,31 @@ impl PgTier2Store {
             let sequence = record.sequence().to_string();
             let mut p = key.params().to_vec();
             p.push(&sequence);
-            tx.execute("INSERT INTO observation_tier2_stream(workspace,control_epoch,channel,producer_id,producer_epoch,stream_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",&key.params()).await.map_err(storage).inspect_err(|_| receive_failure("stream_insert"))?;
-            let row = tx
-                .query_one(
-                    "SELECT s.contiguous::text, s.accounted::text, EXISTS(
-                     SELECT 1 FROM observation_tier2_capacity_rejection
-                     WHERE $3::text='conversation_content' AND workspace=$1 AND control_epoch=$2
-                       AND channel=$3 AND producer_id=$4
-                       AND producer_epoch=$5 AND stream_id=$6 AND sequence=$7::text::numeric
-                 ), r.id
-                 FROM observation_tier2_stream s
-                 LEFT JOIN observation_tier2_receipt_stream r
-                    USING (workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
-                 WHERE s.workspace=$1 AND s.control_epoch=$2 AND s.channel=$3 AND s.producer_id=$4
-                   AND s.producer_epoch=$5 AND s.stream_id=$6 FOR UPDATE OF s",
-                    &p,
-                )
+            let row = match tx
+                .query_opt(&stream_read_stmt, &p)
                 .await
                 .map_err(storage)
-                .inspect_err(|_| receive_failure("stream_read"))?;
+                .inspect_err(|_| receive_failure("stream_read"))?
+            {
+                Some(row) => row,
+                None => {
+                    let insert_stmt = tx
+                        .prepare_cached(
+                            "INSERT INTO observation_tier2_stream(workspace,control_epoch,channel,producer_id,producer_epoch,stream_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+                        )
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("stream_insert"))?;
+                    tx.execute(&insert_stmt, &key.params())
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("stream_insert"))?;
+                    tx.query_one(&stream_read_stmt, &p)
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("stream_read"))?
+                }
+            };
             let contiguous = numeric(&row.get::<_, String>(0))?;
             let accounted = numeric(&row.get::<_, String>(1))?;
             let capacity_rejected: bool = row.get(2);
@@ -216,7 +258,7 @@ impl PgTier2Store {
                         .ok_or(Error::Corrupt)?
                         .as_ref()
                         .map_err(|_| Error::Unavailable)?
-                        .as_ref()
+                        .as_deref()
                 } else {
                     None
                 };
@@ -237,37 +279,41 @@ impl PgTier2Store {
                 None
             };
             if let Some(request) = record.request_id() {
-                match super::super::fence::content_write(
-                    &tx,
-                    self.workspace.as_str(),
-                    &self.epoch,
-                    request,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(Error::NotFound) => {
-                        outcomes.push(nack(
-                            record,
-                            expected,
-                            true,
-                            ObservationNackDetailV1::MissingPrerequisite {
-                                prerequisite_sequence: 1,
-                                prerequisite_event_id: None,
-                            },
-                        ));
-                        break;
-                    }
-                    Err(Error::StalePreview) => {
-                        outcomes.push(erased(record, expected));
-                        break;
-                    }
-                    Err(error) => {
-                        receive_failure("request_fence");
-                        return Err(error);
+                if !verified_requests.contains(request) {
+                    match super::super::fence::content_write_fenced(
+                        &tx,
+                        self.workspace.as_str(),
+                        &self.epoch,
+                        request,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            verified_requests.insert(request.to_owned());
+                        }
+                        Err(Error::NotFound) => {
+                            outcomes.push(nack(
+                                record,
+                                expected,
+                                true,
+                                ObservationNackDetailV1::MissingPrerequisite {
+                                    prerequisite_sequence: 1,
+                                    prerequisite_event_id: None,
+                                },
+                            ));
+                            break;
+                        }
+                        Err(Error::StalePreview) => {
+                            outcomes.push(erased(record, expected));
+                            break;
+                        }
+                        Err(error) => {
+                            receive_failure("request_fence");
+                            return Err(error);
+                        }
                     }
                 }
-                if origin_proofs.insert((request.to_owned(), record.source.encode_to_vec()))
+                if origin_proofs.insert((request.to_owned(), bundle.clone()))
                     && !matches_committed_source(
                         &tx,
                         self.workspace.as_str(),
@@ -290,7 +336,7 @@ impl PgTier2Store {
                     break;
                 }
             }
-            if let Some(row) = receipt::find(&tx, &p)
+            if let Some(row) = receipt::find(&tx, receipt_stream_id, &sequence)
                 .await
                 .inspect_err(|_| receive_failure("replay_lookup"))?
             {
@@ -310,32 +356,10 @@ impl PgTier2Store {
                     ));
                     break;
                 }
-                // Erasure is checked before replay feedback; an old durable ACK
-                // cannot authorize republishing a now-retired body.
-                if let Some(request) = record.request_id() {
-                    match super::super::fence::content_write(
-                        &tx,
-                        self.workspace.as_str(),
-                        &self.epoch,
-                        request,
-                    )
-                    .await
-                    {
-                        Ok(()) => {}
-                        Err(Error::NotFound | Error::StalePreview) => {
-                            outcomes.push(erased(record, expected));
-                            break;
-                        }
-                        Err(error) => {
-                            receive_failure("replay_fence");
-                            return Err(error);
-                        }
-                    }
-                }
                 outcomes.push(IngestOutcome::Ack(receipt::replay_ack(&row, record)?));
                 continue;
             }
-            if let Some(existing_digest) = receipt::alias(&tx, &key, record.event_id())
+            if let Some(existing_digest) = receipt::alias(&tx, receipt_stream_id, record.event_id())
                 .await
                 .inspect_err(|_| receive_failure("event_alias_lookup"))?
             {
@@ -401,7 +425,7 @@ impl PgTier2Store {
                 .map_err(storage)
                 .inspect_err(|_| receive_failure("savepoint"))?;
             if let Some((a, b, reason)) = loss {
-                let conflict = receipt::has_data(&tx, &key, a, b)
+                let conflict = receipt::has_data(&tx, receipt_stream_id, a, b)
                     .await
                     .inspect_err(|_| receive_failure("loss_conflict"))?;
                 if conflict {
@@ -431,53 +455,70 @@ impl PgTier2Store {
                 .await
                 .map(Some),
                 Payload::Lifecycle(envelope) => {
-                    match super::super::fence::content_write(
-                        &tx,
-                        self.workspace.as_str(),
-                        &self.epoch,
-                        envelope.correlation.request_id.as_str(),
-                    )
-                    .await
+                    let live_stmt = tx
+                        .prepare_cached(
+                            "SELECT session_id,turn_id,session_scope,correlation,started_at_ms FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
+                        )
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("lifecycle_read"))?;
+                    let live = tx
+                        .query_one(
+                            &live_stmt,
+                            &[
+                                &self.workspace.as_str(),
+                                &self.epoch,
+                                &envelope.correlation.request_id.as_str(),
+                            ],
+                        )
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("lifecycle_read"))?;
+                    let session_scope: SessionScopeV1 =
+                        decode(&encode(&live.get::<_, String>(2))?)?;
+                    let provenance: CorrelationProvenance =
+                        decode(&encode(&live.get::<_, String>(3))?)?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|time| i64::try_from(time.as_millis()).ok())
+                        .ok_or(Error::Unavailable)?;
+                    let expires = live
+                        .get::<_, i64>(4)
+                        .checked_add(hiroute_observation::managed_text::RETENTION_MS)
+                        .ok_or(Error::Corrupt)?;
+                    if live.get::<_, String>(0) != envelope.correlation.conversation_id.as_str()
+                        || live.get::<_, String>(1) != envelope.correlation.turn_id.as_str()
+                        || session_scope != envelope.correlation.session_scope
+                        || provenance != envelope.correlation.correlation_provenance
+                        || expires <= now
                     {
-                        Ok(()) => {
-                            let live=tx.query_one("SELECT session_id,turn_id,session_scope,correlation,started_at_ms FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&self.workspace.as_str(),&self.epoch,&envelope.correlation.request_id.as_str()]).await.map_err(storage).inspect_err(|_| receive_failure("lifecycle_read"))?;
-                            let session_scope: SessionScopeV1 =
-                                decode(&encode(&live.get::<_, String>(2))?)?;
-                            let provenance: CorrelationProvenance =
-                                decode(&encode(&live.get::<_, String>(3))?)?;
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .ok()
-                                .and_then(|time| i64::try_from(time.as_millis()).ok())
-                                .ok_or(Error::Unavailable)?;
-                            let expires = live
-                                .get::<_, i64>(4)
-                                .checked_add(hiroute_observation::managed_text::RETENTION_MS)
-                                .ok_or(Error::Corrupt)?;
-                            if live.get::<_, String>(0)
-                                != envelope.correlation.conversation_id.as_str()
-                                || live.get::<_, String>(1) != envelope.correlation.turn_id.as_str()
-                                || session_scope != envelope.correlation.session_scope
-                                || provenance != envelope.correlation.correlation_provenance
-                                || expires <= now
-                            {
-                                Err(content::Failure::Reject(false, invalid_scope()))
-                            } else {
-                                tx.execute("INSERT INTO observation_tier2_lifecycle(workspace,control_epoch,request_id,producer_id,producer_epoch,stream_id,event_id,envelope) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",&[&self.workspace.as_str(),&self.epoch,&envelope.correlation.request_id.as_str(),&key.producer_id,&key.producer_epoch,&key.stream_id,&envelope.event_id.as_str(),&encode(envelope)?]).await.map_err(storage).inspect_err(|_| receive_failure("lifecycle_write"))?;
-                                Ok(None)
-                            }
-                        }
-                        Err(Error::NotFound) => Err(content::Failure::Reject(
-                            true,
-                            ObservationNackDetailV1::MissingPrerequisite {
-                                prerequisite_sequence: 1,
-                                prerequisite_event_id: None,
-                            },
-                        )),
-                        Err(Error::StalePreview) => {
-                            Err(content::Failure::Reject(false, invalid_scope()))
-                        }
-                        Err(error) => Err(content::Failure::Storage(error)),
+                        Err(content::Failure::Reject(false, invalid_scope()))
+                    } else {
+                        let insert_stmt = tx
+                            .prepare_cached(
+                                "INSERT INTO observation_tier2_lifecycle(workspace,control_epoch,request_id,producer_id,producer_epoch,stream_id,event_id,envelope) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                            )
+                            .await
+                            .map_err(storage)
+                            .inspect_err(|_| receive_failure("lifecycle_write"))?;
+                        tx.execute(
+                            &insert_stmt,
+                            &[
+                                &self.workspace.as_str(),
+                                &self.epoch,
+                                &envelope.correlation.request_id.as_str(),
+                                &key.producer_id,
+                                &key.producer_epoch,
+                                &key.stream_id,
+                                &envelope.event_id.as_str(),
+                                &encode(envelope)?,
+                            ],
+                        )
+                        .await
+                        .map_err(storage)
+                        .inspect_err(|_| receive_failure("lifecycle_write"))?;
+                        Ok(None)
                     }
                 }
                 Payload::Gap(_) => Ok(None),
@@ -552,7 +593,17 @@ impl PgTier2Store {
             let increment = i64::from(data_record);
             let mut params = key.params().to_vec();
             params.extend([&c as &(dyn ToSql + Sync), &sequence, &increment]);
-            tx.execute("UPDATE observation_tier2_stream SET contiguous=$7::text::numeric,accounted=$8::text::numeric,received=received+$9::bigint WHERE workspace=$1 AND control_epoch=$2 AND channel=$3 AND producer_id=$4 AND producer_epoch=$5 AND stream_id=$6",&params).await.map_err(storage).inspect_err(|_| receive_failure("checkpoint"))?;
+            let checkpoint_stmt = tx
+                .prepare_cached(
+                    "UPDATE observation_tier2_stream SET contiguous=$7::text::numeric,accounted=$8::text::numeric,received=received+$9::bigint WHERE workspace=$1 AND control_epoch=$2 AND channel=$3 AND producer_id=$4 AND producer_epoch=$5 AND stream_id=$6",
+                )
+                .await
+                .map_err(storage)
+                .inspect_err(|_| receive_failure("checkpoint"))?;
+            tx.execute(&checkpoint_stmt, &params)
+                .await
+                .map_err(storage)
+                .inspect_err(|_| receive_failure("checkpoint"))?;
             if loss.is_some() && key.channel == "conversation_content" {
                 capacity::clear_accounted(&tx, &key, &sequence)
                     .await
@@ -562,7 +613,17 @@ impl PgTier2Store {
             outcomes.push(IngestOutcome::Ack(ack));
         }
         if changed {
-            tx.execute("UPDATE observation_query_meta SET revision=revision+1 WHERE workspace=$1 AND control_epoch=$2",&[&self.workspace.as_str(),&self.epoch]).await.map_err(storage).inspect_err(|_| receive_failure("query_revision"))?;
+            let revision_stmt = tx
+                .prepare_cached(
+                    "UPDATE observation_query_meta SET revision=revision+1 WHERE workspace=$1 AND control_epoch=$2",
+                )
+                .await
+                .map_err(storage)
+                .inspect_err(|_| receive_failure("query_revision"))?;
+            tx.execute(&revision_stmt, &[&self.workspace.as_str(), &self.epoch])
+                .await
+                .map_err(storage)
+                .inspect_err(|_| receive_failure("query_revision"))?;
         }
         tx.commit()
             .await
@@ -577,7 +638,7 @@ fn receive_failure(stage: &'static str) {
 }
 
 pub(crate) async fn admit_authority(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     schema: &str,
     workspace: &str,
     epoch: &str,
@@ -586,7 +647,26 @@ pub(crate) async fn admit_authority(
     let v = authority.version();
     // Bundle rows/references are immutable to runtime. Lock only the serving
     // epoch and revocable material; a bundle row lock would require UPDATE.
-    let row=tx.query_opt(&format!("SELECT w.control_epoch,e.recovery_ready,m.revoked,m.fingerprint FROM \"{schema}\".gateway_sync_workspaces w JOIN \"{schema}\".gateway_control_epochs e ON e.workspace_id=w.workspace_id AND e.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_versions b ON b.workspace_id=w.workspace_id AND b.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_materials r ON r.workspace_id=b.workspace_id AND r.control_epoch=b.control_epoch AND r.bundle_revision=b.bundle_revision JOIN \"{schema}\".gateway_protected_materials m ON m.workspace_id=r.workspace_id AND m.kind=r.kind AND m.material_id=r.material_id AND m.generation=r.generation WHERE w.workspace_id=$1 AND b.control_epoch=$2 AND b.bundle_revision=$3::text::numeric AND b.bundle_sha256=$4 AND r.kind='hmac' AND r.material_id='workspace-hmac' AND r.generation=$5::text::numeric FOR SHARE OF w,e,m"),&[&workspace,&epoch,&v.bundle_revision.to_string(),&v.bundle_sha256,&authority.key_epoch().to_string()]).await.map_err(storage)?.ok_or(Error::Unavailable)?;
+    let stmt = tx
+        .prepare_cached(&format!(
+            "SELECT w.control_epoch,e.recovery_ready,m.revoked,m.fingerprint FROM \"{schema}\".gateway_sync_workspaces w JOIN \"{schema}\".gateway_control_epochs e ON e.workspace_id=w.workspace_id AND e.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_versions b ON b.workspace_id=w.workspace_id AND b.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_materials r ON r.workspace_id=b.workspace_id AND r.control_epoch=b.control_epoch AND r.bundle_revision=b.bundle_revision JOIN \"{schema}\".gateway_protected_materials m ON m.workspace_id=r.workspace_id AND m.kind=r.kind AND m.material_id=r.material_id AND m.generation=r.generation WHERE w.workspace_id=$1 AND b.control_epoch=$2 AND b.bundle_revision=$3::text::numeric AND b.bundle_sha256=$4 AND r.kind='hmac' AND r.material_id='workspace-hmac' AND r.generation=$5::text::numeric FOR SHARE OF w,e,m"
+        ))
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_opt(
+            &stmt,
+            &[
+                &workspace,
+                &epoch,
+                &v.bundle_revision.to_string(),
+                &v.bundle_sha256,
+                &authority.key_epoch().to_string(),
+            ],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or(Error::Unavailable)?;
     if row.get::<_, String>(0) != epoch
         || !row.get::<_, bool>(1)
         || row.get::<_, bool>(2)
@@ -597,14 +677,32 @@ pub(crate) async fn admit_authority(
     Ok(())
 }
 pub(in crate::observation_query) async fn admit_source(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     schema: &str,
     workspace: &str,
     epoch: &str,
     version: &BundleVersion,
 ) -> Result<(), Error> {
     // Exact bundle identity is read-only; w/e locks fence epoch replacement.
-    let row=tx.query_opt(&format!("SELECT w.control_epoch,e.recovery_ready FROM \"{schema}\".gateway_sync_workspaces w JOIN \"{schema}\".gateway_control_epochs e ON e.workspace_id=w.workspace_id AND e.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_versions b ON b.workspace_id=w.workspace_id AND b.control_epoch=w.control_epoch WHERE w.workspace_id=$1 AND b.control_epoch=$2 AND b.bundle_revision=$3::text::numeric AND b.bundle_sha256=$4 FOR SHARE OF w,e"),&[&workspace,&epoch,&version.bundle_revision.to_string(),&version.bundle_sha256]).await.map_err(storage)?.ok_or(Error::Unavailable)?;
+    let stmt = tx
+        .prepare_cached(&format!(
+            "SELECT w.control_epoch,e.recovery_ready FROM \"{schema}\".gateway_sync_workspaces w JOIN \"{schema}\".gateway_control_epochs e ON e.workspace_id=w.workspace_id AND e.control_epoch=w.control_epoch JOIN \"{schema}\".gateway_bundle_versions b ON b.workspace_id=w.workspace_id AND b.control_epoch=w.control_epoch WHERE w.workspace_id=$1 AND b.control_epoch=$2 AND b.bundle_revision=$3::text::numeric AND b.bundle_sha256=$4 FOR SHARE OF w,e"
+        ))
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_opt(
+            &stmt,
+            &[
+                &workspace,
+                &epoch,
+                &version.bundle_revision.to_string(),
+                &version.bundle_sha256,
+            ],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or(Error::Unavailable)?;
     if row.get::<_, String>(0) != epoch || !row.get::<_, bool>(1) {
         return Err(Error::Unauthorized);
     }

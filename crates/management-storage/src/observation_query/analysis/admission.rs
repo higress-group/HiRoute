@@ -158,7 +158,6 @@ pub(crate) const TABLES: &[(&str, &[&str])] = &[
             "control_epoch",
             "request_id",
             "queue_sequence",
-            "queued_ms",
         ],
     ),
     (

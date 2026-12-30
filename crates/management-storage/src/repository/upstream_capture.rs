@@ -63,14 +63,6 @@ impl PgControlRepository {
 
     /// A same-value write at the current revision is a no-op. The immediately
     /// preceding revision also succeeds if the requested change already landed.
-    pub fn set_upstream_capture_policy(
-        &self,
-        expected_revision: u64,
-        enabled: bool,
-    ) -> PortResult<UpstreamCapturePolicy> {
-        self.set_upstream_capture_policy_with_limits(expected_revision, enabled, None)
-    }
-
     pub fn set_upstream_capture_policy_with_limits(
         &self,
         expected_revision: u64,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use sha2::{Digest, Sha256};
 
 use crate::ports::{
@@ -23,6 +23,7 @@ const MAX_LOCAL_ENTRIES: usize = 4096;
 /// Dispatches pinned workspace/control epochs into independent shared authorities.
 pub struct RedisRuntimeStateStore {
     client: Arc<SharedRedis>,
+    recent: RwLock<Option<(String, Arc<NamespaceStore>)>>,
     namespaces: Mutex<VecDeque<(String, Arc<NamespaceStore>)>>,
     generation: Arc<AtomicU64>,
 }
@@ -31,16 +32,23 @@ impl RedisRuntimeStateStore {
     pub fn new(client: Arc<SharedRedis>) -> Self {
         Self {
             client,
+            recent: RwLock::new(None),
             namespaces: Mutex::new(VecDeque::new()),
             generation: Arc::new(AtomicU64::new(LOCAL_GENERATION)),
         }
     }
 
     fn store(&self, namespace: &str) -> Result<Arc<NamespaceStore>, RuntimeStateError> {
+        if let Some((name, store)) = self.recent.read().as_ref()
+            && name == namespace
+        {
+            return Ok(Arc::clone(store));
+        }
         let mut stores = self.namespaces.lock();
         if let Some(index) = stores.iter().position(|(name, _)| name == namespace) {
             let (name, store) = stores.remove(index).expect("matching namespace");
             stores.push_back((name, store.clone()));
+            *self.recent.write() = Some((namespace.to_owned(), Arc::clone(&store)));
             return Ok(store);
         }
         let store = Arc::new(NamespaceStore::new(
@@ -53,6 +61,7 @@ impl RedisRuntimeStateStore {
             oldest.local.lock().retired = true;
         }
         stores.push_back((namespace.to_owned(), store.clone()));
+        *self.recent.write() = Some((namespace.to_owned(), Arc::clone(&store)));
         Ok(store)
     }
 
@@ -216,6 +225,7 @@ struct NamespaceStore {
     namespace: String,
     script: RedisScript,
     local: Mutex<LocalState>,
+    redis_key_cache: RwLock<BTreeMap<RuntimeStateKey, Arc<[String; 3]>>>,
     generation: Arc<AtomicU64>,
 }
 
@@ -234,6 +244,7 @@ impl NamespaceStore {
             namespace: format!("{:x}", Sha256::digest(namespace.as_bytes())),
             script: RedisScript::new(redis::SCRIPT),
             local: Mutex::new(LocalState::default()),
+            redis_key_cache: RwLock::new(BTreeMap::new()),
             generation,
         })
     }
@@ -247,8 +258,7 @@ impl NamespaceStore {
             .map_err(|_| RuntimeStateError::Rejected)
     }
 
-    /// The three business keys are exposed for operational TTL inspection.
-    pub fn redis_keys(&self, key: &RuntimeStateKey) -> [String; 3] {
+    fn derive_redis_keys(&self, key: &RuntimeStateKey) -> [String; 3] {
         let mut digest = Sha256::new();
         match key {
             RuntimeStateKey::Binding { stable_binding_id } => {
@@ -279,6 +289,23 @@ impl NamespaceStore {
             format!("{stem}:cooldown"),
             format!("{stem}:lease"),
         ]
+    }
+
+    pub(super) fn redis_keys_cached(&self, key: &RuntimeStateKey) -> Arc<[String; 3]> {
+        if let Some(cached) = self.redis_key_cache.read().get(key) {
+            return Arc::clone(cached);
+        }
+        let derived = Arc::new(self.derive_redis_keys(key));
+        let mut cache = self.redis_key_cache.write();
+        if cache.len() >= MAX_LOCAL_ENTRIES && !cache.contains_key(key) {
+            cache.clear();
+        }
+        Arc::clone(cache.entry(key.clone()).or_insert(derived))
+    }
+
+    /// The three business keys are exposed for operational TTL inspection.
+    pub fn redis_keys(&self, key: &RuntimeStateKey) -> [String; 3] {
+        (*self.redis_keys_cached(key)).clone()
     }
 
     fn local_read(&self, key: &RuntimeStateKey) -> Result<RuntimeStateEntry, RuntimeStateError> {

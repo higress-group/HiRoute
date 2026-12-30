@@ -9,7 +9,7 @@
 | 镜像 | 必需内容 | 入口 |
 | --- | --- | --- |
 | `hiroute/management` | `hiroute-daemon` 的 `hirouted`、`hiroute`、`hiroute-management-db`、同提交的 Console 静态文件 | `/usr/local/bin/hirouted`，部署参数指定 `--role management` |
-| `hiroute/gateway` | `hiroute-gateway` 的 `hirouted` | 默认 `/usr/local/bin/hirouted`。既有本机部署可保留 `/usr/local/bin/hiroute-local-launch` |
+| `hiroute/gateway` | `hiroute-gateway` 的 `hirouted` | `/usr/local/bin/hirouted` |
 
 两个包的产物都叫 `target/release/hirouted`。配方按 Cargo 包分别构建，每次编译后立即保存到对应角色目录，
 并在打包前记录二进制 SHA-256。Cargo 使用各构建阶段工作区内的默认 `target/`。
@@ -40,7 +40,7 @@ Kubernetes ServiceAccount、TokenReview 和 TLS 仍由部署配置提供。参�
 
 从包含本工具和 [Dockerfile](../deploy/kubernetes/local-kind/images/Dockerfile) 的 checkout 执行。
 `--revision` 指向同一仓库中包含该配方的已提交候选。脚本通过 `git archive` 提取该提交，
-构建上下文只使用归档和明确提供的包装器代码。保留构建日志及基础镜像 digest。
+构建上下文只使用该归档。保留构建日志及基础镜像 digest。
 Node 22.19.0 与 Debian 基础标签以及 apt 仓库会变化，重新构建后使用新交付记录。
 
 ```sh
@@ -52,19 +52,12 @@ python3 scripts/enterprise_kind_images.py \
   --revision "$SOURCE_SHA" --platform "$PLATFORM" --output-dir "$IMAGE_OUTPUT"
 ```
 
-如果现有 Gateway Pod 的 `command` 缺省，且已核实旧镜像用 `hiroute-local-launch` 注入实际运行参数，
-在首次构建命令中加上 `--gateway-launcher "$APPROVED_GATEWAY_LAUNCHER"`。
-该变量指向由部署方从受信交付物确认的原包装器文件，仅包含可共享的启动代码。
-把端点、凭据和环境设置留在既有部署配置中。脚本逐字节打包该文件，核对摘要并保留入口，同时保留显式直接启动的能力。
-包装器必须能在隔离容器中转交 `--help`，最终以 PID 1 执行 `/usr/local/bin/hirouted`。
-复用包装器前确认其运行依赖及命令参数。缺少受信文件或离线探针失败时，暂停沿用包装器的升级并请部署方核实。
-
 ## 检查镜像，再交给集群
 
 构建成功后，目标目录中的 `images.json` 含顶层 `management`、`gateway`。
 每条记录含 `image`、`id`、`commit`、`arch` 和 `binary_sha256`。
 `id` 是当前 Docker daemon 的本地内容 ID。标签包含提交、架构及该 ID 的 SHA-256 部分。
-交付记录还包含入口、所有角色二进制的摘要、管理端 Console 文件摘要及适用的包装器摘要。
+交付记录还包含入口、所有角色二进制的摘要及管理端 Console 文件摘要。
 保存该文件供本机升级使用。目录中已有交付记录时，新一轮构建使用新的目录。
 
 ```sh
@@ -77,8 +70,7 @@ python3 scripts/enterprise_kind_images.py --preflight-only \
 独立 Gateway 的源码绑定来自同一份固定归档、构建记录、OCI revision 及二进制摘要。
 容器探针以 `10001:10001` 启动，使用只读根、禁用网络且不挂载生产卷。
 预检读取整份 Console 的文件并核对摘要，解析首页中的脚本、样式及 modulepreload 引用，并用候选 glibc
-的进程跟踪确认 Gateway 的 `--help` 来自 PID 1 的 `hirouted`。
-使用包装器时同时检查保留的入口和直接入口。实际 Pod 的运行参数仍须由部署方核对。
+的进程跟踪确认 Gateway 的 `--help` 来自 PID 1 的 `hirouted`。实际 Pod 的运行参数仍须由部署方核对。
 
 已有合格镜像可复用。先确认构建记录中的完整提交、平台、两个镜像的 ID 或 registry digest、四个程序和
 Console 的哈希，并核对受信的候选预检记录。如果保留了本工具生成的 `images.json`，用上述命令复核。

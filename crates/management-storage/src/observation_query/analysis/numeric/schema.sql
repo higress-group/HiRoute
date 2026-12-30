@@ -11,11 +11,9 @@ CREATE INDEX IF NOT EXISTS observation_query_numeric_gc ON observation_query_num
 CREATE TABLE IF NOT EXISTS observation_query_numeric_dirty (
  workspace text NOT NULL, control_epoch text NOT NULL, request_id text NOT NULL,
  queue_sequence bigint GENERATED ALWAYS AS IDENTITY,
- queued_ms bigint NOT NULL DEFAULT (floor(extract(epoch FROM clock_timestamp())*1000)::bigint),
  PRIMARY KEY(workspace,control_epoch,request_id),
  FOREIGN KEY(workspace,control_epoch,request_id) REFERENCES observation_query_request ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS observation_query_numeric_fifo ON observation_query_numeric_dirty(workspace,control_epoch,queued_ms,request_id);
 CREATE INDEX IF NOT EXISTS observation_query_numeric_target_fifo ON observation_query_numeric_dirty(workspace,control_epoch,queue_sequence,request_id);
 CREATE TABLE IF NOT EXISTS observation_query_numeric_progress (
  workspace text NOT NULL, control_epoch text NOT NULL,

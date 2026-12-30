@@ -67,7 +67,6 @@ impl PgObservationStore {
         self.bridge.run(None, move |pool| async move {
             let mut db = pool.get().await.map_err(storage)?;
             let tx = db.transaction().await.map_err(storage)?;
-            tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(storage)?;
             ingest::lock(&tx, &workspace, &epoch).await.map_err(storage)?;
             tx.execute("INSERT INTO observation_query_authority(workspace,control_epoch,fingerprint) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&workspace,&epoch,&fingerprint]).await.map_err(storage)?;
             let stored: String = tx.query_one("SELECT fingerprint FROM observation_query_authority WHERE workspace=$1 AND control_epoch=$2", &[&workspace,&epoch]).await.map_err(storage)?.get(0);
@@ -131,9 +130,6 @@ impl PgPool {
         if exists {
             schema::before_install(&tx, &self.config.schema).await?;
         }
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(PgError::database)?;
         tx.batch_execute(&format!(
             "SET LOCAL search_path=\"{}\",pg_catalog",
             self.config.schema

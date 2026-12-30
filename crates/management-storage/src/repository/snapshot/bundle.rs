@@ -118,29 +118,46 @@ async fn active_row<C: GenericClient + Sync>(
     schema: &str,
     workspace: &hiroute_domain::WorkspaceId,
     stamp: &SnapshotStamp,
-    include_ciphertext: bool,
 ) -> PortResult<Option<(u64, Row)>> {
     let Some(active) = stamp.active_bundle_revision else {
         return Ok(None);
     };
-    let encrypted_columns = if include_ciphertext {
-        ",nonce,ciphertext"
-    } else {
-        ""
-    };
-    let row = db.query_opt(&format!("SELECT publication_revision::text,publication_digest,configuration_digest,material_revision,bundle_sha256{encrypted_columns} FROM \"{schema}\".gateway_bundle_versions WHERE workspace_id=$1 AND control_epoch=$2 AND bundle_revision=$3::text::numeric"),&[&workspace.as_str(),&stamp.control_epoch,&active.to_string()]).await.map_err(database)?.ok_or_else(||corrupt("snapshot.bundle.active_missing"))?;
+    let row = db
+        .query_opt(
+            &format!(
+                "SELECT publication_revision::text,publication_digest,configuration_digest,material_revision,bundle_sha256,nonce,ciphertext FROM \"{schema}\".gateway_bundle_versions WHERE workspace_id=$1 AND control_epoch=$2 AND bundle_revision=$3::text::numeric"
+            ),
+            &[&workspace.as_str(), &stamp.control_epoch, &active.to_string()],
+        )
+        .await
+        .map_err(database)?
+        .ok_or_else(|| corrupt("snapshot.bundle.active_missing"))?;
     Ok(Some((active, row)))
 }
 
-pub(super) async fn read_active_meta_in<C: GenericClient + Sync>(
-    db: &C,
+pub(super) async fn read_active_meta_in(
+    tx: &deadpool_postgres::Transaction<'_>,
     schema: &str,
     workspace: &hiroute_domain::WorkspaceId,
     stamp: &SnapshotStamp,
 ) -> PortResult<Option<ActiveBundleMeta>> {
-    let Some((active, row)) = active_row(db, schema, workspace, stamp, false).await? else {
+    let Some(active) = stamp.active_bundle_revision else {
         return Ok(None);
     };
+    let stmt = tx
+        .prepare_cached(&format!(
+            "SELECT publication_revision::text,publication_digest,configuration_digest,material_revision,bundle_sha256 FROM \"{schema}\".gateway_bundle_versions WHERE workspace_id=$1 AND control_epoch=$2 AND bundle_revision=$3::text::numeric"
+        ))
+        .await
+        .map_err(database)?;
+    let row = tx
+        .query_opt(
+            &stmt,
+            &[&workspace.as_str(), &stamp.control_epoch, &active.to_string()],
+        )
+        .await
+        .map_err(database)?
+        .ok_or_else(|| corrupt("snapshot.bundle.active_missing"))?;
     ActiveBundleMeta::from_row(&row, workspace, stamp, active)
 }
 
@@ -204,7 +221,6 @@ pub(super) fn validate_components(
         || version.bundle_revision == 0
         // Reads already checked the authenticated full or reconstructed version in stored::Scope.
         || (publishing && version.bundle_sha256.as_slice() != manifest_sha256(manifest))
-        || manifest.worker_delegation_enabled
     {
         return Err(invalid("snapshot.bundle.identity"));
     }
@@ -295,15 +311,15 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
     workspace: &str,
     key: &SnapshotProtectionKey,
     manifest: &BundleManifest,
+    references: &BTreeSet<(String, String, u64)>,
 ) -> PortResult<()> {
-    let references = references(manifest);
     if references.is_empty() {
         return Ok(());
     }
     let mut kinds = Vec::with_capacity(references.len());
     let mut ids = Vec::with_capacity(references.len());
     let mut generations = Vec::with_capacity(references.len());
-    for (kind, id, generation) in &references {
+    for (kind, id, generation) in references {
         kinds.push(kind.as_str());
         ids.push(id.as_str());
         generations.push(generation.to_string());
@@ -325,7 +341,8 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
         )
         .await
         .map_err(database)?;
-    for ((kind, id, generation), row) in references.into_iter().zip(&rows) {
+    for ((kind, id, generation), row) in references.iter().zip(&rows) {
+        let generation = *generation;
         let revoked = field::<Option<bool>>(row, 5)?
             .ok_or_else(|| unavailable("snapshot.bundle.material_missing"))?;
         if revoked {
@@ -337,9 +354,9 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
         let raw = key.open(
             &state::material_aad(
                 workspace,
-                &id,
+                id.as_str(),
                 generation,
-                &kind,
+                kind.as_str(),
                 &reference,
                 &fingerprint,
                 cap,
@@ -347,7 +364,7 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
             &field::<Vec<u8>>(row, 2)?,
             &field::<Vec<u8>>(row, 3)?,
         )?;
-        if kind == "hmac" {
+        if kind.as_str() == "hmac" {
             let supplied = [
                 manifest.write_hmac_key.as_ref(),
                 manifest.previous_read_hmac_key.as_ref(),
@@ -366,7 +383,7 @@ pub(super) async fn verify_references<C: GenericClient + Sync>(
             for supplied in manifest
                 .credentials
                 .iter()
-                .filter(|value| value.key_id == id && value.generation == generation)
+                .filter(|value| value.key_id == *id && value.generation == generation)
             {
                 if supplied.authorization_value.as_slice() != raw.expose()
                     && supplied.authorization_value.as_slice() != bearer.as_slice()
@@ -401,6 +418,7 @@ impl PgGatewaySnapshots {
         let schema = self.repository.schema().to_owned();
         let workspace = self.workspace().clone();
         let key = self.protection.clone();
+        let verified_active_meta = self.verified_active_meta.clone();
         Self::check_delivery_size(manifest)?;
         let stamp = stamp.clone();
         let manifest = manifest.clone();
@@ -430,16 +448,71 @@ impl PgGatewaySnapshots {
             validate_components(&manifest,&context,true)?;
             let version=manifest.version.as_ref().ok_or_else(||invalid("snapshot.bundle.version"))?;
             if stamp.active_bundle_revision.unwrap_or(0).checked_add(1)!=Some(version.bundle_revision){return Err(conflict("snapshot.bundle.revision"));}
-            verify_references(&tx,&schema,workspace.as_str(),&key,&manifest).await?;
+            let refs = references(&manifest);
+            verify_references(&tx,&schema,workspace.as_str(),&key,&manifest,&refs).await?;
             let configuration_digest=CanonicalDigest::of(&stamp.configuration).map_err(|_|invalid("snapshot.bundle.configuration_digest"))?;
             let (nonce,ciphertext)=stored::Scope {
                 schema: &schema, key: &key, publication: stamp.publication_digest.as_str(),
                 configuration: configuration_digest.as_str(), material: stamp.material_revision,
             }.seal(&tx,version,&manifest).await?;
-            tx.execute(&format!("INSERT INTO \"{schema}\".gateway_bundle_versions(workspace_id,control_epoch,bundle_revision,publication_revision,publication_digest,configuration_revision,configuration_digest,material_revision,bundle_sha256,nonce,ciphertext) VALUES($1,$2,$3::text::numeric,$4::text::numeric,$5,$6,$7,$8,$9,$10,$11)"),&[&workspace.as_str(),&stamp.control_epoch,&version.bundle_revision.to_string(),&stamp.publication_revision.get().to_string(),&stamp.publication_digest.as_str(),&revision(stamp.configuration.target)?,&configuration_digest.as_str(),&revision(stamp.material_revision)?,&version.bundle_sha256,&nonce,&ciphertext]).await.map_err(database)?;
-            for (kind,id,generation) in references(&manifest){tx.execute(&format!("INSERT INTO \"{schema}\".gateway_bundle_materials(workspace_id,control_epoch,bundle_revision,kind,material_id,generation) VALUES($1,$2,$3::text::numeric,$4,$5,$6::text::numeric)"),&[&workspace.as_str(),&stamp.control_epoch,&version.bundle_revision.to_string(),&kind,&id,&generation.to_string()]).await.map_err(database)?;}
-            tx.execute(&format!("UPDATE \"{schema}\".gateway_sync_workspaces SET active_bundle_revision=$2::text::numeric WHERE workspace_id=$1"),&[&workspace.as_str(),&version.bundle_revision.to_string()]).await.map_err(database)?;
-            tx.commit().await.map_err(database)?;Ok(version.clone())
+            let version_stmt = tx
+                .prepare_cached(&format!(
+                    "INSERT INTO \"{schema}\".gateway_bundle_versions(workspace_id,control_epoch,bundle_revision,publication_revision,publication_digest,configuration_revision,configuration_digest,material_revision,bundle_sha256,nonce,ciphertext) VALUES($1,$2,$3::text::numeric,$4::text::numeric,$5,$6,$7,$8,$9,$10,$11)"
+                ))
+                .await
+                .map_err(database)?;
+            tx.execute(&version_stmt,&[&workspace.as_str(),&stamp.control_epoch,&version.bundle_revision.to_string(),&stamp.publication_revision.get().to_string(),&stamp.publication_digest.as_str(),&revision(stamp.configuration.target)?,&configuration_digest.as_str(),&revision(stamp.material_revision)?,&version.bundle_sha256,&nonce,&ciphertext]).await.map_err(database)?;
+            if !refs.is_empty() {
+                let mut kinds = Vec::with_capacity(refs.len());
+                let mut ids = Vec::with_capacity(refs.len());
+                let mut generations = Vec::with_capacity(refs.len());
+                for (kind, id, generation) in &refs {
+                    kinds.push(kind.as_str());
+                    ids.push(id.as_str());
+                    generations.push(generation.to_string());
+                }
+                let materials_stmt = tx
+                    .prepare_cached(&format!(
+                        "INSERT INTO \"{schema}\".gateway_bundle_materials(workspace_id,control_epoch,bundle_revision,kind,material_id,generation) \
+                         SELECT $1,$2,$3::text::numeric,r.kind,r.material_id,r.generation::numeric \
+                         FROM unnest($4::text[],$5::text[],$6::text[]) AS r(kind,material_id,generation)"
+                    ))
+                    .await
+                    .map_err(database)?;
+                tx.execute(
+                    &materials_stmt,
+                    &[
+                        &workspace.as_str(),
+                        &stamp.control_epoch,
+                        &version.bundle_revision.to_string(),
+                        &kinds,
+                        &ids,
+                        &generations,
+                    ],
+                )
+                .await
+                .map_err(database)?;
+            }
+            let head_stmt = tx
+                .prepare_cached(&format!(
+                    "UPDATE \"{schema}\".gateway_sync_workspaces SET active_bundle_revision=$2::text::numeric WHERE workspace_id=$1"
+                ))
+                .await
+                .map_err(database)?;
+            tx.execute(&head_stmt,&[&workspace.as_str(),&version.bundle_revision.to_string()]).await.map_err(database)?;
+            tx.commit().await.map_err(database)?;
+            let mut published_stamp = stamp;
+            published_stamp.active_bundle_revision = Some(version.bundle_revision);
+            let verified = sync::VerifiedActiveMeta::from_manifest(
+                &manifest,
+                version.clone(),
+                &published_stamp,
+                configuration_digest,
+            );
+            if let Ok(mut cached) = verified_active_meta.lock() {
+                *cached = verified;
+            }
+            Ok(version.clone())
         })
     }
 
@@ -463,11 +536,16 @@ impl PgGatewaySnapshots {
             tx.commit().await.map_err(database)?;
             Ok(result)
         });
-        // A failed full read invalidates any earlier verification in this process.
-        if !matches!(&result, Ok(Some(_)))
-            && let Ok(mut cached) = self.verified_active_meta.lock()
-        {
-            *cached = None;
+        // Update or invalidate process-local verification proof from this full PG read.
+        if let Ok(mut cached) = self.verified_active_meta.lock() {
+            *cached = match &result {
+                Ok(Some(bundle)) => bundle
+                    .manifest
+                    .version
+                    .clone()
+                    .and_then(|version| sync::VerifiedActiveMeta::from_verified(bundle, version)),
+                _ => None,
+            };
         }
         result
     }
@@ -480,7 +558,7 @@ pub(super) async fn read_active_in<C: GenericClient + Sync>(
     key: &SnapshotProtectionKey,
     context: SnapshotReadContext,
 ) -> PortResult<Option<FrozenGatewayBundle>> {
-    let Some((active, row)) = active_row(db, schema, workspace, &context.stamp, true).await? else {
+    let Some((active, row)) = active_row(db, schema, workspace, &context.stamp).await? else {
         return Ok(None);
     };
     let Some(meta) = ActiveBundleMeta::from_row(&row, workspace, &context.stamp, active)? else {
@@ -513,10 +591,11 @@ pub(super) async fn read_active_in<C: GenericClient + Sync>(
             ))
         })
         .collect::<PortResult<BTreeSet<_>>>()?;
-    if linked != references(&manifest) {
+    let expected_refs = references(&manifest);
+    if linked != expected_refs {
         return Err(corrupt("snapshot.bundle.reference_closure"));
     }
-    verify_references(db, schema, workspace.as_str(), key, &manifest).await?;
+    verify_references(db, schema, workspace.as_str(), key, &manifest, &expected_refs).await?;
     Ok(Some(FrozenGatewayBundle {
         manifest,
         publication_revision: meta.publication_revision,

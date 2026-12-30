@@ -40,7 +40,7 @@ impl SharedRedis {
                 multiplexed,
                 failed: AtomicBool::new(false),
             });
-            *self.connection.lock() = Some(connection.clone());
+            *self.connection.write() = Some(connection.clone());
             let mut state = self.state.lock();
             state.connections = state.connections.saturating_add(1);
             Ok(connection)
@@ -57,7 +57,7 @@ impl SharedRedis {
 
     fn current_connection(&self) -> Option<Arc<Connection>> {
         self.connection
-            .lock()
+            .read()
             .as_ref()
             .filter(|connection| !connection.failed.load(Ordering::Acquire))
             .cloned()
@@ -65,7 +65,7 @@ impl SharedRedis {
 
     pub(super) fn invalidate(&self, connection: &Arc<Connection>) {
         connection.failed.store(true, Ordering::Release);
-        let mut current = self.connection.lock();
+        let mut current = self.connection.write();
         if current
             .as_ref()
             .is_some_and(|value| Arc::ptr_eq(value, connection))

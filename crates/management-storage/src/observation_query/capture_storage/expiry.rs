@@ -69,9 +69,8 @@ pub(crate) async fn cleanup(
         )
         .await
         .map_err(storage)?;
-        for id in &ids {
-            super::super::content_state::request(tx, workspace, epoch, id).await?;
-        }
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        super::super::content_state::requests(tx, workspace, epoch, &id_refs).await?;
         tx.execute(
             "UPDATE observation_query_meta SET revision=revision+1,visibility=visibility+1
              WHERE workspace=$1 AND control_epoch=$2",

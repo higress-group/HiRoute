@@ -3,14 +3,13 @@
 #[path = "upstream_capture/scheduler.rs"]
 mod scheduler;
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use hiroute_control_protocol::{
     tier2::v1::{CompactWireBodyV1, CompactWireCaptureV1},
-    upstream_capture::{LEGACY_BODY_BYTES, UpstreamCaptureLimits, encode_compact_upload},
+    upstream_capture::{UpstreamCaptureLimits, encode_compact_upload},
     v1::{BundleVersion, InstanceIdentity},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -247,20 +246,15 @@ enum Payload {
 }
 
 impl Payload {
-    fn encode(&mut self) -> Option<Cow<'_, [u8]>> {
-        if let Self::Captured(capture) = self
-            && (capture.request.bytes.len() > LEGACY_BODY_BYTES
-                || capture.response.bytes.len() > LEGACY_BODY_BYTES)
-        {
+    fn encode(&mut self) -> &[u8] {
+        if let Self::Captured(capture) = self {
             // The compact envelope replaces the original allocations. Its
             // framing fits within the submission's fixed metadata charge.
             *self = Self::Compact(encode_compact_capture(capture));
         }
         match self {
-            // Byte-array JSON can expand beyond the held credit. Reproduce the
-            // same bytes from the frozen capture for the current RPC only.
-            Self::Captured(capture) => serde_json::to_vec(capture).ok().map(Cow::Owned),
-            Self::Compact(payload) => Some(Cow::Borrowed(payload)),
+            Self::Compact(payload) => payload,
+            Self::Captured(_) => unreachable!("encoded above"),
         }
     }
 }
@@ -289,7 +283,7 @@ mod tests {
     use super::*;
     use crate::runtime::wire_capture::CapturedBody;
     use hiroute_control_protocol::upstream_capture::{
-        LEGACY_UPLOAD_SCHEMA, MAX_UPLOAD_BYTES, decode_compact_upload,
+        LEGACY_BODY_BYTES, LEGACY_UPLOAD_SCHEMA, MAX_UPLOAD_BYTES, decode_compact_upload,
     };
 
     pub(super) fn capture(bytes: usize) -> CompletedCapture {
@@ -318,16 +312,17 @@ mod tests {
         let wide = capture(max_body);
         assert!(serde_json::to_vec(&wide).unwrap().len() > MAX_UPLOAD_BYTES);
         let mut wide = Payload::Captured(wide);
-        let payload = wide.encode().unwrap();
+        let payload = wide.encode();
         assert!(payload.len() < MAX_UPLOAD_BYTES);
-        let paired = decode_compact_upload(&payload).unwrap().unwrap();
+        let paired = decode_compact_upload(payload).unwrap().unwrap();
         assert_eq!(paired.request.unwrap().bytes, vec![255; max_body]);
         assert_eq!(paired.response.unwrap().bytes, vec![255; max_body]);
         assert_eq!(paired.response_status, Some(200));
-        let mut legacy = Payload::Captured(capture(LEGACY_BODY_BYTES));
-        let legacy = legacy.encode().unwrap();
-        assert!(decode_compact_upload(&legacy).is_none());
-        assert_eq!(legacy[0], b'{');
+        let mut small = Payload::Captured(capture(LEGACY_BODY_BYTES));
+        let small = small.encode();
+        let small_paired = decode_compact_upload(small).unwrap().unwrap();
+        assert_eq!(small_paired.request.unwrap().bytes, vec![255; LEGACY_BODY_BYTES]);
+        assert_eq!(small_paired.response.unwrap().bytes, vec![255; LEGACY_BODY_BYTES]);
     }
 
     #[test]

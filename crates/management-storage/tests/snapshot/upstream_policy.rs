@@ -25,7 +25,11 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
     assert!(!default.enabled);
     assert_eq!(default.revision, 0);
     assert_eq!(default.limits, UpstreamCaptureLimits::default());
-    assert!(repository.set_upstream_capture_policy(0, true).is_err());
+    assert!(
+        repository
+            .set_upstream_capture_policy_with_limits(0, true, None)
+            .is_err()
+    );
     let epoch = store.initialize_workspace().unwrap();
     commit_initial_configuration(&repository, "upstream-configuration", "upstream-source");
     let active = publication(&workspace, 1);
@@ -34,7 +38,9 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
         .mark_publication_active(&workspace, active.publication_revision, &active.digest)
         .unwrap();
     assert_eq!(
-        repository.set_upstream_capture_policy(0, false).unwrap(),
+        repository
+            .set_upstream_capture_policy_with_limits(0, false, None)
+            .unwrap(),
         default
     );
     let old = publish(&store, 1_000);
@@ -42,16 +48,20 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
     store.sync_reply(&req, "pod-uid", 1_100, 2_000, 2).unwrap();
     req.confirmed_version = Some(old);
 
-    let enabled = repository.set_upstream_capture_policy(0, true).unwrap();
+    let enabled = repository
+        .set_upstream_capture_policy_with_limits(0, true, None)
+        .unwrap();
     assert!(enabled.enabled);
     assert_eq!(enabled.revision, 1);
     assert_eq!(
-        repository.set_upstream_capture_policy(0, true).unwrap(),
+        repository
+            .set_upstream_capture_policy_with_limits(0, true, None)
+            .unwrap(),
         enabled
     );
     assert_eq!(
         repository
-            .set_upstream_capture_policy(0, false)
+            .set_upstream_capture_policy_with_limits(0, false, None)
             .unwrap_err()
             .code,
         PortErrorCode::Conflict
@@ -122,7 +132,9 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
         Some(Configuration::Unchanged(_))
     ));
 
-    let disabled = repository.set_upstream_capture_policy(2, false).unwrap();
+    let disabled = repository
+        .set_upstream_capture_policy_with_limits(2, false, None)
+        .unwrap();
     assert!(!disabled.enabled);
     assert_eq!(disabled.revision, 3);
     assert_eq!(
@@ -141,7 +153,9 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
     assert_eq!(manifest.managed_content_capture_enabled, Some(true));
 
     // An operator's previous-epoch enable cannot authorize a restored epoch.
-    repository.set_upstream_capture_policy(3, true).unwrap();
+    repository
+        .set_upstream_capture_policy_with_limits(3, true, None)
+        .unwrap();
     fixture.operator_sql(&format!(
         "BEGIN; INSERT INTO hiroute.gateway_control_epochs \
          (workspace_id,control_epoch,previous_control_epoch,recovery_id) \
@@ -151,7 +165,11 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
          WHERE workspace_id='{workspace}'; COMMIT;"
     ));
     assert!(!repository.upstream_capture_policy().unwrap().enabled);
-    assert!(repository.set_upstream_capture_policy(4, true).is_err());
+    assert!(
+        repository
+            .set_upstream_capture_policy_with_limits(4, true, None)
+            .is_err()
+    );
     fixture.operator_sql(&format!(
         "UPDATE hiroute.gateway_control_epochs SET recovery_ready=true \
          WHERE workspace_id='{workspace}' AND control_epoch='upstream-restored';"
@@ -163,7 +181,9 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
             .stamp
             .upstream_capture_enabled
     );
-    let reenabled = repository.set_upstream_capture_policy(4, true).unwrap();
+    let reenabled = repository
+        .set_upstream_capture_policy_with_limits(4, true, None)
+        .unwrap();
     assert!(reenabled.enabled);
     assert_eq!(reenabled.revision, 5);
 }

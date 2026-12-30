@@ -190,12 +190,14 @@ impl Request<'_> {
             ],
         )
         .await?;
-        tx.execute(
-            "UPDATE observation_query_legacy_session SET updated_at_ms=GREATEST(updated_at_ms,$4)
+        let session_stmt = tx
+            .prepare_cached(
+                "UPDATE observation_query_legacy_session SET updated_at_ms=GREATEST(updated_at_ms,$4)
              WHERE workspace=$1 AND control_epoch=$2 AND session_id=$3",
-            &[&ws, &epoch, &self.session, &self.updated],
-        )
-        .await?;
+            )
+            .await?;
+        tx.execute(&session_stmt, &[&ws, &epoch, &self.session, &self.updated])
+            .await?;
         Ok(())
     }
 }

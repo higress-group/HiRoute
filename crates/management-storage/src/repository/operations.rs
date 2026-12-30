@@ -4,12 +4,8 @@ use hiroute_domain::*;
 pub(super) async fn durable_transaction(
     client: &mut deadpool_postgres::Client,
 ) -> PortResult<deadpool_postgres::Transaction<'_>> {
-    let tx = client.transaction().await.map_err(database)?;
-    // Acknowledged control writes must be durable before dependent effects run.
-    tx.batch_execute("SET LOCAL synchronous_commit = on")
-        .await
-        .map_err(database)?;
-    Ok(tx)
+    // PgPool configures synchronous_commit=on at connection startup.
+    client.transaction().await.map_err(database)
 }
 
 impl ControlRepositoryPort for PgControlRepository {

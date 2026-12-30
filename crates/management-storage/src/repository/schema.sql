@@ -2,12 +2,6 @@ CREATE TABLE IF NOT EXISTS {schema}.workspace_revision_heads (
     workspace_id text PRIMARY KEY,
     revision bigint NOT NULL DEFAULT 0 CHECK(revision>=0)
 );
-CREATE TABLE IF NOT EXISTS {schema}.dependency_revisions (
-    workspace_id text NOT NULL REFERENCES {schema}.workspace_revision_heads(workspace_id),
-    dependency_key text NOT NULL,
-    revision bigint NOT NULL CHECK(revision>=0),
-    PRIMARY KEY(workspace_id,dependency_key)
-);
 CREATE TABLE IF NOT EXISTS {schema}.operations (
     operation_id text PRIMARY KEY,
     workspace_id text NOT NULL REFERENCES {schema}.workspace_revision_heads(workspace_id),

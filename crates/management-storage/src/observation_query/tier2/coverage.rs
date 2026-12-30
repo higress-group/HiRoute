@@ -95,9 +95,8 @@ pub(super) async fn add_gap(
             .into_iter()
             .map(|row| row.get::<_, String>(0))
             .collect::<std::collections::BTreeSet<_>>();
-        for request in requests {
-            super::super::content_state::request(tx, &key.workspace, &key.epoch, &request).await?;
-        }
+        let req_refs: Vec<&str> = requests.iter().map(String::as_str).collect();
+        super::super::content_state::requests(tx, &key.workspace, &key.epoch, &req_refs).await?;
     }
     Ok(())
 }
@@ -207,18 +206,156 @@ impl PgObservationStore {
             let current=tx.query_opt("SELECT w.control_epoch,e.recovery_ready FROM gateway_sync_workspaces w JOIN gateway_control_epochs e USING(workspace_id,control_epoch) WHERE w.workspace_id=$1",&[&workspace.as_str()]).await.map_err(storage)?.ok_or(Error::Unauthorized)?;
             if current.get::<_,String>(0)!=epoch || !current.get::<_,bool>(1) {return Err(Error::Unauthorized);}
             let rows=tx.query("SELECT channel,producer_id,producer_epoch,stream_id,received::text,contiguous::text,accounted::text FROM observation_tier2_stream WHERE workspace=$1 AND control_epoch=$2 ORDER BY channel,producer_id,producer_epoch,stream_id LIMIT $3",&[&workspace.as_str(),&epoch,&(i64::from(limit)+1)]).await.map_err(storage)?;
-            let truncated=rows.len()>usize::from(limit);let mut streams=Vec::new();
-            for row in rows.into_iter().take(usize::from(limit)) {
-                reader.check(now,false,false)?;
-                let key=StreamKey{workspace:workspace.to_string(),epoch:epoch.clone(),channel:row.get(0),producer_id:row.get(1),producer_epoch:row.get(2),stream_id:row.get(3)};
-                let gaps=tx.query(&format!("SELECT first_sequence::text,last_sequence::text,known_loss,reason FROM observation_tier2_gap WHERE {MATCH} ORDER BY first_sequence LIMIT 201"),&key.params()).await.map_err(storage)?;
-                let totals=tx.query_one(&format!("SELECT COALESCE(sum(CASE WHEN known_loss THEN last_sequence-first_sequence+1 ELSE 0 END),0)::text,COALESCE(bool_or(NOT known_loss),false) FROM observation_tier2_gap WHERE {MATCH}"),&key.params()).await.map_err(storage)?;
-                let loss=numeric(&totals.get::<_,String>(0))?;let tail=tx.query_opt(&format!("SELECT cause FROM observation_tier2_tail WHERE {MATCH}"),&key.params()).await.map_err(storage)?;let uncertain_tail_cause=tail.map(|row|decode::<Tier2TailCause>(&row.get::<_,String>(0))).transpose()?;let uncertain_tail=uncertain_tail_cause.is_some();let unknown=totals.get::<_,bool>(1)||uncertain_tail;
-                let gaps_truncated=gaps.len()>200;let mut ranges=Vec::new();
-                for gap in gaps.into_iter().take(200){ranges.push(Tier2GapRangeV1{first_sequence:numeric(&gap.get::<_,String>(0))?,last_sequence:numeric(&gap.get::<_,String>(1))?,known_loss:gap.get(2),reason:gap.get(3)});}
-                let received=numeric(&row.get::<_,String>(4))?;let denominator=received.checked_add(loss).ok_or(Error::Corrupt)?;
-                let channel=match key.channel.as_str(){"conversation_content"=>Tier2Channel::ConversationContent,"lifecycle"=>Tier2Channel::Lifecycle,_=>return Err(Error::Corrupt)};
-                streams.push(Tier2StreamCoverageV1{channel,producer_id:key.producer_id,producer_epoch:key.producer_epoch,stream_id:key.stream_id,received_records:received,declared_lost_records:loss,highest_contiguous_sequence:numeric(&row.get::<_,String>(5))?,highest_accounted_sequence:numeric(&row.get::<_,String>(6))?,uncertain_tail,uncertain_tail_cause,coverage_ratio:(!unknown&&denominator>0).then_some(received as f64/denominator.max(1) as f64),state:if unknown||denominator==0{"unknown"}else if loss>0{"partial"}else{"complete"}.into(),gaps:ranges,gaps_truncated});
+            let truncated=rows.len()>usize::from(limit);
+            let page: Vec<_> = rows.into_iter().take(usize::from(limit)).collect();
+            let mut streams = Vec::with_capacity(page.len());
+            if !page.is_empty() {
+                let mut channels: Vec<&str> = Vec::with_capacity(page.len());
+                let mut producer_ids: Vec<&str> = Vec::with_capacity(page.len());
+                let mut producer_epochs: Vec<&str> = Vec::with_capacity(page.len());
+                let mut stream_ids: Vec<&str> = Vec::with_capacity(page.len());
+                for row in &page {
+                    channels.push(row.get(0));
+                    producer_ids.push(row.get(1));
+                    producer_epochs.push(row.get(2));
+                    stream_ids.push(row.get(3));
+                }
+                let gap_stmt = tx
+                    .prepare_cached(
+                        "SELECT idx, first_sequence::text, last_sequence::text, known_loss, reason,
+                                total_loss::text, has_unknown
+                         FROM (
+                             SELECT k.ord AS idx,
+                                    g.first_sequence, g.last_sequence, g.known_loss, g.reason,
+                                    ROW_NUMBER() OVER (PARTITION BY k.ord ORDER BY g.first_sequence) AS rn,
+                                    SUM(CASE WHEN g.known_loss THEN g.last_sequence - g.first_sequence + 1 ELSE 0 END)
+                                        OVER (PARTITION BY k.ord) AS total_loss,
+                                    BOOL_OR(NOT g.known_loss) OVER (PARTITION BY k.ord) AS has_unknown
+                             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY
+                                  AS k(channel, producer_id, producer_epoch, stream_id, ord)
+                             JOIN observation_tier2_gap g
+                               ON g.workspace=$1 AND g.control_epoch=$2
+                              AND g.channel=k.channel AND g.producer_id=k.producer_id
+                              AND g.producer_epoch=k.producer_epoch AND g.stream_id=k.stream_id
+                         ) ranked
+                         WHERE rn <= 201
+                         ORDER BY idx, rn",
+                    )
+                    .await
+                    .map_err(storage)?;
+                let gap_rows = tx
+                    .query(
+                        &gap_stmt,
+                        &[
+                            &workspace.as_str(),
+                            &epoch,
+                            &channels,
+                            &producer_ids,
+                            &producer_epochs,
+                            &stream_ids,
+                        ],
+                    )
+                    .await
+                    .map_err(storage)?;
+                let mut gaps_by_idx: std::collections::BTreeMap<i64, (u64, bool, Vec<Tier2GapRangeV1>)> =
+                    std::collections::BTreeMap::new();
+                for gap in gap_rows {
+                    let idx: i64 = gap.get(0);
+                    let entry = match gaps_by_idx.entry(idx) {
+                        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(e) => e.insert((
+                            numeric(&gap.get::<_, String>(5))?,
+                            gap.get(6),
+                            Vec::new(),
+                        )),
+                    };
+                    entry.2.push(Tier2GapRangeV1 {
+                        first_sequence: numeric(&gap.get::<_, String>(1))?,
+                        last_sequence: numeric(&gap.get::<_, String>(2))?,
+                        known_loss: gap.get(3),
+                        reason: gap.get(4),
+                    });
+                }
+                let tail_stmt = tx
+                    .prepare_cached(
+                        "SELECT k.ord, t.cause
+                         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY
+                              AS k(channel, producer_id, producer_epoch, stream_id, ord)
+                         JOIN observation_tier2_tail t
+                           ON t.workspace=$1 AND t.control_epoch=$2
+                          AND t.channel=k.channel AND t.producer_id=k.producer_id
+                          AND t.producer_epoch=k.producer_epoch AND t.stream_id=k.stream_id",
+                    )
+                    .await
+                    .map_err(storage)?;
+                let tail_rows = tx
+                    .query(
+                        &tail_stmt,
+                        &[
+                            &workspace.as_str(),
+                            &epoch,
+                            &channels,
+                            &producer_ids,
+                            &producer_epochs,
+                            &stream_ids,
+                        ],
+                    )
+                    .await
+                    .map_err(storage)?;
+                let mut tails_by_idx: std::collections::BTreeMap<i64, String> =
+                    std::collections::BTreeMap::new();
+                for tail in tail_rows {
+                    tails_by_idx.insert(tail.get(0), tail.get(1));
+                }
+                for (i, row) in page.into_iter().enumerate() {
+                    reader.check(now, false, false)?;
+                    let idx = i64::try_from(i + 1).map_err(storage)?;
+                    let channel_str: String = row.get(0);
+                    let producer_id: String = row.get(1);
+                    let producer_epoch: String = row.get(2);
+                    let stream_id: String = row.get(3);
+                    let (loss, gap_unknown, mut ranges) =
+                        gaps_by_idx.remove(&idx).unwrap_or((0, false, Vec::new()));
+                    let gaps_truncated = ranges.len() > 200;
+                    ranges.truncate(200);
+                    let uncertain_tail_cause = tails_by_idx
+                        .remove(&idx)
+                        .map(|cause| decode::<Tier2TailCause>(&cause))
+                        .transpose()?;
+                    let uncertain_tail = uncertain_tail_cause.is_some();
+                    let unknown = gap_unknown || uncertain_tail;
+                    let received = numeric(&row.get::<_, String>(4))?;
+                    let denominator = received.checked_add(loss).ok_or(Error::Corrupt)?;
+                    let channel = match channel_str.as_str() {
+                        "conversation_content" => Tier2Channel::ConversationContent,
+                        "lifecycle" => Tier2Channel::Lifecycle,
+                        _ => return Err(Error::Corrupt),
+                    };
+                    streams.push(Tier2StreamCoverageV1 {
+                        channel,
+                        producer_id,
+                        producer_epoch,
+                        stream_id,
+                        received_records: received,
+                        declared_lost_records: loss,
+                        highest_contiguous_sequence: numeric(&row.get::<_, String>(5))?,
+                        highest_accounted_sequence: numeric(&row.get::<_, String>(6))?,
+                        uncertain_tail,
+                        uncertain_tail_cause,
+                        coverage_ratio: (!unknown && denominator > 0)
+                            .then_some(received as f64 / denominator.max(1) as f64),
+                        state: if unknown || denominator == 0 {
+                            "unknown"
+                        } else if loss > 0 {
+                            "partial"
+                        } else {
+                            "complete"
+                        }
+                        .into(),
+                        gaps: ranges,
+                        gaps_truncated,
+                    });
+                }
             }
             Ok(Tier2CoverageReportV1{schema:"hiroute.observation.tier2-coverage/v1".into(),coverage_scope:"accounted_prefix".into(),workspace_id:workspace,control_epoch:epoch,streams,truncated})
         })

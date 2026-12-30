@@ -109,7 +109,40 @@ pub(super) async fn page(
     if sequence > state.deletion_head || sequence > delivered {
         return Err(conflict("snapshot.deletion.unoffered_cursor"));
     }
-    let rows=db.query(&format!("SELECT sequence::text,session_id,session_generation::text,operation_id FROM \"{schema}\".gateway_deletion_barriers WHERE workspace_id=$1 AND control_epoch=$2 AND sequence>$3::text::numeric AND sequence<=$4::text::numeric ORDER BY sequence LIMIT $5"),&[&workspace,&state.epoch,&sequence.to_string(),&state.deletion_head.to_string(),&(i64::from(page_size)+1)]).await.map_err(database)?;
+    if sequence == state.deletion_head {
+        return Ok(DeletionPage {
+            after: requested.cloned(),
+            barriers: Vec::new(),
+            next: Some(DeletionCursor {
+                control_epoch: state.epoch.clone(),
+                sequence,
+            }),
+            has_more: false,
+            reset_required: false,
+        });
+    }
+    let stmt = db
+        .prepare_cached(&format!(
+            "SELECT sequence::text,session_id,session_generation::text,operation_id \
+             FROM \"{schema}\".gateway_deletion_barriers \
+             WHERE workspace_id=$1 AND control_epoch=$2 AND sequence>$3::text::numeric \
+               AND sequence<=$4::text::numeric ORDER BY sequence LIMIT $5"
+        ))
+        .await
+        .map_err(database)?;
+    let rows = db
+        .query(
+            &stmt,
+            &[
+                &workspace,
+                &state.epoch,
+                &sequence.to_string(),
+                &state.deletion_head.to_string(),
+                &(i64::from(page_size) + 1),
+            ],
+        )
+        .await
+        .map_err(database)?;
     let has_more = rows.len() > page_size as usize;
     let mut barriers = Vec::new();
     let mut expected = sequence;

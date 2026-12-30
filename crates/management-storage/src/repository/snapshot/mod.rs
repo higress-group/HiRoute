@@ -18,6 +18,7 @@ pub use epoch::GatewayEpochStatus;
 pub use key::SnapshotProtectionKey;
 pub use material::ProtectedCredentialMaterial;
 pub(crate) use state::material_aad;
+pub use sync::BundleRefreshPolicy;
 pub use tier2::Tier2ContentAuthority;
 
 use super::{PgControlRepository, sql::*};
@@ -29,6 +30,7 @@ pub struct PgGatewaySnapshots {
     pub(super) repository: PgControlRepository,
     pub(super) protection: SnapshotProtectionKey,
     verified_active_meta: Arc<Mutex<Option<sync::VerifiedActiveMeta>>>,
+    tier2_authorities: Arc<Mutex<tier2::AuthorityCache>>,
 }
 
 impl PgGatewaySnapshots {
@@ -47,6 +49,7 @@ impl PgGatewaySnapshots {
             repository,
             protection,
             verified_active_meta: Arc::default(),
+            tier2_authorities: Arc::default(),
         })
     }
 

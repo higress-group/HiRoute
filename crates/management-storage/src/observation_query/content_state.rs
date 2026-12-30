@@ -3,6 +3,7 @@
 //! that a particular request's capture stopped.
 use super::*;
 use hiroute_domain::{ContentCompleteness, ExecutionFactEnvelopeV1, ExecutionFactV1};
+use std::sync::OnceLock;
 use tokio_postgres::Transaction;
 
 pub(super) fn capture_policy(facts: &[ExecutionFactEnvelopeV1]) -> Option<bool> {
@@ -83,18 +84,33 @@ pub(super) async fn request(
     epoch: &str,
     id: &str,
 ) -> Result<(), Error> {
-    tx.execute(&request_update(), &[&ws, &epoch, &&[id][..]])
+    requests(tx, ws, epoch, &[id]).await
+}
+
+pub(super) async fn requests(
+    tx: &Transaction<'_>,
+    ws: &str,
+    epoch: &str,
+    ids: &[&str],
+) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    tx.execute(request_update(), &[&ws, &epoch, &ids])
         .await
         .map_err(storage)?;
     Ok(())
 }
 
-fn request_update() -> String {
-    format!(
-        "UPDATE observation_query_request r SET content_completeness={}
+fn request_update() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    SQL.get_or_init(|| {
+        format!(
+            "UPDATE observation_query_request r SET content_completeness={}
          WHERE workspace=$1 AND control_epoch=$2 AND request_id=ANY($3::text[])",
-        request_sql("r")
-    )
+            request_sql("r")
+        )
+    })
 }
 
 pub(super) async fn session_facts(
@@ -127,7 +143,7 @@ pub(super) async fn refresh_direct(
     sessions: &[&str],
 ) -> Result<(), tokio_postgres::Error> {
     if !requests.is_empty() {
-        let update = tx.prepare_cached(&request_update()).await?;
+        let update = tx.prepare_cached(request_update()).await?;
         tx.execute(&update, &[&ws, &epoch, &requests]).await?;
     }
     let update = tx.prepare_cached(SESSION_FACTS).await?;

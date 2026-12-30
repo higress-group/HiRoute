@@ -1,13 +1,12 @@
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::SystemTime;
 
-use zeroize::Zeroizing;
+use tonic::metadata::{Ascii, MetadataValue};
 
 pub(super) struct CachedToken {
     pub stamp: CredentialStamp,
-    pub bytes: Arc<Zeroizing<String>>,
+    pub authorization: MetadataValue<Ascii>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

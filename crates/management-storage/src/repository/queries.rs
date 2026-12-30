@@ -8,6 +8,7 @@ mod prices;
 mod reads;
 mod retention;
 mod runtime;
+pub(super) use instance_registry::FencedSyncSession;
 pub(super) use reads::heads_in;
 
 pub(super) async fn stage_in(

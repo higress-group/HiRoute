@@ -128,8 +128,7 @@ async fn pg_numeric_freeze_reconcile_context_and_erasure() {
     .await
     .unwrap();
     let q = ObservationAnalysisQueryV1::new(AnalysisViewV1::CostRanking);
-    // Queue age and scope creation are not evidence that reconciliation began.
-    tx.execute("UPDATE observation_query_numeric_dirty SET queued_ms=$3 WHERE workspace=$1 AND control_epoch=$2",&[&w,&epoch,&now.saturating_sub(60_000)]).await.unwrap();
+    // Scope creation alone is not evidence that reconciliation began.
     let pending = read(&tx, &reader, &epoch, &s, &q, now)
         .await
         .unwrap()
@@ -175,7 +174,6 @@ async fn pg_numeric_freeze_reconcile_context_and_erasure() {
     assert_eq!(active.started_at_ms, actual.get::<_, i64>(1));
     assert_eq!(active.last_progress_at_ms, actual.get::<_, i64>(2));
     assert!(active.last_progress_at_ms >= active.started_at_ms);
-    tx.execute("UPDATE observation_query_numeric_dirty SET queued_ms=$3 WHERE workspace=$1 AND control_epoch=$2",&[&w,&epoch,&(i64::MAX/2)]).await.unwrap();
     let stalled = read(
         &tx,
         &reader,

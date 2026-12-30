@@ -134,20 +134,68 @@ pub(super) async fn group_members(
     q: &ObservationAnalysisQueryV1,
     groups: &mut [AnalysisConversationV1],
 ) -> Result<(), ObservationQueryError> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let anchors: Vec<&str> = groups
+        .iter()
+        .map(|g| g.analysis_session_id.as_str())
+        .collect();
+    let rows = tx
+        .query(
+            "SELECT m.anchor_id,m.session_id,m.predecessor,m.gap
+             FROM observation_analysis_member m
+             WHERE m.workspace=$1 AND m.control_epoch=$2 AND m.scope_id=$3
+               AND m.anchor_id=ANY($4::text[])
+               AND EXISTS(
+                   SELECT 1 FROM observation_query_request r
+                   JOIN observation_query_legacy_session se
+                     ON se.workspace=r.workspace AND se.control_epoch=r.control_epoch AND se.session_id=r.session_id
+                   WHERE r.workspace=m.workspace AND r.control_epoch=m.control_epoch AND r.session_id=m.session_id
+                     AND r.started_at_ms>=$5 AND r.started_at_ms<$6 AND r.id<=$7
+                     AND ($8::text IS NULL OR r.plan_id=$8)
+                     AND ($9::text IS NULL OR se.agent_id=$9)
+                     AND ($10::text IS NULL OR r.request_id=$10)
+                     AND ($11::text IS NULL OR r.request_id=$11)
+               )
+             ORDER BY m.anchor_id, m.session_id",
+            &[
+                &s.workspace,
+                &s.epoch,
+                &s.id,
+                &anchors,
+                &s.range.effective_from_ms,
+                &s.range.effective_to_ms,
+                &s.source_watermark,
+                &s.plan,
+                &s.agent,
+                &s.initial_request,
+                &q.request_id,
+            ],
+        )
+        .await
+        .map_err(storage)?;
+    let mut by_anchor: BTreeMap<String, Vec<AnalysisMemberV1>> = BTreeMap::new();
+    for r in rows {
+        by_anchor
+            .entry(r.get::<_, String>(0))
+            .or_default()
+            .push(AnalysisMemberV1 {
+                session_id: r.get(1),
+                predecessor_session_id: r.get(2),
+                gap_before: r.get(3),
+            });
+    }
     let mut remaining = 512usize;
     for g in groups {
         let limit = remaining.min(usize::try_from(g.member_count).map_err(storage)?);
-        let rows=tx.query("SELECT m.session_id,m.predecessor,m.gap FROM observation_analysis_member m WHERE m.workspace=$1 AND m.control_epoch=$2 AND m.scope_id=$3 AND m.anchor_id=$4 AND EXISTS(SELECT 1 FROM observation_query_request r JOIN observation_query_legacy_session se ON se.workspace=r.workspace AND se.control_epoch=r.control_epoch AND se.session_id=r.session_id WHERE r.workspace=m.workspace AND r.control_epoch=m.control_epoch AND r.session_id=m.session_id AND r.started_at_ms>=$5 AND r.started_at_ms<$6 AND r.id<=$7 AND ($8::text IS NULL OR r.plan_id=$8) AND ($9::text IS NULL OR se.agent_id=$9) AND ($10::text IS NULL OR r.request_id=$10) AND ($11::text IS NULL OR r.request_id=$11)) ORDER BY m.session_id LIMIT $12",&[&s.workspace,&s.epoch,&s.id,&g.analysis_session_id,&s.range.effective_from_ms,&s.range.effective_to_ms,&s.source_watermark,&s.plan,&s.agent,&s.initial_request,&q.request_id,&(limit as i64)]).await.map_err(storage)?;
-        g.members = rows
-            .into_iter()
-            .map(|r| AnalysisMemberV1 {
-                session_id: r.get(0),
-                predecessor_session_id: r.get(1),
-                gap_before: r.get(2),
-            })
-            .collect();
-        remaining -= g.members.len();
-        g.members_partial = (g.members.len() as u64) < g.member_count;
+        let mut members = by_anchor
+            .remove(&g.analysis_session_id)
+            .unwrap_or_default();
+        members.truncate(limit);
+        remaining -= members.len();
+        g.members_partial = (members.len() as u64) < g.member_count;
+        g.members = members;
     }
     Ok(())
 }
@@ -157,10 +205,31 @@ pub(super) async fn contexts(
     epoch: &str,
     rows: &mut [AnalysisRequestV1],
 ) -> Result<(), ObservationQueryError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = rows.iter().map(|r| r.request.request_id.as_str()).collect();
+    let fetched = tx
+        .query(
+            "SELECT k.id, f.safe_fact
+             FROM unnest($3::text[]) AS k(id)
+             CROSS JOIN LATERAL (
+                 SELECT safe_fact FROM observation_query_fact
+                 WHERE workspace=$1 AND control_epoch=$2 AND request_id=k.id
+                 ORDER BY id LIMIT 1
+             ) f",
+            &[&reader.workspace().as_str(), &epoch, &ids],
+        )
+        .await
+        .map_err(storage)?;
+    let mut by_id: BTreeMap<String, String> = BTreeMap::new();
+    for row in fetched {
+        by_id.insert(row.get(0), row.get(1));
+    }
     for r in rows {
-        let body=tx.query_opt("SELECT safe_fact FROM observation_query_fact WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 ORDER BY id LIMIT 1",&[&reader.workspace().as_str(),&epoch,&r.request.request_id]).await.map_err(storage)?;
-        r.request.routing_context = body
-            .and_then(|r| decode::<ObservationSafeFactV2>(&r.get::<_, String>(0)).ok())
+        r.request.routing_context = by_id
+            .get(&r.request.request_id)
+            .and_then(|body| decode::<ObservationSafeFactV2>(body).ok())
             .and_then(|f| f.routing_context)
             .filter(|c| c.valid())
             .unwrap_or_else(ObservationRoutingContextV1::unavailable);
@@ -174,13 +243,53 @@ pub(super) async fn content(
     rows: &mut [AnalysisRequestV1],
     now: i64,
 ) -> Result<(), ObservationQueryError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = rows.iter().map(|r| r.request.request_id.as_str()).collect();
+    let visible = crate::observation_query::capture_storage::visible_content_sql("r", "c", "$4");
+    let catalog_rows = tx
+        .query(
+            &format!(
+                "SELECT request_id, catalog FROM (
+                     SELECT c.request_id, c.catalog,
+                            ROW_NUMBER() OVER (PARTITION BY c.request_id ORDER BY c.id) AS rn
+                     FROM observation_query_content c
+                     JOIN observation_query_request r USING(workspace,control_epoch,request_id)
+                     WHERE c.workspace=$1 AND c.control_epoch=$2 AND c.request_id=ANY($3::text[])
+                       AND {visible} AND c.catalog IS NOT NULL
+                       AND c.catalog::jsonb->>'kind' NOT IN('provider_state','reasoning_delta','reasoning_finished')
+                 ) ranked WHERE rn <= 17 ORDER BY request_id, rn"
+            ),
+            &[&reader.workspace().as_str(), &store.epoch, &ids, &now],
+        )
+        .await
+        .map_err(storage)?;
+    let mut parts_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in catalog_rows {
+        parts_by_id
+            .entry(row.get::<_, String>(0))
+            .or_default()
+            .push(row.get::<_, String>(1));
+    }
+    let deleted_rows = tx
+        .query(
+            "SELECT request_id FROM observation_query_tombstone WHERE workspace=$1 AND control_epoch=$2 AND request_id=ANY($3::text[])",
+            &[&reader.workspace().as_str(), &store.epoch, &ids],
+        )
+        .await
+        .map_err(storage)?;
+    let deleted_ids: BTreeSet<String> = deleted_rows
+        .into_iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect();
     let mut remaining = 128 * 1024usize;
     for r in rows {
         reader.check(now, true, false)?;
-        let visible =
-            crate::observation_query::capture_storage::visible_content_sql("r", "c", "$4");
-        let parts=tx.query(&format!("SELECT c.catalog FROM observation_query_content c JOIN observation_query_request r USING(workspace,control_epoch,request_id) WHERE c.workspace=$1 AND c.control_epoch=$2 AND c.request_id=$3 AND {visible} AND c.catalog IS NOT NULL AND c.catalog::jsonb->>'kind' NOT IN('provider_state','reasoning_delta','reasoning_finished') ORDER BY c.id LIMIT 17"),&[&reader.workspace().as_str(),&store.epoch,&r.request.request_id,&now]).await.map_err(storage)?;
-        let deleted:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_query_tombstone WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3)",&[&reader.workspace().as_str(),&store.epoch,&r.request.request_id]).await.map_err(storage)?.get(0);
+        let parts = parts_by_id
+            .remove(&r.request.request_id)
+            .unwrap_or_default();
+        let deleted = deleted_ids.contains(&r.request.request_id);
         r.content_partial = parts.len() > 16;
         r.content_state = if deleted {
             "deleted"
@@ -195,8 +304,8 @@ pub(super) async fn content(
         if parts.is_empty() {
             r.content_partial = true;
         }
-        for row in parts.into_iter().take(16) {
-            let p: ObservationCatalogEntryV2 = decode(&row.get::<_, String>(0))?;
+        for catalog in parts.into_iter().take(16) {
+            let p: ObservationCatalogEntryV2 = decode(&catalog)?;
             let mut c = AnalysisContentV1 {
                 content_id: p.content_id,
                 message_occurrence_id: p.message_occurrence_id,

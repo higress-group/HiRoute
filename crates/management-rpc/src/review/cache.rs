@@ -18,18 +18,18 @@ pub struct KubeReviewCacheConfig {
 impl Default for KubeReviewCacheConfig {
     fn default() -> Self {
         Self {
-            positive_ttl_ms: 5_000,
+            positive_ttl_ms: 15_000,
             capacity: 1_024,
-            bearer_refresh_ms: 1_000,
+            bearer_refresh_ms: 30_000,
         }
     }
 }
 
 impl KubeReviewCacheConfig {
     pub fn validate(&self) -> Result<(), ReviewError> {
-        if self.positive_ttl_ms > 10_000
+        if self.positive_ttl_ms > 60_000
             || !(1..=65_536).contains(&self.capacity)
-            || self.bearer_refresh_ms > 5_000
+            || self.bearer_refresh_ms > 60_000
         {
             return Err(ReviewError::Configuration);
         }
@@ -72,8 +72,14 @@ pub(super) fn cache_key(
 }
 
 struct Positive {
-    identity: WorkloadIdentity,
+    identity: Arc<WorkloadIdentity>,
     expires: Instant,
+}
+
+pub(super) enum Lookup {
+    Hit(Arc<WorkloadIdentity>),
+    Expired,
+    Miss,
 }
 
 #[derive(Default)]
@@ -83,13 +89,24 @@ pub(super) struct PositiveCache {
 }
 
 impl PositiveCache {
-    pub(super) fn get(&mut self, key: &CacheKey, now: Instant) -> Option<WorkloadIdentity> {
-        let entry = self.entries.get(key)?;
-        if now >= entry.expires {
-            self.remove(key);
-            return None;
+    pub(super) fn peek(&self, key: &CacheKey, now: Instant) -> Lookup {
+        match self.entries.get(key) {
+            Some(entry) if now < entry.expires => Lookup::Hit(Arc::clone(&entry.identity)),
+            Some(_) => Lookup::Expired,
+            None => Lookup::Miss,
         }
-        Some(entry.identity.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn get(&mut self, key: &CacheKey, now: Instant) -> Option<Arc<WorkloadIdentity>> {
+        match self.peek(key, now) {
+            Lookup::Hit(identity) => Some(identity),
+            Lookup::Expired => {
+                self.remove(key);
+                None
+            }
+            Lookup::Miss => None,
+        }
     }
 
     pub(super) fn remove(&mut self, key: &CacheKey) {
@@ -98,10 +115,20 @@ impl PositiveCache {
         }
     }
 
+    pub(super) fn remove_if_expired(&mut self, key: &CacheKey, now: Instant) {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|entry| now >= entry.expires)
+        {
+            self.remove(key);
+        }
+    }
+
     pub(super) fn insert(
         &mut self,
         key: CacheKey,
-        identity: WorkloadIdentity,
+        identity: Arc<WorkloadIdentity>,
         expires: Instant,
         now: Instant,
         capacity: usize,
@@ -136,13 +163,13 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn identity() -> WorkloadIdentity {
-        WorkloadIdentity {
+    fn identity() -> Arc<WorkloadIdentity> {
+        Arc::new(WorkloadIdentity {
             namespace: "ns".into(),
             service_account: "sa".into(),
             pod_name: "pod".into(),
             pod_uid: "uid".into(),
-        }
+        })
     }
 
     #[test]
@@ -209,7 +236,7 @@ mod tests {
         KubeReviewCacheConfig::disabled().validate().unwrap();
         for value in [
             KubeReviewCacheConfig {
-                positive_ttl_ms: 10_001,
+                positive_ttl_ms: 60_001,
                 ..Default::default()
             },
             KubeReviewCacheConfig {
@@ -221,7 +248,7 @@ mod tests {
                 ..Default::default()
             },
             KubeReviewCacheConfig {
-                bearer_refresh_ms: 5_001,
+                bearer_refresh_ms: 60_001,
                 ..Default::default()
             },
         ] {

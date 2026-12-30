@@ -86,7 +86,7 @@ k create secret tls hiroute-management-tls --cert="$INPUTS/tls.crt" --key="$INPU
 
 ## 首次启动顺序
 
-先通过 `helm template` 将 [Helm Chart](../deploy/helm/hiroute/) 渲染到独立部署目录（使用 `deploy/helm/hiroute/examples/values-external.yaml` 或自定义 values 文件替换镜像与服务端点，完整参数见 [Helm 部署指南](enterprise-helm.zh-CN.md)）。
+先通过 `helm template` 将 [Helm Chart](../deploy/helm/hiroute/) 渲染到独立部署目录（使用 `deploy/helm/hiroute/examples/external.yaml` 或自定义 values 文件替换镜像与服务端点，完整参数见 [Helm 部署指南](enterprise-helm.zh-CN.md)）。
 
 ```bash
 export MANAGEMENT_IMAGE='registry.example.com/hiroute/management:替换为已构建版本'
@@ -96,7 +96,7 @@ export REDIS_HOST='替换为Redis证书覆盖的DNS名称'
 export MANIFEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hiroute-deploy.XXXXXX")"
 COMMON_ARGS=(
   -n "$NS"
-  -f deploy/helm/hiroute/examples/values-external.yaml
+  -f deploy/helm/hiroute/examples/external.yaml
   --set "images.management.repository=${MANAGEMENT_IMAGE%:*}"
   --set "images.management.tag=${MANAGEMENT_IMAGE##*:}"
   --set "images.gateway.repository=${GATEWAY_IMAGE%:*}"

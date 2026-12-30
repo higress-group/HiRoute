@@ -142,22 +142,20 @@ impl Delivery {
             finished,
             ..
         } = &mut self.submission;
-        let Some(payload) = payload
-            .encode()
-            .filter(|payload| payload.len() <= MAX_UPLOAD_BYTES)
-        else {
+        let payload = payload.encode();
+        if payload.len() > MAX_UPLOAD_BYTES {
             counters.encoding_dropped.fetch_add(1, Ordering::Relaxed);
             *finished = true;
             return None;
-        };
+        }
         let capture_id = self
             .capture_id
-            .get_or_insert_with(|| capture_id(instance, source, &payload));
+            .get_or_insert_with(|| capture_id(instance, source, payload));
         self.attempts += 1;
         // Includes projected-token reads, TLS reconnection and the RPC.
         let outcome = timeout(
             timing.attempt_timeout,
-            port.upload(instance, source, capture_id, &payload),
+            port.upload(instance, source, capture_id, payload),
         )
         .await
         .unwrap_or(Err(UploadError::Transient));

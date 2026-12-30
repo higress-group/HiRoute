@@ -4,15 +4,8 @@ use hiroute_diagnostics::{
     record::Component,
     runtime::{DiagnosticRuntime, RuntimeConfig},
 };
+use hiroute_management_storage::test_support as common;
 use std::{sync::Arc, time::Duration};
-
-#[allow(dead_code)]
-mod common {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../management-storage/tests/repository/common.rs"
-    ));
-}
 
 #[test]
 #[ignore = "requires a fresh, exclusive native PostgreSQL fixture and isolated management home"]

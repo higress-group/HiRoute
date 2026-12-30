@@ -167,6 +167,13 @@ pub(super) fn record_loss_in_bundle(
     }
 }
 
+pub(super) fn has_pending_loss(shared: &ProducerShared) -> bool {
+    if let Some(lifecycle) = shared.bound_lifecycle() {
+        return !lock(&lifecycle.losses).is_empty();
+    }
+    !lock(&shared.pending_loss).is_empty()
+}
+
 pub(super) fn pending_loss_at(
     shared: &ProducerShared,
     expected_sequence: u64,

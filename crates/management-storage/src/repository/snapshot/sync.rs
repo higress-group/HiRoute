@@ -13,26 +13,42 @@ use prost::Message;
 // a first barrier. Actual variable-sized pages are checked again before commit.
 const SYNC_METADATA_RESERVE: usize = 4096;
 
+/// Non-secret refresh window policy supplied by management sync.
+#[derive(Clone, Copy, Debug)]
+pub struct BundleRefreshPolicy {
+    pub credential_ttl_ms: u64,
+    pub refresh_ahead_ms: u64,
+    pub issuance_skew_ms: u64,
+}
+
 /// Proof for one immutable bundle and its versioned dependencies. This holds
 /// identifiers, digests and timestamps only, and is checked under the PG fence.
 pub(super) struct VerifiedActiveMeta {
     active: ActiveBundleMeta,
+    content_capture_enabled: bool,
+    upstream_capture_enabled: bool,
+    upstream_capture_limits: hiroute_control_protocol::upstream_capture::UpstreamCaptureLimits,
     material_min_expires_at_ms: u64,
     write_hmac_validity: Option<Validity>,
+    previous_read_hmac_expires_at_ms: Option<u64>,
+    credential_validities: Vec<Option<(u64, u64)>>,
 }
 
 impl VerifiedActiveMeta {
-    fn from_verified(bundle: &FrozenGatewayBundle, version: v1::BundleVersion) -> Option<Self> {
-        let write_hmac_validity = bundle.manifest.write_hmac_key.as_ref()?.validity;
+    pub(super) fn from_manifest(
+        manifest: &v1::BundleManifest,
+        version: v1::BundleVersion,
+        stamp: &SnapshotStamp,
+        configuration_digest: hiroute_domain::CanonicalDigest,
+    ) -> Option<Self> {
+        let write_hmac_validity = manifest.write_hmac_key.as_ref()?.validity;
         let write = write_hmac_validity?;
-        let material_min_expires_at_ms = bundle
-            .manifest
+        let material_min_expires_at_ms = manifest
             .credentials
             .iter()
             .map(|lease| lease.validity)
             .chain(
-                bundle
-                    .manifest
+                manifest
                     .previous_read_hmac_key
                     .iter()
                     .map(|key| key.validity),
@@ -44,23 +60,100 @@ impl VerifiedActiveMeta {
                 (validity.issued_at_unix_ms <= write.issued_at_unix_ms)
                     .then_some(earliest_expiry.min(validity.expires_at_unix_ms))
             })?;
+        let previous_read_hmac_expires_at_ms = manifest
+            .previous_read_hmac_key
+            .as_ref()
+            .map(|key| key.validity.map_or(0, |v| v.expires_at_unix_ms));
+        let credential_validities = manifest
+            .credentials
+            .iter()
+            .map(|lease| {
+                lease
+                    .validity
+                    .map(|v| (v.issued_at_unix_ms, v.expires_at_unix_ms))
+            })
+            .collect();
+        let upstream_capture_limits =
+            hiroute_control_protocol::upstream_capture::UpstreamCaptureLimits::from_wire(
+                manifest.upstream_capture_limits.as_ref(),
+            )?;
         Some(Self {
             active: ActiveBundleMeta {
                 version,
-                publication_revision: bundle.publication_revision,
-                publication_digest: bundle.current_stamp.publication_digest.clone(),
-                configuration_digest: bundle.configuration_digest.clone(),
-                material_revision: bundle.material_revision,
+                publication_revision: stamp.publication_revision,
+                publication_digest: stamp.publication_digest.clone(),
+                configuration_digest,
+                material_revision: stamp.material_revision,
             },
+            content_capture_enabled: manifest.managed_content_capture_enabled.unwrap_or(false),
+            upstream_capture_enabled: manifest.managed_upstream_capture_enabled.unwrap_or(false),
+            upstream_capture_limits,
             material_min_expires_at_ms,
             write_hmac_validity,
+            previous_read_hmac_expires_at_ms,
+            credential_validities,
         })
+    }
+
+    pub(super) fn from_verified(
+        bundle: &FrozenGatewayBundle,
+        version: v1::BundleVersion,
+    ) -> Option<Self> {
+        Self::from_manifest(
+            &bundle.manifest,
+            version,
+            &bundle.current_stamp,
+            bundle.configuration_digest.clone(),
+        )
+    }
+
+    fn matches_policy(&self, stamp: &SnapshotStamp) -> bool {
+        self.content_capture_enabled == stamp.content_capture_enabled
+            && self.upstream_capture_enabled == stamp.upstream_capture_enabled
+            && self.upstream_capture_limits == stamp.upstream_capture_limits
     }
 
     fn allows_unchanged(&self, active: &ActiveBundleMeta, now_ms: u64) -> bool {
         self.active == *active
             && now_ms < self.material_min_expires_at_ms
             && validity_covers(self.write_hmac_validity.as_ref(), now_ms)
+    }
+
+    fn within_refresh_window(&self, now_ms: u64, policy: BundleRefreshPolicy) -> bool {
+        let ahead = now_ms.saturating_add(policy.refresh_ahead_ms);
+        if self
+            .write_hmac_validity
+            .is_none_or(|v| v.expires_at_unix_ms <= ahead)
+        {
+            return false;
+        }
+        if self
+            .previous_read_hmac_expires_at_ms
+            .is_some_and(|expires| expires <= now_ms)
+        {
+            return false;
+        }
+        let full_window = policy
+            .credential_ttl_ms
+            .saturating_add(policy.issuance_skew_ms);
+        !self.credential_validities.iter().any(|validity| {
+            let capped = validity
+                .is_some_and(|(issued, expires)| expires.saturating_sub(issued) < full_window);
+            !capped && validity.is_none_or(|(_, expires)| expires <= ahead)
+        })
+    }
+
+    fn is_fresh_for_sync(
+        &self,
+        active: &ActiveBundleMeta,
+        stamp: &SnapshotStamp,
+        now_ms: u64,
+        policy: BundleRefreshPolicy,
+    ) -> bool {
+        self.active == *active
+            && self.matches_policy(stamp)
+            && active.matches_stamp(stamp)
+            && self.within_refresh_window(now_ms, policy)
     }
 }
 
@@ -77,6 +170,49 @@ struct Session {
 }
 
 impl Session {
+    fn from_fenced(
+        fenced: Option<super::super::queries::FencedSyncSession>,
+        epoch: &str,
+    ) -> Self {
+        let Some(fenced) = fenced else {
+            return Self {
+                fresh: true,
+                epoch_changed: false,
+                offered: None,
+                offered_digest: None,
+                confirmed: None,
+                confirmed_digest: None,
+                delivered: 0,
+                cleared: 0,
+                reset: None,
+            };
+        };
+        if fenced.control_epoch != epoch {
+            return Self {
+                fresh: true,
+                epoch_changed: true,
+                offered: None,
+                offered_digest: None,
+                confirmed: None,
+                confirmed_digest: None,
+                delivered: 0,
+                cleared: 0,
+                reset: None,
+            };
+        }
+        Self {
+            fresh: false,
+            epoch_changed: false,
+            offered: fenced.offered,
+            offered_digest: fenced.offered_digest,
+            confirmed: fenced.confirmed,
+            confirmed_digest: fenced.confirmed_digest,
+            delivered: fenced.delivered,
+            cleared: fenced.cleared,
+            reset: fenced.reset,
+        }
+    }
+
     fn is_unchanged(
         &self,
         request: &SyncConfigRequest,
@@ -94,59 +230,6 @@ impl Session {
                 .as_ref()
                 .is_none_or(|version| !same_version(version, target))
     }
-}
-
-async fn session(
-    db: &deadpool_postgres::Transaction<'_>,
-    schema: &str,
-    workspace: &str,
-    epoch: &str,
-    instance: &v1::InstanceIdentity,
-) -> PortResult<Session> {
-    let row=db.query_opt(&format!("SELECT control_epoch,offered_revision::text,offered_sha256,confirmed_revision::text,confirmed_sha256,delivered_through::text,cleared_through::text,reset_through::text,superseded FROM \"{schema}\".gateway_sync_sessions WHERE workspace_id=$1 AND namespace=$2 AND service_account=$3 AND pod_name=$4 AND pod_uid=$5 AND process_epoch=$6"),&[&workspace,&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid,&instance.process_epoch]).await.map_err(database)?;
-    let Some(row) = row else {
-        return Ok(Session {
-            fresh: true,
-            epoch_changed: false,
-            offered: None,
-            offered_digest: None,
-            confirmed: None,
-            confirmed_digest: None,
-            delivered: 0,
-            cleared: 0,
-            reset: None,
-        });
-    };
-    if field::<bool>(&row, 8)? {
-        return Err(error(
-            hiroute_domain::PortErrorCode::PermissionDenied,
-            "snapshot.instance.superseded",
-        ));
-    }
-    if field::<String>(&row, 0)? != epoch {
-        return Ok(Session {
-            fresh: true,
-            epoch_changed: true,
-            offered: None,
-            offered_digest: None,
-            confirmed: None,
-            confirmed_digest: None,
-            delivered: 0,
-            cleared: 0,
-            reset: None,
-        });
-    }
-    Ok(Session {
-        fresh: false,
-        epoch_changed: false,
-        offered: field::<Option<String>>(&row, 1)?.map(number).transpose()?,
-        offered_digest: field(&row, 2)?,
-        confirmed: field::<Option<String>>(&row, 3)?.map(number).transpose()?,
-        confirmed_digest: field(&row, 4)?,
-        delivered: number(field(&row, 5)?)?,
-        cleared: number(field(&row, 6)?)?,
-        reset: field::<Option<String>>(&row, 7)?.map(number).transpose()?,
-    })
 }
 
 fn valid_version(value: &v1::BundleVersion, workspace: &str) -> bool {
@@ -185,6 +268,48 @@ impl PgGatewaySnapshots {
         manifest_ttl_ms: u64,
         page_size: u32,
     ) -> PortResult<SyncConfigResponse> {
+        self.sync_reply_inner(
+            request,
+            verified_pod_uid,
+            now_ms,
+            manifest_ttl_ms,
+            page_size,
+            None,
+        )?
+        .ok_or_else(|| corrupt("snapshot.sync.empty"))
+    }
+
+    /// Single-transaction steady-state path for ManagementSync: verifies the
+    /// active bundle against the live PG fence and refresh policy before replying,
+    /// returning `Ok(None)` without writing when a publish or lease refresh is due.
+    pub fn try_sync_reply_if_fresh(
+        &self,
+        request: &SyncConfigRequest,
+        verified_pod_uid: &str,
+        now_ms: u64,
+        manifest_ttl_ms: u64,
+        page_size: u32,
+        refresh: BundleRefreshPolicy,
+    ) -> PortResult<Option<SyncConfigResponse>> {
+        self.sync_reply_inner(
+            request,
+            verified_pod_uid,
+            now_ms,
+            manifest_ttl_ms,
+            page_size,
+            Some(refresh),
+        )
+    }
+
+    fn sync_reply_inner(
+        &self,
+        request: &SyncConfigRequest,
+        verified_pod_uid: &str,
+        now_ms: u64,
+        manifest_ttl_ms: u64,
+        page_size: u32,
+        require_fresh: Option<BundleRefreshPolicy>,
+    ) -> PortResult<Option<SyncConfigResponse>> {
         let instance = request
             .instance
             .as_ref()
@@ -230,6 +355,16 @@ impl PgGatewaySnapshots {
         let expires = now_ms
             .checked_add(manifest_ttl_ms)
             .ok_or_else(|| invalid("snapshot.sync.validity"))?;
+        if let Some(refresh) = require_fresh {
+            let maybe_fresh = self.verified_active_meta.lock().is_ok_and(|cached| {
+                cached
+                    .as_ref()
+                    .is_some_and(|meta| meta.within_refresh_window(now_ms, refresh))
+            });
+            if !maybe_fresh {
+                return Ok(None);
+            }
+        }
         let request = request.clone();
         let instance = instance.clone();
         let schema = self.repository.schema().to_owned();
@@ -239,30 +374,50 @@ impl PgGatewaySnapshots {
         let verified_active_meta = self.verified_active_meta.clone();
         self.repository.run(move|pool|async move{
             let mut client=pool.get_fast().await.map_err(acquire_error)?;let tx=client.build_transaction().isolation_level(tokio_postgres::IsolationLevel::ReadCommitted).start().await.map_err(database)?;
-            super::super::records::share_workspace(&tx,&schema,workspace.as_str()).await?;
+            let configuration_target =
+                super::super::records::share_workspace(&tx, &schema, workspace.as_str()).await?;
             // Distinct Pods share the configuration read fence. The following
             // Pod-name advisory lock serializes its session, including first insert.
             // Retire replaced processes and reject delayed confirmations under the same
             // workspace transaction as the offer, confirmation and deletion progress.
-            let last_contact_at_ms=repository.fence_sync_instance(&tx,&instance,request.confirmed_version.as_ref()).await?;
-            let context=context::read(&tx,&schema,&workspace,&key).await?;
-            let state=state::read(&tx,&schema,workspace.as_str(),&key).await?.ok_or_else(||unavailable("snapshot.workspace.uninitialized"))?;
-            let active = bundle::read_active_meta_in(&tx, &schema, &workspace, &context.stamp).await?;
-            let mut session=session(&tx,&schema,workspace.as_str(),&state.epoch,&instance).await?;
+            let (last_contact_at_ms, fenced_session) = repository
+                .fence_sync_instance_with_session(&tx, &instance, request.confirmed_version.as_ref())
+                .await?;
+            let (stamp, state) =
+                context::read_stamp_and_state(&tx, &schema, &workspace, &key, configuration_target)
+                    .await?;
+            let active = bundle::read_active_meta_in(&tx, &schema, &workspace, &stamp).await?;
+            if let Some(refresh) = require_fresh {
+                let fresh = active.as_ref().is_some_and(|active| {
+                    verified_active_meta.lock().is_ok_and(|cached| {
+                        cached
+                            .as_ref()
+                            .is_some_and(|meta| meta.is_fresh_for_sync(active, &stamp, now_ms, refresh))
+                    })
+                });
+                if !fresh {
+                    return Ok(None);
+                }
+            }
+            let mut session = Session::from_fenced(fenced_session, &state.epoch);
             let known_confirmation=request.confirmed_version.as_ref().is_some_and(|version|version.control_epoch==state.epoch && ((Some(version.bundle_revision)==session.offered && Some(&version.bundle_sha256)==session.offered_digest.as_ref()) || (Some(version.bundle_revision)==session.confirmed && Some(&version.bundle_sha256)==session.confirmed_digest.as_ref())));
             let previous = request.confirmed_version.as_ref().filter(|version| version.control_epoch != state.epoch);
             let cached_target = active.filter(|active| {
                 previous.is_none()
                     && session.is_unchanged(&request, &active.version, known_confirmation)
                     && verified_active_meta.lock().is_ok_and(|cached| {
-                        cached.as_ref().is_some_and(|meta| meta.allows_unchanged(active, now_ms))
+                        cached.as_ref().is_some_and(|meta| {
+                            meta.allows_unchanged(active, now_ms) && meta.matches_policy(&stamp)
+                        })
                     })
-                    && active.matches_stamp(&context.stamp)
+                    && active.matches_stamp(&stamp)
             });
             let (target, bundle) = if let Some(active) = cached_target {
                 (active.version, None)
             } else {
                 let full = async {
+                    let publication = context::read_publication(&tx, &schema, &workspace).await?;
+                    let context = SnapshotReadContext { stamp, publication };
                     let bundle = bundle::read_active_in(&tx, &schema, &workspace, &key, context)
                         .await?.ok_or_else(|| unavailable("snapshot.bundle.needs_publish"))?;
                     if !bundle.matches_current_dependencies() {
@@ -328,9 +483,49 @@ impl PgGatewaySnapshots {
             session.delivered=session.delivered.max(next);
             if page.reset_required{session.reset=Some(next);}
             if known_confirmation{let version=request.confirmed_version.as_ref().ok_or_else(||invalid("snapshot.sync.confirmation"))?;session.confirmed=Some(version.bundle_revision);session.confirmed_digest=Some(version.bundle_sha256.clone());}
-            tx.execute(&format!("INSERT INTO \"{schema}\".gateway_sync_sessions(workspace_id,namespace,service_account,pod_name,pod_uid,process_epoch,control_epoch,offered_revision,offered_sha256,confirmed_revision,confirmed_sha256,delivered_through,cleared_through,reset_through,last_contact_at_ms,rejection,rejected_revision,rejected_sha256,rejected_control_epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9,$10::text::numeric,$11,$12::text::numeric,$13::text::numeric,$14::text::numeric,$15,$16,$17::text::numeric,$18,$19) ON CONFLICT(workspace_id,namespace,service_account,pod_name,pod_uid,process_epoch) DO UPDATE SET control_epoch=excluded.control_epoch,offered_revision=excluded.offered_revision,offered_sha256=excluded.offered_sha256,confirmed_revision=excluded.confirmed_revision,confirmed_sha256=excluded.confirmed_sha256,delivered_through=excluded.delivered_through,cleared_through=excluded.cleared_through,reset_through=excluded.reset_through,last_contact_at_ms=greatest(gateway_sync_sessions.last_contact_at_ms,excluded.last_contact_at_ms),rejection=excluded.rejection,rejected_revision=excluded.rejected_revision,rejected_sha256=excluded.rejected_sha256,rejected_control_epoch=excluded.rejected_control_epoch"),&[&workspace.as_str(),&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid,&instance.process_epoch,&state.epoch,&target.bundle_revision.to_string(),&target.bundle_sha256,&session.confirmed.map(|v|v.to_string()),&session.confirmed_digest,&session.delivered.to_string(),&session.cleared.to_string(),&session.reset.map(|v|v.to_string()),&revision(last_contact_at_ms)?,&request.rejection_reason,&request.rejected_version.as_ref().map(|v|v.bundle_revision.to_string()),&request.rejected_version.as_ref().map(|v|v.bundle_sha256.clone()),&request.rejected_version.as_ref().map(|v|v.control_epoch.clone())]).await.map_err(database)?;
+            let upsert_session = tx
+                .prepare_cached(&format!(
+                    "INSERT INTO \"{schema}\".gateway_sync_sessions(workspace_id,namespace,service_account,pod_name,pod_uid,process_epoch,control_epoch,offered_revision,offered_sha256,confirmed_revision,confirmed_sha256,delivered_through,cleared_through,reset_through,last_contact_at_ms,rejection,rejected_revision,rejected_sha256,rejected_control_epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9,$10::text::numeric,$11,$12::text::numeric,$13::text::numeric,$14::text::numeric,$15,$16,$17::text::numeric,$18,$19) ON CONFLICT(workspace_id,namespace,service_account,pod_name,pod_uid,process_epoch) DO UPDATE SET control_epoch=excluded.control_epoch,offered_revision=excluded.offered_revision,offered_sha256=excluded.offered_sha256,confirmed_revision=excluded.confirmed_revision,confirmed_sha256=excluded.confirmed_sha256,delivered_through=excluded.delivered_through,cleared_through=excluded.cleared_through,reset_through=excluded.reset_through,last_contact_at_ms=greatest(gateway_sync_sessions.last_contact_at_ms,excluded.last_contact_at_ms),rejection=excluded.rejection,rejected_revision=excluded.rejected_revision,rejected_sha256=excluded.rejected_sha256,rejected_control_epoch=excluded.rejected_control_epoch"
+                ))
+                .await
+                .map_err(database)?;
+            tx.execute(
+                &upsert_session,
+                &[
+                    &workspace.as_str(),
+                    &instance.namespace,
+                    &instance.service_account,
+                    &instance.pod_name,
+                    &instance.pod_uid,
+                    &instance.process_epoch,
+                    &state.epoch,
+                    &target.bundle_revision.to_string(),
+                    &target.bundle_sha256,
+                    &session.confirmed.map(|v| v.to_string()),
+                    &session.confirmed_digest,
+                    &session.delivered.to_string(),
+                    &session.cleared.to_string(),
+                    &session.reset.map(|v| v.to_string()),
+                    &revision(last_contact_at_ms)?,
+                    &request.rejection_reason,
+                    &request
+                        .rejected_version
+                        .as_ref()
+                        .map(|v| v.bundle_revision.to_string()),
+                    &request
+                        .rejected_version
+                        .as_ref()
+                        .map(|v| v.bundle_sha256.clone()),
+                    &request
+                        .rejected_version
+                        .as_ref()
+                        .map(|v| v.control_epoch.clone()),
+                ],
+            )
+            .await
+            .map_err(database)?;
             tx.commit().await.map_err(database)?;
-            Ok(response)
+            Ok(Some(response))
         })
     }
 }

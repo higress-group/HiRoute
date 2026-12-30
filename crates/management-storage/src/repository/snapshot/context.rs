@@ -38,61 +38,156 @@ pub struct SnapshotReadContext {
     pub publication: PublicationRecordV1,
 }
 
-pub(super) async fn read<C: GenericClient + Sync>(
-    db: &C,
+fn state_and_fence_sql(schema: &str) -> String {
+    format!(
+        "SELECT {cols}, e.recovery_ready,
+                (EXISTS(SELECT 1 FROM \"{schema}\".writer_claim WHERE workspace_id=$1)
+                 OR EXISTS(SELECT 1 FROM \"{schema}\".operations WHERE workspace_id=$1 AND finalization_pending))
+         FROM \"{schema}\".gateway_sync_workspaces w
+         LEFT JOIN \"{schema}\".gateway_control_epochs e
+           ON e.workspace_id = w.workspace_id AND e.control_epoch = w.control_epoch
+         WHERE w.workspace_id = $1",
+        cols = state::SELECT_COLUMNS
+    )
+}
+
+fn decode_fenced_state_row(
+    row: &tokio_postgres::Row,
+    key: &SnapshotProtectionKey,
+) -> PortResult<state::State> {
+    let state = state::decode_row(row, key)?;
+    if field::<Option<bool>>(row, 13)? != Some(true) {
+        return Err(unavailable("snapshot.recovery.not_fenced"));
+    }
+    if field::<bool>(row, 14)? {
+        return Err(unavailable("snapshot.control_writer_pending"));
+    }
+    Ok(state)
+}
+
+fn make_stamp(
+    state: &state::State,
+    configuration: RevisionSetV1,
+    publication_revision: GatewayPublicationRevision,
+    publication_digest: CanonicalDigest,
+) -> SnapshotStamp {
+    SnapshotStamp {
+        control_epoch: state.epoch.clone(),
+        configuration,
+        material_revision: state.material_revision,
+        content_capture_enabled: state.content_capture_enabled,
+        upstream_capture_enabled: state.upstream_capture_enabled,
+        upstream_capture_limits: state.upstream_capture_limits,
+        publication_revision,
+        publication_digest,
+        active_bundle_revision: state.active,
+        key_epoch: state.key_epoch,
+        previous_key_epoch: state.previous_key_epoch,
+        previous_read_until_ms: state.previous_read_until,
+    }
+}
+
+/// Fast path for SyncConfig: combines workspace state, control-plane fence,
+/// and active publication metadata into one query without reading or hashing
+/// `publication_bytes`.
+pub(super) async fn read_stamp_and_state(
+    tx: &deadpool_postgres::Transaction<'_>,
     schema: &str,
     workspace: &WorkspaceId,
     key: &SnapshotProtectionKey,
-) -> PortResult<SnapshotReadContext> {
-    let state = state::read(db, schema, workspace.as_str(), key)
-        .await?
+    configuration_target: u64,
+) -> PortResult<(SnapshotStamp, state::State)> {
+    let stmt = tx
+        .prepare_cached(&format!(
+            "SELECT {cols}, e.recovery_ready,
+                    (EXISTS(SELECT 1 FROM \"{schema}\".writer_claim WHERE workspace_id=$1)
+                     OR EXISTS(SELECT 1 FROM \"{schema}\".operations WHERE workspace_id=$1 AND finalization_pending)),
+                    h.active_revision::text, p.publication_revision::text, p.digest
+             FROM \"{schema}\".gateway_sync_workspaces w
+             LEFT JOIN \"{schema}\".gateway_control_epochs e
+               ON e.workspace_id = w.workspace_id AND e.control_epoch = w.control_epoch
+             LEFT JOIN \"{schema}\".publication_heads h
+               ON h.workspace_id = w.workspace_id
+             LEFT JOIN \"{schema}\".gateway_publications p
+               ON p.workspace_id = h.workspace_id AND p.publication_revision = h.active_revision
+             WHERE w.workspace_id = $1",
+            cols = state::SELECT_COLUMNS
+        ))
+        .await
+        .map_err(database)?;
+    let row = tx
+        .query_opt(&stmt, &[&workspace.as_str()])
+        .await
+        .map_err(database)?
         .ok_or_else(|| unavailable("snapshot.workspace.uninitialized"))?;
-    let ready = db.query_one(&format!("SELECT recovery_ready FROM \"{schema}\".gateway_control_epochs WHERE workspace_id=$1 AND control_epoch=$2"), &[&workspace.as_str(), &state.epoch]).await.map_err(database)?;
-    if !field::<bool>(&ready, 0)? {
-        return Err(unavailable("snapshot.recovery.not_fenced"));
+    let state = decode_fenced_state_row(&row, key)?;
+    if field::<Option<String>>(&row, 15)?.is_none() {
+        return Err(unavailable("snapshot.publication.no_active"));
     }
-    let writer = db
-        .query_one(
+    let publication_revision = GatewayPublicationRevision::new(number(field(&row, 16)?)?)
+        .map_err(|_| corrupt("snapshot.publication.revision"))?;
+    let publication_digest = digest(&field::<String>(&row, 17)?)?;
+    let configuration = RevisionSetV1 {
+        target: configuration_target,
+        dependencies: std::collections::BTreeMap::new(),
+    };
+    let stamp = make_stamp(&state, configuration, publication_revision, publication_digest);
+    Ok((stamp, state))
+}
+
+pub(super) async fn read_publication<C: GenericClient + Sync>(
+    db: &C,
+    schema: &str,
+    workspace: &WorkspaceId,
+) -> PortResult<PublicationRecordV1> {
+    let row = db
+        .query_opt(
             &format!(
-                "SELECT EXISTS(SELECT 1 FROM \"{schema}\".writer_claim WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM \"{schema}\".operations WHERE workspace_id=$1 AND finalization_pending)"
+                "SELECT p.publication_revision::text,p.digest,p.publication_bytes,h.active_revision::text \
+                 FROM \"{schema}\".publication_heads h \
+                 LEFT JOIN \"{schema}\".gateway_publications p \
+                   ON p.workspace_id=h.workspace_id AND p.publication_revision=h.active_revision \
+                 WHERE h.workspace_id=$1"
             ),
             &[&workspace.as_str()],
         )
         .await
-        .map_err(database)?;
-    if field::<bool>(&writer, 0)? {
-        return Err(unavailable("snapshot.control_writer_pending"));
-    }
-    let row=db.query_opt(&format!("SELECT p.publication_revision::text,p.digest,p.publication_bytes,h.active_revision::text FROM \"{schema}\".publication_heads h LEFT JOIN \"{schema}\".gateway_publications p ON p.workspace_id=h.workspace_id AND p.publication_revision=h.active_revision WHERE h.workspace_id=$1"),&[&workspace.as_str()]).await.map_err(database)?.ok_or_else(||unavailable("snapshot.publication.no_active"))?;
+        .map_err(database)?
+        .ok_or_else(|| unavailable("snapshot.publication.no_active"))?;
     if field::<Option<String>>(&row, 3)?.is_none() {
         return Err(unavailable("snapshot.publication.no_active"));
     }
-    let publication = PublicationRecordV1::from_parts(
+    PublicationRecordV1::from_parts(
         workspace.clone(),
         GatewayPublicationRevision::new(number(field(&row, 0)?)?)
             .map_err(|_| corrupt("snapshot.publication.revision"))?,
         digest(&field::<String>(&row, 1)?)?,
         field(&row, 2)?,
     )
-    .map_err(|_| corrupt("snapshot.publication.record"))?;
+    .map_err(|_| corrupt("snapshot.publication.record"))
+}
+
+pub(super) async fn read<C: GenericClient + Sync>(
+    db: &C,
+    schema: &str,
+    workspace: &WorkspaceId,
+    key: &SnapshotProtectionKey,
+) -> PortResult<SnapshotReadContext> {
+    let state_row = db
+        .query_opt(&state_and_fence_sql(schema), &[&workspace.as_str()])
+        .await
+        .map_err(database)?
+        .ok_or_else(|| unavailable("snapshot.workspace.uninitialized"))?;
+    let state = decode_fenced_state_row(&state_row, key)?;
+    let publication = read_publication(db, schema, workspace).await?;
     let configuration = super::super::records::revisions(db, schema, workspace.as_str()).await?;
-    Ok(SnapshotReadContext {
-        stamp: SnapshotStamp {
-            control_epoch: state.epoch,
-            configuration,
-            material_revision: state.material_revision,
-            content_capture_enabled: state.content_capture_enabled,
-            upstream_capture_enabled: state.upstream_capture_enabled,
-            upstream_capture_limits: state.upstream_capture_limits,
-            publication_revision: publication.publication_revision,
-            publication_digest: publication.digest.clone(),
-            active_bundle_revision: state.active,
-            key_epoch: state.key_epoch,
-            previous_key_epoch: state.previous_key_epoch,
-            previous_read_until_ms: state.previous_read_until,
-        },
-        publication,
-    })
+    let stamp = make_stamp(
+        &state,
+        configuration,
+        publication.publication_revision,
+        publication.digest.clone(),
+    );
+    Ok(SnapshotReadContext { stamp, publication })
 }
 
 impl PgGatewaySnapshots {

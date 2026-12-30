@@ -29,6 +29,9 @@ struct Account {
     budget: Budget,
     address: String,
     policy: String,
+    base_key: String,
+    pending_key: String,
+    reservations_key: String,
 }
 pub(crate) struct Authority {
     redis: Option<Arc<SharedRedis>>,
@@ -62,6 +65,7 @@ impl Authority {
         {
             return Err(());
         }
+        let redis_prefix = redis.as_deref().map_or("", SharedRedis::prefix);
         let mut accounts = BTreeMap::new();
         let mut by_budget = BTreeMap::new();
         for budget in snapshot.budgets {
@@ -82,12 +86,18 @@ impl Authority {
             if by_budget.insert(id.clone(), address.clone()).is_some() {
                 return Err(());
             }
+            let base_key = format!("{redis_prefix}quota:{address}");
+            let pending_key = format!("{base_key}:pending");
+            let reservations_key = format!("{base_key}:reservations");
             accounts.insert(
                 address.clone(),
                 Account {
                     budget,
                     address,
                     policy,
+                    base_key,
+                    pending_key,
+                    reservations_key,
                 },
             );
         }
@@ -131,13 +141,19 @@ impl Authority {
         let account = self.accounts.get(address).ok_or_else(unavailable)?;
         Ok(account)
     }
-    fn keys(&self, account: &Account, id: &str, redis: &SharedRedis) -> Vec<String> {
-        let base = format!("{}quota:{}", redis.prefix(), account.address);
-        vec![
-            base.clone(),
-            format!("{base}:reservation:{}", id.split_once('.').unwrap().1),
-            format!("{base}:pending"),
-            format!("{base}:reservations"),
+    fn reservation_key(account: &Account, id: &str) -> String {
+        format!(
+            "{}:reservation:{}",
+            account.base_key,
+            id.split_once('.').unwrap().1
+        )
+    }
+    fn keys(&self, account: &Account, id: &str, _redis: &SharedRedis) -> [String; 4] {
+        [
+            account.base_key.clone(),
+            Self::reservation_key(account, id),
+            account.pending_key.clone(),
+            account.reservations_key.clone(),
         ]
     }
     // Keep the fixed Lua argument layout together rather than introducing an
@@ -183,14 +199,9 @@ impl Authority {
             .iter()
             .map(|s| s.as_bytes().to_vec())
             .collect::<Vec<_>>();
+        let keys = self.keys(account, id, redis);
         let result = redis
-            .eval(
-                &SPENDING_SCRIPT,
-                &self.keys(account, id, redis),
-                &args,
-                id,
-                scope,
-            )
+            .eval(&SPENDING_SCRIPT, &keys, &args, id, scope)
             .await
             .map_err(|_| unavailable())?;
         match result {
@@ -227,7 +238,11 @@ impl AsyncKeySpendAuthority for Authority {
         let Some((account, binding)) = self.account_for_key(key) else {
             return Ok(None);
         };
-        if binding.generation != generation || !id.starts_with(&format!("{}.", account.address)) {
+        if binding.generation != generation
+            || id
+                .strip_prefix(&account.address)
+                .is_none_or(|rest| !rest.starts_with('.'))
+        {
             return Err(unavailable().into());
         }
         if estimate
@@ -313,9 +328,9 @@ impl AsyncKeySpendAuthority for Authority {
                     .filter(|quote| quote.currency == account.budget.definition.policy.currency)
                     .and_then(|_| estimate.usage_micros(usage))
             } else {
-                let keys = self.keys(account, id, redis);
+                let reservation_key = Self::reservation_key(account, id);
                 let estimate = redis
-                    .eval(&ESTIMATE_SCRIPT, &[keys[1].clone()], &[], "read", scope)
+                    .eval(&ESTIMATE_SCRIPT, &[reservation_key], &[], "read", scope)
                     .await
                     .map_err(|_| unavailable())?;
                 match estimate {

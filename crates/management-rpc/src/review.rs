@@ -5,13 +5,13 @@
 mod cache;
 pub(crate) use cache::CacheKey;
 pub use cache::KubeReviewCacheConfig;
-use cache::{CachedBearer, PositiveCache, cache_key};
+use cache::{CachedBearer, Lookup, PositiveCache, cache_key};
 
 use std::{
     collections::BTreeMap,
     io::Cursor,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -98,7 +98,7 @@ pub struct KubeTokenReviewer {
     endpoint: reqwest::Url,
     bearer_token_file: PathBuf,
     cache_config: KubeReviewCacheConfig,
-    positive: Mutex<PositiveCache>,
+    positive: RwLock<PositiveCache>,
     management_token: tokio::sync::Mutex<Option<CachedBearer>>,
 }
 
@@ -157,7 +157,7 @@ impl KubeTokenReviewer {
             endpoint,
             bearer_token_file: config.bearer_token_file,
             cache_config,
-            positive: Mutex::default(),
+            positive: RwLock::default(),
             management_token: tokio::sync::Mutex::new(None),
         })
     }
@@ -186,17 +186,17 @@ impl KubeTokenReviewer {
         claimed: Option<&InstanceIdentity>,
         key: Option<CacheKey>,
         deadline: tokio::time::Instant,
-    ) -> Result<WorkloadIdentity, Status> {
+    ) -> Result<Arc<WorkloadIdentity>, Status> {
         // A review may have completed while we waited for a permit.
         if let Some(identity) = key.and_then(|key| self.cached_identity(&key)) {
             return Ok(identity);
         }
         let started = Instant::now();
-        let result = self.review_token(token, allowed, claimed).await;
+        let result = self.review_token(token, allowed, claimed).await.map(Arc::new);
         if let Some(key) = key {
             let mut cache = self
                 .positive
-                .lock()
+                .write()
                 .unwrap_or_else(|error| error.into_inner());
             match &result {
                 Ok(identity)
@@ -205,7 +205,7 @@ impl KubeTokenReviewer {
                 {
                     cache.insert(
                         key,
-                        identity.clone(),
+                        Arc::clone(identity),
                         started + Duration::from_millis(self.cache_config.positive_ttl_ms),
                         Instant::now(),
                         self.cache_config.capacity,
@@ -217,11 +217,24 @@ impl KubeTokenReviewer {
         result
     }
 
-    pub(crate) fn cached_identity(&self, key: &CacheKey) -> Option<WorkloadIdentity> {
-        self.positive
-            .lock()
+    pub(crate) fn cached_identity(&self, key: &CacheKey) -> Option<Arc<WorkloadIdentity>> {
+        let now = Instant::now();
+        let lookup = self
+            .positive
+            .read()
             .unwrap_or_else(|error| error.into_inner())
-            .get(key, Instant::now())
+            .peek(key, now);
+        match lookup {
+            Lookup::Hit(identity) => Some(identity),
+            Lookup::Miss => None,
+            Lookup::Expired => {
+                self.positive
+                    .write()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove_if_expired(key, now);
+                None
+            }
+        }
     }
 
     async fn review_token(
@@ -288,7 +301,7 @@ impl KubeTokenReviewer {
         let file = tokio::fs::File::open(&self.bearer_token_file)
             .await
             .map_err(|_| unavailable())?;
-        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_TOKEN_BYTES + 1));
+        let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
         file.take((MAX_TOKEN_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
             .await

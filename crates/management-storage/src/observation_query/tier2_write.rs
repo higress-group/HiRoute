@@ -25,9 +25,6 @@ pub(crate) async fn put_text(
     {
         return Err(Error::InvalidQuery);
     }
-    tx.batch_execute("SET LOCAL synchronous_commit=on")
-        .await
-        .map_err(storage)?;
     super::fence::content_write(tx, workspace.as_str(), epoch, request.as_str()).await?;
     let live:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3)",&[&workspace.as_str(),&epoch,&request.as_str()]).await.map_err(storage)?.get(0);
     if !live {
@@ -98,6 +95,22 @@ pub(crate) async fn put_catalog(
     epoch: &str,
     entry: &ObservationCatalogEntryV2,
 ) -> Result<(), Error> {
+    validate_catalog_entry(epoch, entry)?;
+    super::fence::content_write(tx, workspace.as_str(), epoch, entry.request_id.as_str()).await?;
+    put_catalog_inner(tx, workspace, epoch, entry).await
+}
+
+pub(crate) async fn put_catalog_fenced(
+    tx: &deadpool_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    entry: &ObservationCatalogEntryV2,
+) -> Result<(), Error> {
+    validate_catalog_entry(epoch, entry)?;
+    put_catalog_inner(tx, workspace, epoch, entry).await
+}
+
+fn validate_catalog_entry(epoch: &str, entry: &ObservationCatalogEntryV2) -> Result<(), Error> {
     if ![
         epoch,
         &entry.content_id,
@@ -114,10 +127,15 @@ pub(crate) async fn put_catalog(
     {
         return Err(Error::InvalidQuery);
     }
-    tx.batch_execute("SET LOCAL synchronous_commit=on")
-        .await
-        .map_err(storage)?;
-    super::fence::content_write(tx, workspace.as_str(), epoch, entry.request_id.as_str()).await?;
+    Ok(())
+}
+
+async fn put_catalog_inner(
+    tx: &tokio_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    entry: &ObservationCatalogEntryV2,
+) -> Result<(), Error> {
     let row=tx.query_opt("SELECT page,catalog FROM observation_query_content WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&entry.request_id.as_str(),&entry.content_id]).await.map_err(storage)?.ok_or(Error::NotFound)?;
     let page: ObservationContentPageV2 = decode(&row.get::<_, String>(0))?;
     if page.message_occurrence_id != entry.message_occurrence_id
@@ -149,6 +167,29 @@ pub(crate) async fn put_transcript(
     parent_root: Option<&str>,
     occurred_at_ms: i64,
 ) -> Result<(), Error> {
+    validate_transcript(epoch, root, parent_root, occurred_at_ms)?;
+    super::fence::content_write(tx, workspace.as_str(), epoch, root.request_id.as_str()).await?;
+    put_transcript_inner(tx, workspace, epoch, root, parent_root, occurred_at_ms).await
+}
+
+pub(crate) async fn put_transcript_fenced(
+    tx: &deadpool_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    root: &ObservationTranscriptRootV2,
+    parent_root: Option<&str>,
+    occurred_at_ms: i64,
+) -> Result<(), Error> {
+    validate_transcript(epoch, root, parent_root, occurred_at_ms)?;
+    put_transcript_inner(tx, workspace, epoch, root, parent_root, occurred_at_ms).await
+}
+
+fn validate_transcript(
+    epoch: &str,
+    root: &ObservationTranscriptRootV2,
+    parent_root: Option<&str>,
+    occurred_at_ms: i64,
+) -> Result<(), Error> {
     if occurred_at_ms < 0
         || ![
             epoch,
@@ -163,10 +204,17 @@ pub(crate) async fn put_transcript(
     {
         return Err(Error::InvalidQuery);
     }
-    tx.batch_execute("SET LOCAL synchronous_commit=on")
-        .await
-        .map_err(storage)?;
-    super::fence::content_write(tx, workspace.as_str(), epoch, root.request_id.as_str()).await?;
+    Ok(())
+}
+
+async fn put_transcript_inner(
+    tx: &tokio_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    root: &ObservationTranscriptRootV2,
+    parent_root: Option<&str>,
+    occurred_at_ms: i64,
+) -> Result<(), Error> {
     let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3)",&[&workspace.as_str(),&epoch,&root.request_id.as_str()]).await.map_err(storage)?.get(0);
     if !exists {
         return Err(Error::NotFound);
@@ -211,10 +259,28 @@ pub(crate) async fn put_message(
     if !message.bytes.is_empty() {
         return Err(Error::InvalidQuery);
     }
-    tx.batch_execute("SET LOCAL synchronous_commit=on")
-        .await
-        .map_err(storage)?;
     super::fence::content_write(tx, workspace.as_str(), epoch, message.request_id.as_str()).await?;
+    put_message_inner(tx, workspace, epoch, message).await
+}
+
+pub(crate) async fn put_message_fenced(
+    tx: &deadpool_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    message: &StoredMessageV1,
+) -> Result<(), Error> {
+    if !message.bytes.is_empty() {
+        return Err(Error::InvalidQuery);
+    }
+    put_message_inner(tx, workspace, epoch, message).await
+}
+
+async fn put_message_inner(
+    tx: &tokio_postgres::Transaction<'_>,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    message: &StoredMessageV1,
+) -> Result<(), Error> {
     let row=tx.query_opt("SELECT c.page,c.catalog,c.legacy_message,r.session_id FROM observation_query_content c JOIN observation_query_request r USING(workspace,control_epoch,request_id) WHERE c.workspace=$1 AND c.control_epoch=$2 AND c.request_id=$3 AND c.content_id=$4",&[&workspace.as_str(),&epoch,&message.request_id.as_str(),&message.content_id.as_str()]).await.map_err(storage)?.ok_or(Error::NotFound)?;
     let page: ObservationContentPageV2 = decode(&row.get::<_, String>(0))?;
     let catalog: ObservationCatalogEntryV2 =

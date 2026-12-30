@@ -7,16 +7,9 @@ use hiroute_domain::{
 use hiroute_management_storage::{
     PgPool,
     snapshot::{PgGatewaySnapshots, SnapshotProtectionKey},
+    test_support as common,
 };
 use std::{path::Path, sync::Arc};
-
-#[allow(dead_code)]
-mod common {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../management-storage/tests/repository/common.rs"
-    ));
-}
 
 #[test]
 #[ignore = "requires isolated native PostgreSQL and TLS Redis fixtures"]
@@ -131,8 +124,9 @@ fn management_deletion_acks_only_a_real_redis_receipt() {
     assert!(progress().shared_cleanup_complete);
     assert!(
         store
-            .pending_shared_deletions(&principal, 0, 32)
+            .pending_shared_deletions_in_sweep(&principal, 0, None, 32)
             .unwrap()
+            .1
             .is_empty()
     );
     // A duplicate retry at Redis observes the same barrier committed by the worker.

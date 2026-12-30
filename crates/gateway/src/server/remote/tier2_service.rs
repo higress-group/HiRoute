@@ -1,7 +1,6 @@
 //! The transport owner supplies the authenticated T35 adapter. Stream workers,
 //! ephemeral Content backing and shutdown belong to this Gateway process.
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -30,7 +29,6 @@ pub struct Tier2SenderOptions {
 /// This reader does not retain the observation workers after listener shutdown.
 pub struct Tier2SenderMonitor {
     observation: Weak<GatewayObservation>,
-    retired: Arc<AtomicU64>,
 }
 
 impl Tier2SenderMonitor {
@@ -40,12 +38,6 @@ impl Tier2SenderMonitor {
 
     pub fn lifecycle_queue(&self) -> Option<LifecycleQueueSnapshot> {
         self.observation.upgrade()?.lifecycle_queue_snapshot()
-    }
-
-    /// Includes records retired on fencing/shutdown without a receiver outcome.
-    /// These are local retirements, not counts of management-proven loss.
-    pub fn retired_without_feedback(&self) -> u64 {
-        self.retired.load(Ordering::Relaxed)
     }
 }
 
@@ -87,7 +79,6 @@ impl GatewayLauncher {
         let recovery = spill.recovery();
         let provision_content = options.managed_capture;
         let (sink, lanes) = lanes(provision_content);
-        let retired = sink.retired.clone();
         let mut observation =
             GatewayObservation::with_direct_usage_and_tier2(buffer.clone(), sink, spill);
         if options.managed_capture {
@@ -96,7 +87,6 @@ impl GatewayLauncher {
         let observation = Arc::new(observation);
         let monitor = Tier2SenderMonitor {
             observation: Arc::downgrade(&observation),
-            retired,
         };
         let (publisher, generations) = watch::channel(None);
         let scope = Tier2ScopePublisher {

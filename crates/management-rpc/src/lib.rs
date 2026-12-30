@@ -56,7 +56,7 @@ impl<H: ManagementHandlers> GatewayControl for ManagementRpc<H> {
             .check(&request, request.get_ref().instance.as_ref())
             .await?;
         self.handlers
-            .sync_config(caller, request.into_inner())
+            .sync_config(Arc::unwrap_or_clone(caller), request.into_inner())
             .await
             .map(Response::new)
     }
@@ -70,7 +70,7 @@ impl<H: ManagementHandlers> GatewayControl for ManagementRpc<H> {
             .check(&request, request.get_ref().instance.as_ref())
             .await?;
         self.handlers
-            .report_usage_batch(caller, request.into_inner())
+            .report_usage_batch(Arc::unwrap_or_clone(caller), request.into_inner())
             .await
             .map(Response::new)
     }

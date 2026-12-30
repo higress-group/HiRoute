@@ -5,21 +5,15 @@ use hiroute_application_api::ObservationDeleteApplyRequestV2;
 use hiroute_domain::{
     CanonicalDigest, DeletionDataClass, SessionDeletionSpecV1, SessionId, WorkspaceId,
 };
-use hiroute_management_storage::{PgPool, snapshot::SnapshotProtectionKey};
+use hiroute_management_storage::{
+    PgPool, snapshot::SnapshotProtectionKey, test_support as common,
+};
 use hiroute_product_session::{HostAuthority, ProductSession};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-
-#[allow(dead_code)]
-mod common {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../management-storage/tests/repository/common.rs"
-    ));
-}
 
 const SESSION: &str = "observation-session-native-retained-preview";
 const REQUEST: &str = "request-native-retained-preview";

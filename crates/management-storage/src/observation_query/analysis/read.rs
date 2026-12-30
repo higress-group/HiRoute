@@ -115,9 +115,6 @@ async fn once(
         .await
         .map_err(storage)?;
     if writer {
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(storage)?;
         scope::lock(&tx, reader.workspace().as_str(), &store.epoch).await?;
     }
     super::check_native_ready(&tx, reader.workspace().as_str(), &store.epoch).await?;
@@ -164,7 +161,9 @@ async fn once(
     } else {
         scope::load(&tx, store, reader, q, now).await?
     };
-    native::check_live(&tx, &s, now).await?;
+    if !initial {
+        native::check_live(&tx, &s, now).await?;
+    }
     let original_scope = scope::digest(&s)?;
     let mut page = ObservationAnalysisPageV1 {
         analysis_scope: Some(scope::token(store, &s)?),
@@ -327,9 +326,6 @@ async fn once(
         }
     }
     if scope::digest(&s)? != original_scope {
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(storage)?;
         scope::save(&tx, &mut s).await?;
     }
     tx.commit().await.map_err(storage)?;

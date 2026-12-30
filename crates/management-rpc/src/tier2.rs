@@ -87,7 +87,9 @@ impl DirectGrantCache {
     }
 
     fn remove(&mut self, key: &DirectGrantKey) {
-        self.entries.remove(key);
+        if self.entries.remove(key).is_some() {
+            self.order.retain(|existing| existing != key);
+        }
     }
 }
 

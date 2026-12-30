@@ -199,9 +199,6 @@ impl PgPool {
                 transaction.isolation_level(tokio_postgres::IsolationLevel::RepeatableRead);
         }
         let tx = transaction.start().await.map_err(|_| Error::Unavailable)?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(|_| Error::Unavailable)?;
         let schema = &self.config.schema;
         let companion = companion_schema(schema);
         let managed_epoch = if managed {

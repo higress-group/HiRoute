@@ -3,7 +3,6 @@ use deadpool_postgres::Transaction;
 
 const REQUIRED_TABLES: &[&str] = &[
     "workspace_revision_heads",
-    "dependency_revisions",
     "operations",
     "writer_claim",
     "apply_capabilities",

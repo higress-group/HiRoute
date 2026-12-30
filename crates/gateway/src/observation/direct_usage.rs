@@ -195,21 +195,25 @@ impl DirectUsageBuffer {
     }
 
     fn enqueue_usage(&self, usage: UsageRecord) {
+        if self.stage_usage(usage) {
+            self.flush_staged();
+        }
+    }
+
+    fn stage_usage(&self, usage: UsageRecord) -> bool {
         let Some(version) = usage.bundle_version.as_ref() else {
-            return;
+            return false;
         };
-        let workspace = version.workspace_id.clone();
-        let epoch = version.control_epoch.clone();
         let wire_bytes = record::wire_len(&usage);
         let heap_bytes = record::heap_bytes(&usage);
-        let batch_memory = batch_header_bytes(&workspace, &epoch)
+        let batch_memory = batch_header_bytes(&version.workspace_id, &version.control_epoch)
             .saturating_add(std::mem::size_of::<UsageRecord>())
             .saturating_add(heap_bytes);
         // An individually oversized record cannot displace the healthy backlog.
         if batch_memory > self.max_bytes || self.max_batches == 0 {
             self.metrics.dropped(1, 1);
             self.wake.notify_one();
-            return;
+            return false;
         }
         // Read guards coexist during normal admission. A writer exists only
         // at shutdown, when refusing a late record is intentional.
@@ -218,12 +222,12 @@ impl DirectUsageBuffer {
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 self.metrics.dropped(1, 1);
-                return;
+                return false;
             }
         };
         if !*admission {
             self.metrics.dropped(1, 1);
-            return;
+            return false;
         }
         let pending = PendingUsage {
             usage,
@@ -251,7 +255,7 @@ impl DirectUsageBuffer {
             if !self.reserve(batch_memory) {
                 self.metrics.dropped(1, 1);
                 self.wake.notify_one();
-                return;
+                return false;
             }
         }
         self.retained_records.fetch_add(1, Ordering::AcqRel);
@@ -260,7 +264,12 @@ impl DirectUsageBuffer {
             self.release(batch_memory, 1);
             self.metrics.unstage();
             self.metrics.dropped(1, 1);
+            return false;
         }
+        true
+    }
+
+    fn flush_staged(&self) {
         // Always use the channel's FIFO, including on the uncontended path.
         // A producer cannot overtake records staged while the reporter held its lock.
         if let Ok(mut state) = self.state.try_lock() {
@@ -426,7 +435,20 @@ impl ObservationRecordSink for DirectUsageBuffer {
         &self,
         records: &[ObservationRecord],
     ) -> Vec<Result<ObservationAck, ObservationNack>> {
-        records.iter().map(|record| self.deliver(record)).collect()
+        let mut staged_any = false;
+        let mut outcomes = Vec::with_capacity(records.len());
+        for record in records {
+            if let Some(usage) = record::capture(record) {
+                staged_any |= self.stage_usage(usage);
+            } else {
+                self.metrics.rejected();
+            }
+            outcomes.push(Ok(accounted_acknowledgement(record)));
+        }
+        if staged_any {
+            self.flush_staged();
+        }
+        outcomes
     }
 }
 

@@ -10,17 +10,10 @@ use hiroute_domain::*;
 use hiroute_gateway::server::remote::bundle::{BundleClock, BundleInstaller, ClockSample};
 use hiroute_management_rpc::WorkloadIdentity;
 use hiroute_management_storage::{
-    PgPool, repository::PgControlRepository, snapshot::PgGatewaySnapshots,
+    PgPool, repository::PgControlRepository, snapshot::PgGatewaySnapshots, test_support as common,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
-#[allow(dead_code)]
-mod common {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../management-storage/tests/repository/common.rs"
-    ));
-}
 #[path = "sync_tests/fixture.rs"]
 mod fixture;
 #[path = "sync_tests/refresh.rs"]
@@ -402,15 +395,15 @@ fn managed_tier2_rejects_static_authority_configuration() {
 #[test]
 fn token_review_cache_defaults_and_explicit_bounds() {
     let config: GatewaySyncDeployment = serde_json::from_value(deployment_config()).unwrap();
-    assert_eq!(config.token_review_cache.positive_ttl_ms, 5_000);
+    assert_eq!(config.token_review_cache.positive_ttl_ms, 15_000);
     assert_eq!(config.token_review_cache.capacity, 1_024);
-    assert_eq!(config.token_review_cache.bearer_refresh_ms, 1_000);
+    assert_eq!(config.token_review_cache.bearer_refresh_ms, 30_000);
     config.token_review_cache.validate().unwrap();
     for (key, value) in [
-        ("positive_ttl_ms", 10_001),
+        ("positive_ttl_ms", 60_001),
         ("capacity", 0),
         ("capacity", 65_537),
-        ("bearer_refresh_ms", 5_001),
+        ("bearer_refresh_ms", 60_001),
     ] {
         let mut input = deployment_config();
         input["token_review_cache"] = json!({ key: value });

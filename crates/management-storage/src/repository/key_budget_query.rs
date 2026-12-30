@@ -112,14 +112,184 @@ impl PgControlRepository {
                 let epoch: String = field(&row, 0)?;
                 if !field::<bool>(&row, 1)? { return Err(unavailable("compute.pg.budget_recovery")); }
                 let recovered = field::<Option<String>>(&row, 2)?.is_some();
+                let prefetched =
+                    prefetch_entries(&tx, &schema, &workspace, &epoch, &ids).await?;
                 for id in ids {
-                    budgets.push(read_entry(&tx, &schema, &workspace, &epoch, &id, target, prefix, recovered).await?);
+                    budgets.push(
+                        read_entry(
+                            &tx,
+                            &schema,
+                            &workspace,
+                            &epoch,
+                            &id,
+                            target,
+                            prefix,
+                            recovered,
+                            &prefetched,
+                        )
+                        .await?,
+                    );
                 }
             }
             tx.commit().await.map_err(database)?;
             Ok(KeyBudgetReadSnapshot { bindings, budgets, next_cursor })
         })
     }
+}
+
+struct PrefetchedBudgets {
+    definitions: BTreeMap<String, (String, String, String)>,
+    owners: BTreeMap<String, (String, bool)>,
+    periods: BTreeMap<String, Vec<(String, String, String, i64, String)>>,
+    grants: BTreeMap<String, tokio_postgres::Row>,
+    key_counts: BTreeMap<String, u64>,
+}
+
+async fn prefetch_entries(
+    tx: &deadpool_postgres::Transaction<'_>,
+    schema: &str,
+    workspace: &WorkspaceId,
+    epoch: &str,
+    ids: &[String],
+) -> PortResult<PrefetchedBudgets> {
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let def_stmt = tx
+        .prepare_cached(&format!(
+            "SELECT budget_id,definition_json,definition_digest,owner_operation_id \
+             FROM \"{schema}\".key_budget_definitions \
+             WHERE workspace_id=$1 AND budget_id=ANY($2::text[])"
+        ))
+        .await
+        .map_err(database)?;
+    let def_rows = tx
+        .query(&def_stmt, &[&workspace.as_str(), &id_refs])
+        .await
+        .map_err(database)?;
+    let mut definitions = BTreeMap::new();
+    let mut owner_ids = BTreeSet::new();
+    let mut parsed_defs = BTreeMap::new();
+    for row in def_rows {
+        let budget_id: String = field(&row, 0)?;
+        let definition_json: String = field(&row, 1)?;
+        let definition_digest: String = field(&row, 2)?;
+        let owner: String = field(&row, 3)?;
+        owner_ids.insert(owner.clone());
+        if let Ok(def) = decode::<hiroute_domain::KeyBudgetDefinitionV1>(&definition_json) {
+            parsed_defs.insert(budget_id.clone(), def);
+        }
+        definitions.insert(budget_id, (definition_json, definition_digest, owner));
+    }
+
+    let owner_refs: Vec<&str> = owner_ids.iter().map(String::as_str).collect();
+    let mut owners = BTreeMap::new();
+    if !owner_refs.is_empty() {
+        let owner_stmt = tx
+            .prepare_cached(&format!(
+                "SELECT operation_id,state,finalization_pending \
+                 FROM \"{schema}\".operations \
+                 WHERE workspace_id=$1 AND operation_id=ANY($2::text[])"
+            ))
+            .await
+            .map_err(database)?;
+        for row in tx
+            .query(&owner_stmt, &[&workspace.as_str(), &owner_refs])
+            .await
+            .map_err(database)?
+        {
+            owners.insert(
+                field::<String>(&row, 0)?,
+                (field::<String>(&row, 1)?, field::<bool>(&row, 2)?),
+            );
+        }
+    }
+
+    let period_stmt = tx
+        .prepare_cached(&format!(
+            "SELECT budget_id,definition_digest,budget_epoch::text,period_id,expires_at_ms,control_epoch \
+             FROM \"{schema}\".gateway_budget_periods \
+             WHERE workspace_id=$1 AND budget_id=ANY($2::text[]) \
+             ORDER BY budget_id,budget_epoch DESC,period_id"
+        ))
+        .await
+        .map_err(database)?;
+    let mut periods: BTreeMap<String, Vec<(String, String, String, i64, String)>> = BTreeMap::new();
+    let mut addresses = BTreeSet::new();
+    for row in tx
+        .query(&period_stmt, &[&workspace.as_str(), &id_refs])
+        .await
+        .map_err(database)?
+    {
+        let budget_id: String = field(&row, 0)?;
+        let digest: String = field(&row, 1)?;
+        let budget_epoch_str: String = field(&row, 2)?;
+        let period_id: String = field(&row, 3)?;
+        let expires_at_ms: i64 = field(&row, 4)?;
+        let control_epoch: String = field(&row, 5)?;
+        if control_epoch == epoch
+            && let Some(def) = parsed_defs.get(&budget_id)
+            && let Ok(budget_epoch) = budget_epoch_str.parse::<u64>()
+            && let Ok(expires_at_unix_ms) = unsigned(expires_at_ms)
+        {
+            let budget = KeySpendingBudgetV1 {
+                definition: def.clone(),
+                budget_epoch,
+                period_id: period_id.clone(),
+                expires_at_unix_ms,
+            };
+            addresses.insert(budget.ledger_address(workspace.as_str(), epoch));
+        }
+        periods.entry(budget_id).or_default().push((
+            digest,
+            budget_epoch_str,
+            period_id,
+            expires_at_ms,
+            control_epoch,
+        ));
+    }
+
+    let mut grants = BTreeMap::new();
+    if !addresses.is_empty() {
+        let companion = companion_schema(schema);
+        let addr_refs: Vec<&str> = addresses.iter().map(String::as_str).collect();
+        let grant_stmt = tx
+            .prepare_cached(&format!(
+                "SELECT grant_json,grant_digest,claimed,workspace_id,redis_target,redis_prefix,ledger_address,grant_id \
+                 FROM \"{companion}\".quota_provision_grants \
+                 WHERE ledger_address=ANY($1::text[])"
+            ))
+            .await
+            .map_err(database)?;
+        for row in tx.query(&grant_stmt, &[&addr_refs]).await.map_err(database)? {
+            let address: String = field(&row, 6)?;
+            grants.insert(address, row);
+        }
+    }
+
+    let count_stmt = tx
+        .prepare_cached(&format!(
+            "SELECT budget_id,count(*)::bigint \
+             FROM \"{schema}\".key_budget_bindings \
+             WHERE workspace_id=$1 AND budget_id=ANY($2::text[]) \
+             GROUP BY budget_id"
+        ))
+        .await
+        .map_err(database)?;
+    let mut key_counts = BTreeMap::new();
+    for row in tx
+        .query(&count_stmt, &[&workspace.as_str(), &id_refs])
+        .await
+        .map_err(database)?
+    {
+        key_counts.insert(field::<String>(&row, 0)?, unsigned(field(&row, 1)?)?);
+    }
+
+    Ok(PrefetchedBudgets {
+        definitions,
+        owners,
+        periods,
+        grants,
+        key_counts,
+    })
 }
 
 async fn require_owner(
@@ -146,31 +316,39 @@ async fn read_entry(
     target: &str,
     prefix: &str,
     recovered: bool,
+    prefetched: &PrefetchedBudgets,
 ) -> PortResult<KeyBudgetReadEntry> {
-    let row = tx.query_one(&format!("SELECT definition_json,definition_digest,owner_operation_id FROM \"{schema}\".key_budget_definitions WHERE workspace_id=$1 AND budget_id=$2"), &[&workspace.as_str(), &id]).await.map_err(database)?;
-    let definition_json: String = field(&row, 0)?;
-    let definition_digest: String = field(&row, 1)?;
-    let owner: String = field(&row, 2)?;
-    require_owner(tx, schema, workspace.as_str(), &owner).await?;
-    let periods = tx.query(&format!("SELECT definition_digest,budget_epoch::text,period_id,expires_at_ms,control_epoch FROM \"{schema}\".gateway_budget_periods WHERE workspace_id=$1 AND budget_id=$2 ORDER BY budget_epoch DESC,period_id"), &[&workspace.as_str(), &id]).await.map_err(database)?;
-    if periods.is_empty() {
-        return Err(unavailable("compute.pg.budget_period_missing"));
+    let (definition_json, definition_digest, owner) = prefetched
+        .definitions
+        .get(id)
+        .ok_or_else(|| unavailable("compute.pg.budget_missing"))?;
+    let (owner_state, finalization_pending) = prefetched
+        .owners
+        .get(owner)
+        .ok_or_else(|| corrupt("compute.pg.budget_owner_missing"))?;
+    if owner_state != "succeeded" || *finalization_pending {
+        return Err(unavailable("compute.pg.budget_owner_pending"));
     }
-    let definition: hiroute_domain::KeyBudgetDefinitionV1 = decode(&definition_json)?;
+    let Some(periods) = prefetched.periods.get(id).filter(|p| !p.is_empty()) else {
+        return Err(unavailable("compute.pg.budget_period_missing"));
+    };
+    let definition: hiroute_domain::KeyBudgetDefinitionV1 = decode(definition_json)?;
     let mut seen_epochs = BTreeSet::new();
     let mut seen_locators = BTreeSet::new();
     let mut verified = Vec::with_capacity(periods.len());
-    for (index, period) in periods.iter().enumerate() {
-        if field::<String>(period, 4)? != epoch {
+    for (index, (period_digest, budget_epoch_str, period_id, expires_at_ms, control_epoch)) in
+        periods.iter().enumerate()
+    {
+        if control_epoch != epoch {
             return Err(unavailable("compute.pg.budget_prior_epoch_unknown"));
         }
         let budget = KeySpendingBudgetV1 {
             definition: definition.clone(),
-            budget_epoch: field::<String>(period, 1)?
+            budget_epoch: budget_epoch_str
                 .parse()
                 .map_err(|_| corrupt("compute.pg.budget_epoch"))?,
-            period_id: field(period, 2)?,
-            expires_at_unix_ms: unsigned(field(period, 3)?)?,
+            period_id: period_id.clone(),
+            expires_at_unix_ms: unsigned(*expires_at_ms)?,
         };
         if !seen_epochs.insert(budget.budget_epoch)
             || !seen_locators.insert(budget.period_id.clone())
@@ -186,19 +364,20 @@ async fn read_entry(
                 target,
                 prefix,
                 budget,
-                &field::<String>(period, 0)?,
+                period_digest,
                 (index == 0).then_some((
                     definition_json.as_str(),
                     definition_digest.as_str(),
                     owner.as_str(),
                 )),
+                prefetched,
             )
             .await?,
         );
     }
     let current = verified.remove(0);
     if recovered {
-        let mut creation_owner = owner;
+        let mut creation_owner = owner.clone();
         let mut owners = BTreeSet::new();
         let mut expected_definition = None;
         loop {
@@ -225,7 +404,7 @@ async fn read_entry(
             return Err(unavailable("compute.pg.budget_prior_epoch_unknown"));
         }
     }
-    let key_count = unsigned(field(&tx.query_one(&format!("SELECT count(*)::bigint FROM \"{schema}\".key_budget_bindings WHERE workspace_id=$1 AND budget_id=$2"), &[&workspace.as_str(), &id]).await.map_err(database)?, 0)?)?;
+    let key_count = prefetched.key_counts.get(id).copied().unwrap_or(0);
     Ok(KeyBudgetReadEntry {
         budget: current.budget,
         key_count,
@@ -248,16 +427,18 @@ async fn read_period(
     mut budget: KeySpendingBudgetV1,
     period_digest: &str,
     current: Option<(&str, &str, &str)>,
+    prefetched: &PrefetchedBudgets,
 ) -> PortResult<KeyBudgetReadPeriod> {
     let address = budget.ledger_address(workspace.as_str(), epoch);
-    let companion = companion_schema(schema);
-    let row = tx.query_opt(&format!("SELECT grant_json,grant_digest,claimed,workspace_id,redis_target,redis_prefix,ledger_address,grant_id FROM \"{companion}\".quota_provision_grants WHERE ledger_address=$1"), &[&address]).await.map_err(database)?
+    let row = prefetched
+        .grants
+        .get(&address)
         .ok_or_else(|| unavailable("compute.pg.budget_unprovisioned"))?;
-    let grant: QuotaProvisionGrant = decode(&field::<String>(&row, 0)?)?;
-    if grant.grant_id != field::<String>(&row, 7)? {
+    let grant: QuotaProvisionGrant = decode(&field::<String>(row, 0)?)?;
+    if grant.grant_id != field::<String>(row, 7)? {
         return Err(corrupt("compute.pg.budget_grant_identity"));
     }
-    let grant_digest: String = field(&row, 1)?;
+    let grant_digest: String = field(row, 1)?;
     let (definition_json, definition_digest, owner) = if let Some((json, digest, owner)) = current {
         (json.to_owned(), digest.to_owned(), owner.to_owned())
     } else {
@@ -275,11 +456,11 @@ async fn read_period(
     verify_authority(
         &grant,
         &grant_digest,
-        field(&row, 2)?,
-        &field::<String>(&row, 3)?,
-        &field::<String>(&row, 4)?,
-        &field::<String>(&row, 5)?,
-        &field::<String>(&row, 6)?,
+        field(row, 2)?,
+        &field::<String>(row, 3)?,
+        &field::<String>(row, 4)?,
+        &field::<String>(row, 5)?,
+        &field::<String>(row, 6)?,
         workspace,
         epoch,
         target,

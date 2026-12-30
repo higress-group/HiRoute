@@ -13,28 +13,8 @@ use hiroute_management_rpc::{AuthBoundary, InternalServices, ManagementHandlers,
 use tokio_util::sync::CancellationToken;
 
 impl super::ManagementHandle {
-    /// Attach the T09 transport to this live management process. The composition
-    /// owner supplies trusted TLS/auth inputs and the actual T07/T12 handlers;
-    /// neither a plaintext listener nor a successful placeholder is installed.
-    pub fn start_rpc<H: ManagementHandlers>(
-        &mut self,
-        listener: TcpListener,
-        tls: Arc<ProjectedTls>,
-        reload_interval: Duration,
-        auth: AuthBoundary,
-        handlers: H,
-    ) -> Result<SocketAddr, String> {
-        self.start_rpc_with_internal(
-            listener,
-            tls,
-            reload_interval,
-            auth,
-            handlers,
-            InternalServices::default(),
-        )
-    }
-
-    /// Internal services retain this same authenticated listener and runtime lifetime.
+    /// Attach the T09 transport to this live management process. Internal
+    /// services retain this same authenticated listener and runtime lifetime.
     pub fn start_rpc_with_internal<H: ManagementHandlers>(
         &mut self,
         listener: TcpListener,

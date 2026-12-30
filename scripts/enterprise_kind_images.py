@@ -17,7 +17,6 @@ from urllib.parse import unquote, urlsplit
 REPO = Path(__file__).resolve().parents[1]
 RECIPE = Path("deploy/kubernetes/local-kind/images/Dockerfile")
 DAEMON = "/usr/local/bin/hirouted"
-LAUNCHER = "/usr/local/bin/hiroute-local-launch"
 PLATFORMS = {"linux/amd64": "x86_64", "linux/arm64": "aarch64"}
 BINARIES = {
     "management": ("hirouted", "hiroute", "hiroute-management-db"),
@@ -166,9 +165,9 @@ def verify_version(identity, component, revision, platform):
     )
 
 
-def preflight_role(role, image, image_id, revision, platform, launcher_digest=None):
+def preflight_role(role, image, image_id, revision, platform):
     require(IMAGE_ID.fullmatch(image_id), f"{role}: invalid image ID")
-    entrypoint = LAUNCHER if role == "gateway" and launcher_digest else DAEMON
+    entrypoint = DAEMON
     info = inspect_image(image_id)
     config = info["Config"]
     labels = config.get("Labels") or {}
@@ -203,15 +202,7 @@ def preflight_role(role, image, image_id, revision, platform, launcher_digest=No
         record["console_sha256"] = read_digests(console.stdout)
         verify_console(index.stdout, record["console_sha256"])
     else:
-        if launcher_digest:
-            launcher = docker_run(image_id, platform, "Gateway launcher digest", [LAUNCHER],
-                                  entrypoint="/usr/bin/sha256sum")
-            require(read_digests(launcher.stdout) == {LAUNCHER: launcher_digest},
-                    "Gateway launcher differs from the approved input")
-            record["launcher_sha256"] = launcher_digest
         verify_entrypoint(image_id, platform)
-        if launcher_digest:
-            verify_entrypoint(image_id, platform, entrypoint=DAEMON)
     return record
 
 
@@ -230,28 +221,20 @@ def stage_source(revision, context):
     return tomllib.loads((context / "source/rust-toolchain.toml").read_text())["toolchain"]["channel"]
 
 
-def build_images(revision, platform, launcher):
+def build_images(revision, platform):
     with tempfile.TemporaryDirectory(prefix="hiroute-kind-images-") as temporary:
         context = Path(temporary) / "context"
         context.mkdir()
         rust_version = stage_source(revision, context)
         require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", rust_version),
                 "The candidate requires a pinned Rust release")
-        launcher_digest = None
-        if launcher:
-            require(launcher.is_file(), "Gateway launcher must be an approved regular file")
-            code = launcher.read_bytes()
-            require(code, "Gateway launcher is empty")
-            (context / "hiroute-local-launch").write_bytes(code)
-            launcher_digest = hashlib.sha256(code).hexdigest()
 
         records = {}
         for role in BINARIES:
-            wrapped = role == "gateway" and launcher_digest is not None
             iidfile = Path(temporary) / f"{role}.iid"
             subprocess.run([
                 "docker", "buildx", "build", "--load", "--platform", platform, "--target",
-                "gateway-wrapped" if wrapped else role, "--iidfile", str(iidfile),
+                role, "--iidfile", str(iidfile),
                 "--build-arg", f"RUST_VERSION={rust_version}",
                 "--build-arg", f"SOURCE_SHA={revision}",
                 "--file", str(context / "source" / RECIPE), str(context),
@@ -261,8 +244,7 @@ def build_images(revision, platform, launcher):
             # Include the content ID to avoid aliasing different builds of the same commit.
             arch = platform.split("/")[1]
             image = f"hiroute/{role}:{revision}-{arch}-{image_id.removeprefix('sha256:')}"
-            records[role] = preflight_role(role, image, image_id, revision, platform,
-                                           launcher_digest if wrapped else None)
+            records[role] = preflight_role(role, image, image_id, revision, platform)
 
         verify_pair(records)
         for record in records.values():
@@ -296,13 +278,7 @@ def verify_receipt(records, revision, platform):
             and record["arch"] == records["management"]["arch"],
             f"{role}: receipt revision or platform differs",
         )
-        launcher_digest = record.get("launcher_sha256")
-        require(
-            launcher_digest is None or (role == "gateway" and DIGEST.fullmatch(launcher_digest)),
-            f"{role}: invalid launcher digest",
-        )
-        actual = preflight_role(role, record["image"], record["id"], revision, record["arch"],
-                                launcher_digest)
+        actual = preflight_role(role, record["image"], record["id"], revision, record["arch"])
         require(actual == record, f"{role}: checked image files or identity differ from images.json")
     verify_pair(records)
     verify_tags(records)
@@ -322,13 +298,10 @@ def main():
     parser.add_argument("--revision", required=True, help="complete Git commit SHA")
     parser.add_argument("--output-dir", type=Path, required=True, help="directory for images.json")
     parser.add_argument("--platform", choices=PLATFORMS, help="target platform (build default: linux/arm64)")
-    parser.add_argument("--gateway-launcher", type=Path, help="approved existing launcher code to preserve")
     parser.add_argument("--preflight-only", action="store_true", help="recheck a saved images.json")
     args = parser.parse_args()
     if not SHA.fullmatch(args.revision):
         parser.error("--revision requires a complete lowercase 40-digit Git SHA")
-    if args.preflight_only and args.gateway_launcher:
-        parser.error("--gateway-launcher is a build input")
     receipt = args.output_dir / "images.json"
     try:
         if args.preflight_only:
@@ -336,7 +309,7 @@ def main():
         else:
             args.output_dir.mkdir(parents=True, exist_ok=True)
             require(not os.path.lexists(receipt), "images.json already exists")
-            records = build_images(args.revision, args.platform or "linux/arm64", args.gateway_launcher)
+            records = build_images(args.revision, args.platform or "linux/arm64")
             write_receipt(receipt, records)
         print(f"Verified management and Gateway images for {args.revision}.")
         return 0

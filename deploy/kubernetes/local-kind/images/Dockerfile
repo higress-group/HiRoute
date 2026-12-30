@@ -50,7 +50,7 @@ RUN mkdir -p /out/gateway \
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl libgcc-s1 libstdc++6 \
+      ca-certificates curl openssl libgcc-s1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 hiroute \
     && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/hiroute hiroute \
@@ -75,7 +75,3 @@ LABEL org.opencontainers.image.revision=$SOURCE_SHA
 COPY --from=gateway-binaries /out/gateway/ /usr/local/bin/
 COPY --from=gateway-binaries --chmod=0644 /out/binaries.sha256 /usr/local/share/hiroute/binaries.sha256
 ENTRYPOINT ["/usr/local/bin/hirouted"]
-
-FROM gateway AS gateway-wrapped
-COPY --chmod=0755 hiroute-local-launch /usr/local/bin/hiroute-local-launch
-ENTRYPOINT ["/usr/local/bin/hiroute-local-launch"]

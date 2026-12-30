@@ -141,7 +141,7 @@ impl ManagementChannel {
             {
                 return Ok((
                     cached.channel.clone(),
-                    self.request(message, token_metadata(&token.bytes)?),
+                    self.request(message, token.authorization.clone()),
                 ));
             }
         }
@@ -201,13 +201,18 @@ impl ManagementChannel {
                     .await
                     .map_err(|_| ManagementChannelError::TokenRead)?,
             );
-            token_metadata(&bytes)?;
+            let authorization = token_metadata(&bytes)?;
             cached.token = Some(CachedToken {
                 stamp: token_stamp,
-                bytes: Arc::new(bytes),
+                authorization,
             });
         }
-        let authorization = token_metadata(&cached.token.as_ref().expect("loaded above").bytes)?;
+        let authorization = cached
+            .token
+            .as_ref()
+            .expect("loaded above")
+            .authorization
+            .clone();
         Ok((cached.channel.clone(), self.request(message, authorization)))
     }
 

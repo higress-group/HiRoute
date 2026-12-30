@@ -18,7 +18,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +26,13 @@ use crate::ports::ExecutionScope;
 use connection::Connection;
 
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub(crate) fn is_hex_digest(value: &str, len: usize) -> bool {
@@ -63,7 +69,7 @@ impl fmt::Debug for RedisScript {
 pub struct SharedRedis {
     config: RedisConfig,
     content_cipher: Option<content::ContentCipher>,
-    connection: Mutex<Option<Arc<Connection>>>,
+    connection: RwLock<Option<Arc<Connection>>>,
     connecting: AsyncMutex<()>,
     permits: Arc<Semaphore>,
     state: Mutex<RedisDiagnostics>,
@@ -93,7 +99,7 @@ impl SharedRedis {
         Ok(Arc::new(Self {
             config,
             content_cipher,
-            connection: Mutex::new(None),
+            connection: RwLock::new(None),
             connecting: AsyncMutex::new(()),
             permits,
             state: Mutex::new(RedisDiagnostics {

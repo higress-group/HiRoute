@@ -145,16 +145,21 @@ impl Contexts {
         let Ok(mut entries) = self.entries.lock() else {
             return vec![];
         };
-        let keys: Vec<_> = entries
-            .iter()
-            .filter(|(_, e)| {
-                all || e.last.elapsed() >= Duration::from_secs(30 * 60)
-                    || !auth
-                        .lock()
-                        .is_ok_and(|mut a| a.session_active(&e.context.session_id))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
+        let keys: Vec<_> = if all {
+            entries.keys().cloned().collect()
+        } else {
+            let mut auth_guard = auth.lock().ok();
+            entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.last.elapsed() >= Duration::from_secs(30 * 60)
+                        || !auth_guard
+                            .as_mut()
+                            .is_some_and(|a| a.session_active(&e.context.session_id))
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
         keys.into_iter()
             .filter_map(|key| entries.remove(&key))
             .map(|entry| {

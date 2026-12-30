@@ -249,10 +249,13 @@ fn stages(
         let covered = stage.history.as_ref().is_none_or(|h| {
             !h.clipped
                 && !h.capture_partial
-                && stage
-                    .assessed_history
-                    .as_ref()
-                    .is_none_or(|a| h.request_ids.iter().all(|id| a.request_ids.contains(id)))
+                && stage.assessed_history.as_ref().is_none_or(|a| {
+                    let assessed: BTreeSet<&str> =
+                        a.request_ids.iter().map(String::as_str).collect();
+                    h.request_ids
+                        .iter()
+                        .all(|id| assessed.contains(id.as_str()))
+                })
         });
         if let Some(a) = &mut stage.sample.assessment {
             a.partial |= !covered;
@@ -679,7 +682,7 @@ impl PgObservationStore {
             let next_cursor=if more{let last=selected.last().ok_or(Error::Corrupt)?;Some(encode_cursor(&authority,&Cursor{last_at:last.sample.last_at_ms,last_segment:last.sample.segment_id.clone(),..cursor})?)}else{None};
             let mut samples=selected.into_iter().map(|s|s.sample.clone()).collect::<Vec<_>>();if !q.include_routing_observations{for s in &mut samples{if let Some(selection)=&mut s.selection{selection.routing_observation=None;selection.decision_protocol=None;}}}
             let routing_observations=if q.include_routing_observations {
-                let rows=tx.query("SELECT f.safe_fact FROM observation_query_fact f JOIN observation_query_request r USING(workspace,control_epoch,request_id) LEFT JOIN observation_query_relation l USING(workspace,control_epoch,request_id) WHERE f.workspace=$1 AND f.control_epoch=$2 AND f.safe_fact::jsonb->>'event_kind'='route_decision' AND COALESCE((f.safe_fact::jsonb->>'occurred_at_ms')::bigint,r.started_at_ms)>=$3 AND COALESCE((f.safe_fact::jsonb->>'occurred_at_ms')::bigint,r.started_at_ms)<$4 AND ($5::text IS NULL OR r.session_id=$5) AND ($6::text IS NULL OR COALESCE(f.safe_fact::jsonb#>>'{routing_observation,plan_id}',f.safe_fact::jsonb#>>'{routing_context,plan_id}')=$6 OR COALESCE(f.safe_fact::jsonb#>>'{routing_observation,plan_id}',f.safe_fact::jsonb#>>'{routing_context,plan_id}') IS NULL) AND ($7::bigint IS NULL OR COALESCE(f.safe_fact::jsonb#>>'{routing_observation,plan_revision}',f.safe_fact::jsonb#>>'{routing_context,plan_revision}')::bigint=$7 OR COALESCE(f.safe_fact::jsonb#>>'{routing_observation,plan_revision}',f.safe_fact::jsonb#>>'{routing_context,plan_revision}') IS NULL) AND ($8::text[] IS NULL OR (NOT l.conflicted AND l.run_id=ANY($8))) ORDER BY f.request_id,f.id LIMIT 10001",&[&reader.workspace().as_str(),&epoch,&from,&to,&q.session_id,&q.plan_id,&q.plan_revision.map(i64::try_from).transpose().map_err(storage)?,&runs]).await.map_err(storage)?;
+                let rows=tx.query("SELECT f.safe_fact FROM observation_query_fact f JOIN observation_query_request r USING(workspace,control_epoch,request_id) LEFT JOIN observation_query_relation l USING(workspace,control_epoch,request_id) CROSS JOIN LATERAL (SELECT f.safe_fact::jsonb AS j) x WHERE f.workspace=$1 AND f.control_epoch=$2 AND x.j->>'event_kind'='route_decision' AND COALESCE((x.j->>'occurred_at_ms')::bigint,r.started_at_ms)>=$3 AND COALESCE((x.j->>'occurred_at_ms')::bigint,r.started_at_ms)<$4 AND ($5::text IS NULL OR r.session_id=$5) AND ($6::text IS NULL OR COALESCE(x.j#>>'{routing_observation,plan_id}',x.j#>>'{routing_context,plan_id}')=$6 OR COALESCE(x.j#>>'{routing_observation,plan_id}',x.j#>>'{routing_context,plan_id}') IS NULL) AND ($7::bigint IS NULL OR COALESCE(x.j#>>'{routing_observation,plan_revision}',x.j#>>'{routing_context,plan_revision}')::bigint=$7 OR COALESCE(x.j#>>'{routing_observation,plan_revision}',x.j#>>'{routing_context,plan_revision}') IS NULL) AND ($8::text[] IS NULL OR (NOT l.conflicted AND l.run_id=ANY($8))) ORDER BY f.request_id,f.id LIMIT 10001",&[&reader.workspace().as_str(),&epoch,&from,&to,&q.session_id,&q.plan_id,&q.plan_revision.map(i64::try_from).transpose().map_err(storage)?,&runs]).await.map_err(storage)?;
                 let mut safe=Vec::with_capacity(rows.len());for row in rows{reader.check(now,false,false)?;safe.push(decode::<ObservationSafeFactV2>(&row.try_get::<_,String>(0).map_err(storage)?)?);}
                 Some(hiroute_observation::query_v2::summarize_projected_routing_observations(&safe,&q,from,to)?)
             }else{None};

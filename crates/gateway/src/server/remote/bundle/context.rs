@@ -41,6 +41,7 @@ impl HmacGeneration {
 /// Debug intentionally exposes no credentials, proxy material or HMAC keys.
 pub(crate) struct RequestSnapshot {
     pub(crate) version: BundleVersion,
+    pub(super) runtime_state_namespace: Arc<str>,
     pub(crate) managed_content_capture_enabled: bool,
     pub(crate) managed_upstream_capture_enabled: bool,
     pub(crate) upstream_capture_limits:
@@ -72,23 +73,19 @@ impl fmt::Debug for RequestSnapshot {
 
 impl RequestSnapshot {
     pub(crate) fn runtime_state_namespace(&self) -> Arc<str> {
-        format!(
-            "{}:{}{}:{}",
-            self.version.workspace_id.len(),
-            self.version.workspace_id,
-            self.version.control_epoch.len(),
-            self.version.control_epoch,
-        )
-        .into()
+        Arc::clone(&self.runtime_state_namespace)
     }
 
     pub(crate) fn is_valid(&self) -> bool {
-        self.validity.is_valid(self.clock.as_ref())
-            && self.write_hmac.validity.is_valid(self.clock.as_ref())
+        let now = self.clock.monotonic();
+        now < self.validity.deadline && now < self.write_hmac.validity.deadline
     }
 
     pub(super) fn is_installable(&self) -> bool {
-        self.is_valid() && self.clock.sample().monotonic < self.material_deadline
+        let now = self.clock.monotonic();
+        now < self.validity.deadline
+            && now < self.write_hmac.validity.deadline
+            && now < self.material_deadline
     }
 
     /// A captured request may finish after expiry; admission/write authority remains separate.

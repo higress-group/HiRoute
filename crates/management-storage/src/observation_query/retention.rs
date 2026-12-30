@@ -5,7 +5,6 @@ use crate::tier1::ReportError;
 use hiroute_control_protocol::v1::{UsageRecord, UsageStream};
 use hiroute_domain::*;
 use hiroute_integrations::gateway::project_execution_payload;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 
@@ -42,12 +41,17 @@ async fn scrub_reports(
     epoch: &str,
     id: &str,
 ) -> Result<(), Error> {
-    let rows=tx.query("SELECT e.stream_id,e.sequence::text,e.record FROM tier1_event e JOIN tier1_stream s ON s.id=e.stream_id WHERE s.workspace=$1 AND s.control_epoch=$2 AND e.request_id=$3 AND octet_length(e.record)>0",&[&workspace,&epoch,&id]).await.map_err(storage)?;
-    for row in rows {
-        let bytes: Vec<u8> = row.try_get(2).map_err(storage)?;
-        let hash = Sha256::digest(bytes).to_vec();
-        tx.execute("UPDATE tier1_event SET retired_digest=$3,record=''::bytea WHERE stream_id=$1 AND sequence=$2::text::numeric",&[&row.try_get::<_,i64>(0).map_err(storage)?,&row.try_get::<_,String>(1).map_err(storage)?,&hash]).await.map_err(storage)?;
-    }
+    tx.execute(
+        "UPDATE tier1_event e
+         SET retired_digest = sha256(e.record), record = ''::bytea
+         FROM tier1_stream s
+         WHERE s.id = e.stream_id
+           AND s.workspace = $1 AND s.control_epoch = $2
+           AND e.request_id = $3 AND octet_length(e.record) > 0",
+        &[&workspace, &epoch, &id],
+    )
+    .await
+    .map_err(storage)?;
     Ok(())
 }
 /// A session tombstone also fences a request first observed in a late usage batch.
@@ -109,15 +113,65 @@ pub(super) async fn erase_request(
     tx.execute("DELETE FROM observation_query_transcript WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)?;
     tx.execute("UPDATE observation_query_request SET receipt=NULL WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)?;
     if content_only {
-        if let Some(row)=tx.query_opt("SELECT quality FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)? {
-            let quality=row.try_get::<_,Option<String>>(0).map_err(storage)?.map(|body|decode::<Vec<ExecutionFactEnvelopeV1>>(&body)).transpose()?.map(|mut facts|{for fact in &mut facts {match &mut fact.fact{ExecutionFactV1::BranchAssessmentRecorded{reason,..}=>*reason=None,ExecutionFactV1::StageAssessmentRecorded(a)=>a.reason=None,_=>{}}}encode(&facts)}).transpose()?;
-            let timeline=tx.query_opt("SELECT timeline_facts FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)?.and_then(|r|r.get::<_,Option<String>>(0)).map(|body|decode::<Vec<ExecutionFactEnvelopeV1>>(&body)).transpose()?.map(|mut facts|{for fact in &mut facts {match &mut fact.fact{ExecutionFactV1::BranchAssessmentRecorded{reason,..}=>*reason=None,ExecutionFactV1::StageAssessmentRecorded(a)=>a.reason=None,_=>{}}}encode(&facts)}).transpose()?;
-            tx.execute("UPDATE observation_query_request SET timeline_facts=$4 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id,&timeline]).await.map_err(storage)?;
-            tx.execute("UPDATE observation_query_request SET quality=$4 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id,&quality]).await.map_err(storage)?;
+        let scrub_reasons = |raw: Option<String>| -> Result<Option<String>, Error> {
+            raw.map(|body| decode::<Vec<ExecutionFactEnvelopeV1>>(&body))
+                .transpose()?
+                .map(|mut facts| {
+                    for fact in &mut facts {
+                        match &mut fact.fact {
+                            ExecutionFactV1::BranchAssessmentRecorded { reason, .. } => {
+                                *reason = None
+                            }
+                            ExecutionFactV1::StageAssessmentRecorded(a) => a.reason = None,
+                            _ => {}
+                        }
+                    }
+                    encode(&facts)
+                })
+                .transpose()
+        };
+        if let Some(row) = tx
+            .query_opt(
+                "SELECT quality,timeline_facts FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
+                &[&workspace, &epoch, &id],
+            )
+            .await
+            .map_err(storage)?
+        {
+            let quality = scrub_reasons(row.try_get::<_, Option<String>>(0).map_err(storage)?)?;
+            let timeline = scrub_reasons(row.try_get::<_, Option<String>>(1).map_err(storage)?)?;
+            tx.execute(
+                "UPDATE observation_query_request SET timeline_facts=$4,quality=$5 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
+                &[&workspace, &epoch, &id, &timeline, &quality],
+            )
+            .await
+            .map_err(storage)?;
         }
-        for row in tx.query("SELECT id,safe_fact FROM observation_query_fact WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)? {
-            let mut safe:ObservationSafeFactV2=decode(&row.try_get::<_,String>(1).map_err(storage)?)?;safe.sensitive_fields_deleted=true;
-            tx.execute("UPDATE observation_query_fact SET safe_fact=$2 WHERE id=$1",&[&row.try_get::<_,i64>(0).map_err(storage)?,&encode(&safe)?]).await.map_err(storage)?;
+        let fact_rows = tx
+            .query(
+                "SELECT id,safe_fact FROM observation_query_fact WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
+                &[&workspace, &epoch, &id],
+            )
+            .await
+            .map_err(storage)?;
+        if !fact_rows.is_empty() {
+            let mut fact_ids = Vec::with_capacity(fact_rows.len());
+            let mut fact_bodies = Vec::with_capacity(fact_rows.len());
+            for row in fact_rows {
+                let mut safe: ObservationSafeFactV2 =
+                    decode(&row.try_get::<_, String>(1).map_err(storage)?)?;
+                safe.sensitive_fields_deleted = true;
+                fact_ids.push(row.try_get::<_, i64>(0).map_err(storage)?);
+                fact_bodies.push(encode(&safe)?);
+            }
+            tx.execute(
+                "UPDATE observation_query_fact f SET safe_fact=u.safe_fact
+                 FROM unnest($1::bigint[],$2::text[]) AS u(id,safe_fact)
+                 WHERE f.id=u.id",
+                &[&fact_ids, &fact_bodies],
+            )
+            .await
+            .map_err(storage)?;
         }
     } else {
         for table in [
@@ -179,8 +233,25 @@ async fn archive(
             &row.try_get::<_, String>(6).map_err(storage)?,
         )?;
     }
-    for ((session, day, plan), aggregate) in groups {
-        tx.execute("INSERT INTO observation_query_archive(workspace,control_epoch,session_id,day,plan_id,aggregate) VALUES($1,$2,$3,$4,$5,$6)",&[&workspace,&epoch,&session,&day,&plan,&encode(&aggregate)?]).await.map_err(storage)?;
+    if !groups.is_empty() {
+        let mut sessions = Vec::with_capacity(groups.len());
+        let mut days = Vec::with_capacity(groups.len());
+        let mut plans = Vec::with_capacity(groups.len());
+        let mut aggregates = Vec::with_capacity(groups.len());
+        for ((session, day, plan), aggregate) in groups {
+            sessions.push(session);
+            days.push(day);
+            plans.push(plan);
+            aggregates.push(encode(&aggregate)?);
+        }
+        tx.execute(
+            "INSERT INTO observation_query_archive(workspace,control_epoch,session_id,day,plan_id,aggregate)
+             SELECT $1,$2,u.session_id,u.day,u.plan_id,u.aggregate
+             FROM unnest($3::text[],$4::bigint[],$5::text[],$6::text[]) AS u(session_id,day,plan_id,aggregate)",
+            &[&workspace, &epoch, &sessions, &days, &plans, &aggregates],
+        )
+        .await
+        .map_err(storage)?;
     }
     Ok(())
 }
@@ -320,7 +391,7 @@ impl PgObservationStore {
         let ws = principal.workspace_id.to_string();
         let epoch = self.epoch.clone();
         let result=self.bridge.run(None,move|pool|async move{
-            let mut db=pool.get_fast().await.map_err(storage)?;let tx=db.transaction().await.map_err(|error| database_failure("current_query",error))?;tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(|error| database_failure("current_query",error))?;
+            let mut db=pool.get_fast().await.map_err(storage)?;let tx=db.transaction().await.map_err(|error| database_failure("current_query",error))?;
             // Read-only discovery happens before the deletion fence. Every
             // mutation reselects its work after obtaining the existing locks.
             if !maintenance::pending(&tx,&ws,&epoch,now).await? {

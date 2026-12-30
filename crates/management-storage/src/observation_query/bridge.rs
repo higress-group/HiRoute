@@ -26,7 +26,7 @@ impl Bridge {
         let (sender, mut receiver) = channel::channel::<Job>(64);
         let (started, ready) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("hiroute-observation-pg".into()).spawn(move||{
-   let Ok(runtime)=tokio::runtime::Builder::new_current_thread().enable_all().build() else {let _=started.send(Err(Error::Unavailable));return};
+   let Ok(runtime)=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {let _=started.send(Err(Error::Unavailable));return};
    runtime.block_on(async move {
     let pool=match pool {Some(pool)=>pool,None=>match PgPool::open(config).await{Ok(pool)=>pool,Err(_)=>{let _=started.send(Err(Error::Unavailable));return}}};
     let version=async {let db=pool.get().await.map_err(storage)?;super::schema::validate(&db,&pool.config.schema).await.map_err(storage)}.await;

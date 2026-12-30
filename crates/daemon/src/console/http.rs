@@ -152,7 +152,7 @@ async fn checked(
                 return Ok(Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, mime)
-                    .body(Full::new(Bytes::copy_from_slice(&bytes)))
+                    .body(Full::new(bytes))
                     .expect("static response"));
             }
             return Err((StatusCode::NOT_FOUND, "COMMAND_UNKNOWN"));
@@ -314,14 +314,25 @@ async fn checked(
         let session_id = identity.id.clone();
         let context_id = context_id.clone();
         tokio::task::spawn_blocking(move || {
-            retire_contexts(&server);
-            server.contexts.acquire(
+            match server.contexts.acquire(
                 &session_id,
                 &context_id,
                 server.client.clone(),
                 server.authority.clone(),
                 server.diagnostics.clone(),
-            )
+            ) {
+                Err(AuthError::Capacity) => {
+                    retire_contexts(&server);
+                    server.contexts.acquire(
+                        &session_id,
+                        &context_id,
+                        server.client.clone(),
+                        server.authority.clone(),
+                        server.diagnostics.clone(),
+                    )
+                }
+                other => other,
+            }
         })
         .await
         .map_err(|_| auth_failure(AuthError::Unavailable))?

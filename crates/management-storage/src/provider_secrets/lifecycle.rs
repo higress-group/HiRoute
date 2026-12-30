@@ -28,7 +28,6 @@ impl PgProviderSecrets {
         self.repository.run(move |pool| async move {
             let mut client = pool.get().await.map_err(|_| unavailable())?;
             let tx = client.transaction().await.map_err(database)?;
-            tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(database)?;
             let journal = admitted(&tx, &schema, &workspace, &id, Phase::Apply).await?;
             let previous = authorize_mutation(&journal, &mutation, &workspace, Phase::Apply)?;
             if let Some(existing) = read_record(&tx, &schema, &journal, mutation.credential().credential_id()).await? {
@@ -131,7 +130,6 @@ impl PgProviderSecrets {
         self.repository.run(move |pool| async move {
             let mut client = pool.get().await.map_err(|_| unavailable())?;
             let tx = client.transaction().await.map_err(database)?;
-            tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(database)?;
             material::lock_workspace(&tx, &schema, &workspace).await?;
             let journal = admitted(&tx, &schema, &workspace, &id, Phase::Observe).await?;
             let record = read_record(&tx, &schema, &journal, &credential)

@@ -45,17 +45,12 @@ fn is_retained_capacity(error: &tokio_postgres::Error) -> bool {
 
 pub(crate) const TABLES: &[(&str, &[&str])] = &[
     (
-        "observation_tier2_revoked",
-        &["workspace", "control_epoch", "authorization_id"],
-    ),
-    (
         "observation_tier2_grant",
         &[
             "workspace",
             "control_epoch",
             "authorization_id",
             "channel",
-            "claim_uid",
             "namespace",
             "service_account",
             "pod_name",

@@ -35,7 +35,7 @@ pub(super) async fn before_install(
     schema: &str,
 ) -> Result<(), PgError> {
     let tier2:bool=client.query_one("SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname LIKE 'observation_tier2_%')",&[&schema]).await.map_err(PgError::database)?.get(0);
-    let registrations: bool = client.query_one("SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=ANY($2::text[]::name[]))", &[&schema,&vec!["observation_tier2_grant","observation_tier2_binding","observation_tier2_revoked"]]).await.map_err(PgError::database)?.get(0);
+    let registrations: bool = client.query_one("SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=ANY($2::text[]::name[]))", &[&schema,&vec!["observation_tier2_grant","observation_tier2_binding"]]).await.map_err(PgError::database)?.get(0);
     capture_storage::validate_schema(client, schema, true).await?;
     upstream_wire::validate_schema(client, schema, true).await?;
     let capacity_rejections: bool = client
@@ -276,9 +276,7 @@ async fn validate_shape(
                 && (with_registrations
                     || !matches!(
                         *name,
-                        "observation_tier2_grant"
-                            | "observation_tier2_binding"
-                            | "observation_tier2_revoked"
+                        "observation_tier2_grant" | "observation_tier2_binding"
                     ))
         }));
     let names = tables.clone().map(|(name, _)| *name).collect::<Vec<_>>();

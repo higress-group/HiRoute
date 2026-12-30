@@ -17,14 +17,23 @@ fn hash_text(hash: Sha256) -> Result<String, Error> {
 }
 
 pub(super) async fn finish_part(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     workspace: &WorkspaceId,
     epoch: &str,
     request: &str,
     id: &str,
     authority: &Tier2ContentAuthority,
 ) -> Result<ObservationBlobAcknowledgementV1, Failure> {
-    let row=tx.query_one("SELECT metadata,byte_count,published,expires_at_ms FROM observation_tier2_part WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?;
+    let part_stmt = tx
+        .prepare_cached(
+            "SELECT metadata,byte_count,published,expires_at_ms FROM observation_tier2_part WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",
+        )
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_one(&part_stmt, &[&workspace.as_str(), &epoch, &request, &id])
+        .await
+        .map_err(storage)?;
     let metadata: ConversationContentEnvelopeV1 = decode(&row.get::<_, String>(0))?;
     let count = u64::try_from(row.get::<_, i64>(1)).map_err(|_| Error::Corrupt)?;
     let digest = metadata
@@ -83,7 +92,19 @@ pub(super) async fn finish_part(
     };
     let body = encode(&page)?;
     let expires: i64 = row.get(3);
-    let inserted=tx.execute("INSERT INTO observation_query_content(workspace,control_epoch,request_id,content_id,page,expires_at_ms) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",&[&workspace.as_str(),&epoch,&request,&id,&body,&expires]).await.map_err(storage)?;
+    let content_insert_stmt = tx
+        .prepare_cached(
+            "INSERT INTO observation_query_content(workspace,control_epoch,request_id,content_id,page,expires_at_ms) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+        )
+        .await
+        .map_err(storage)?;
+    let inserted = tx
+        .execute(
+            &content_insert_stmt,
+            &[&workspace.as_str(), &epoch, &request, &id, &body, &expires],
+        )
+        .await
+        .map_err(storage)?;
     if inserted == 0 {
         let old=tx.query_one("SELECT page,expires_at_ms FROM observation_query_content WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?;
         if decode::<ObservationContentPageV2>(&old.get::<_, String>(0))? != page
@@ -115,8 +136,20 @@ pub(super) async fn finish_part(
     let mut after = -1i64;
     let mut tail = Vec::new();
     let mut index = Indexer::default();
+    let chunk_stmt = tx
+        .prepare_cached(
+            "SELECT ordinal,body,sha256 FROM observation_tier2_chunk WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4 AND ordinal>$5 ORDER BY ordinal LIMIT 32",
+        )
+        .await
+        .map_err(storage)?;
     loop {
-        let rows=tx.query("SELECT ordinal,body,sha256 FROM observation_tier2_chunk WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4 AND ordinal>$5 ORDER BY ordinal LIMIT 32",&[&workspace.as_str(),&epoch,&request,&id,&after]).await.map_err(storage)?;
+        let rows = tx
+            .query(
+                &chunk_stmt,
+                &[&workspace.as_str(), &epoch, &request, &id, &after],
+            )
+            .await
+            .map_err(storage)?;
         if rows.is_empty() {
             break;
         }
@@ -175,7 +208,27 @@ pub(super) async fn finish_part(
     let sha = hash_text(sha)?;
     let source = authority.version().encode_to_vec();
     let key_epoch = authority.key_epoch().to_string();
-    let integrity=tx.execute("INSERT INTO observation_tier2_integrity(workspace,control_epoch,request_id,content_id,body_sha256,source_bundle,key_epoch) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric) ON CONFLICT DO NOTHING",&[&workspace.as_str(),&epoch,&request,&id,&sha,&source,&key_epoch]).await.map_err(storage)?;
+    let integrity_stmt = tx
+        .prepare_cached(
+            "INSERT INTO observation_tier2_integrity(workspace,control_epoch,request_id,content_id,body_sha256,source_bundle,key_epoch) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric) ON CONFLICT DO NOTHING",
+        )
+        .await
+        .map_err(storage)?;
+    let integrity = tx
+        .execute(
+            &integrity_stmt,
+            &[
+                &workspace.as_str(),
+                &epoch,
+                &request,
+                &id,
+                &sha,
+                &source,
+                &key_epoch,
+            ],
+        )
+        .await
+        .map_err(storage)?;
     if integrity == 0 {
         let old=tx.query_one("SELECT body_sha256,source_bundle,key_epoch::text FROM observation_tier2_integrity WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?;
         if old.get::<_, String>(0) != sha
@@ -202,7 +255,7 @@ pub(super) async fn finish_part(
         attempt_id: metadata.attempt_id.as_ref().map(ToString::to_string),
         capture: metadata.capture.clone(),
     };
-    super::super::tier2_write::put_catalog(tx, workspace, epoch, &catalog).await?;
+    super::super::tier2_write::put_catalog_fenced(tx, workspace, epoch, &catalog).await?;
     let message = StoredMessageV1 {
         request_id: metadata.correlation.request_id.clone(),
         attempt_id: metadata.attempt_id.clone(),
@@ -224,10 +277,32 @@ pub(super) async fn finish_part(
         occurred_at_unix_nanos: metadata.occurred_at_unix_nanos,
         bytes: vec![],
     };
-    super::super::tier2_write::put_message(tx, workspace, epoch, &message).await?;
-    tx.execute("UPDATE observation_tier2_part SET published=true,body_sha256=$5 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id,&sha]).await.map_err(storage)?;
+    super::super::tier2_write::put_message_fenced(tx, workspace, epoch, &message).await?;
+    let publish_part_stmt = tx
+        .prepare_cached(
+            "UPDATE observation_tier2_part SET published=true,body_sha256=$5 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",
+        )
+        .await
+        .map_err(storage)?;
+    tx.execute(
+        &publish_part_stmt,
+        &[&workspace.as_str(), &epoch, &request, &id, &sha],
+    )
+    .await
+    .map_err(storage)?;
     if textual(media) {
-        tx.execute("DELETE FROM observation_tier2_chunk WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?;
+        let delete_chunks_stmt = tx
+            .prepare_cached(
+                "DELETE FROM observation_tier2_chunk WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",
+            )
+            .await
+            .map_err(storage)?;
+        tx.execute(
+            &delete_chunks_stmt,
+            &[&workspace.as_str(), &epoch, &request, &id],
+        )
+        .await
+        .map_err(storage)?;
     }
     Ok(ObservationBlobAcknowledgementV1 {
         content_id: id.into(),
@@ -255,7 +330,7 @@ impl Indexer {
     #[allow(clippy::too_many_arguments)]
     async fn push(
         &mut self,
-        tx: &Transaction<'_>,
+        tx: &deadpool_postgres::Transaction<'_>,
         workspace: &WorkspaceId,
         epoch: &str,
         request: &str,
@@ -282,7 +357,7 @@ impl Indexer {
     }
     async fn flush(
         &mut self,
-        tx: &Transaction<'_>,
+        tx: &deadpool_postgres::Transaction<'_>,
         workspace: &WorkspaceId,
         epoch: &str,
         request: &str,
@@ -300,10 +375,51 @@ impl Indexer {
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            tx.execute("INSERT INTO observation_query_content_chunk(workspace,control_epoch,request_id,content_id,ordinal,start_byte,body,search_start,folded,offsets,grams) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",&[&workspace.as_str(),&epoch,&request,&id,&self.ordinal,&self.offset,&self.pending,&search_start,&folded,&offsets,&grams]).await.map_err(storage)?;
+            let chunk_insert = tx
+                .prepare_cached(
+                    "INSERT INTO observation_query_content_chunk(workspace,control_epoch,request_id,content_id,ordinal,start_byte,body,search_start,folded,offsets,grams) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                )
+                .await
+                .map_err(storage)?;
+            tx.execute(
+                &chunk_insert,
+                &[
+                    &workspace.as_str(),
+                    &epoch,
+                    &request,
+                    &id,
+                    &self.ordinal,
+                    &self.offset,
+                    &self.pending,
+                    &search_start,
+                    &folded,
+                    &offsets,
+                    &grams,
+                ],
+            )
+            .await
+            .map_err(storage)?;
             let proof = CanonicalDigest::of(&(self.ordinal, self.offset, &self.pending))
                 .map_err(storage)?;
-            tx.execute("INSERT INTO observation_tier2_live_chunk(workspace,control_epoch,request_id,content_id,ordinal,sha256) VALUES($1,$2,$3,$4,$5,$6)",&[&workspace.as_str(),&epoch,&request,&id,&self.ordinal,&proof.as_str()]).await.map_err(storage)?;
+            let live_insert = tx
+                .prepare_cached(
+                    "INSERT INTO observation_tier2_live_chunk(workspace,control_epoch,request_id,content_id,ordinal,sha256) VALUES($1,$2,$3,$4,$5,$6)",
+                )
+                .await
+                .map_err(storage)?;
+            tx.execute(
+                &live_insert,
+                &[
+                    &workspace.as_str(),
+                    &epoch,
+                    &request,
+                    &id,
+                    &self.ordinal,
+                    &proof.as_str(),
+                ],
+            )
+            .await
+            .map_err(storage)?;
         }
         self.offset = self
             .offset

@@ -1,11 +1,10 @@
 //! Management is the only product owner of this PostgreSQL boundary.
 //! Gateway configuration and runtime dependencies never contain a PG connection.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 extern crate self as hiroute_management_storage;
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/repository/common.rs"]
-mod test_common;
+pub mod test_support;
 
 pub mod backup_gate;
 pub mod compensation;

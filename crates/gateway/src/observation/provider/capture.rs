@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use bytes::Bytes;
 use hiroute_gateway_core::runtime::attempt::PrecommitEvent;
 use hiroute_gateway_core::runtime::body::{BudgetTree, MemoryRole, Reservation, StreamBudget};
 use tokio_util::sync::CancellationToken;
@@ -96,7 +97,7 @@ enum CaptureJob {
         request: RequestObservation,
         attempt: Arc<AttemptObservation>,
         frame_id: String,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         end_stream: bool,
         reservation: CaptureReservation,
     },
@@ -105,7 +106,9 @@ enum CaptureJob {
 
 enum CapturedNativeEvent {
     Head(u16),
+    #[cfg_attr(not(test), allow(dead_code))]
     Body(Vec<u8>),
+    BodyBytes(Bytes),
     EndStream,
 }
 
@@ -260,7 +263,7 @@ impl CanonicalCaptureHandle {
                 })?;
                 return Some(PreparedNativeCapture {
                     handle: self.clone(),
-                    event: CapturedNativeEvent::Body(source.to_vec()),
+                    event: CapturedNativeEvent::BodyBytes(source.clone()),
                     reservation,
                 });
             }
@@ -290,7 +293,7 @@ impl CanonicalCaptureHandle {
         request: RequestObservation,
         attempt: Arc<AttemptObservation>,
         frame_id: String,
-        bytes: &[u8],
+        bytes: Bytes,
         end_stream: bool,
     ) -> Result<(), &'static str> {
         if let Some(reason) = self.failure_reason() {
@@ -311,7 +314,7 @@ impl CanonicalCaptureHandle {
             request,
             attempt,
             frame_id,
-            bytes: bytes.to_vec(),
+            bytes,
             end_stream,
             reservation,
         };
@@ -422,7 +425,12 @@ fn capture_worker(
 ) {
     let mut states = BTreeMap::<u64, CaptureWorkerState>::new();
     loop {
-        match receiver.recv_timeout(CAPTURE_POLL_INTERVAL) {
+        let received = if states.is_empty() {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            receiver.recv_timeout(CAPTURE_POLL_INTERVAL)
+        };
+        match received {
             Ok(job) => {
                 let job = *job;
                 if matches!(job, CaptureJob::Wake) {

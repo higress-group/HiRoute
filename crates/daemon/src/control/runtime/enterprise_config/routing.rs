@@ -422,13 +422,7 @@ impl RoutingFactsPort for EnterpriseConfig {
 
 #[cfg(test)]
 mod tests {
-    #[allow(dead_code)]
-    mod fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../management-storage/tests/repository/common.rs"
-        ));
-    }
+    use hiroute_management_storage::test_support as fixture;
 
     #[test]
     fn management_host_fixture_materializes_a_routable_saved_binding() {

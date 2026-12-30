@@ -1,13 +1,6 @@
 use super::*;
+pub(super) use crate::test_support as common;
 use serde_json::json;
-
-#[allow(dead_code)]
-pub(super) mod common {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/repository/common.rs"
-    ));
-}
 
 pub(super) fn header_operation(
     workspace: &WorkspaceId,

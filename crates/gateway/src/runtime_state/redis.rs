@@ -42,11 +42,12 @@ impl NamespaceStore {
         // Anchor before the round trip. Using remaining TTL against a later instant
         // would extend a lease by network time and allow a stale probe to complete.
         let anchor = Instant::now();
+        let keys = self.redis_keys_cached(key);
         let result = self
             .client
             .eval(
                 &self.script,
-                &self.redis_keys(key),
+                &*keys,
                 &[b"read".to_vec()],
                 "runtime-read",
                 scope,
@@ -116,15 +117,10 @@ impl NamespaceStore {
             cooldown.to_string().into_bytes(),
             lease.to_string().into_bytes(),
         ];
+        let keys = self.redis_keys_cached(key);
         match self
             .client
-            .eval(
-                &self.script,
-                &self.redis_keys(key),
-                &args,
-                "runtime-cas",
-                scope,
-            )
+            .eval(&self.script, &*keys, &args, "runtime-cas", scope)
             .await
             .map_err(map_error)?
         {
@@ -158,15 +154,10 @@ impl NamespaceStore {
             next.to_string().into_bytes(),
             millis.to_string().into_bytes(),
         ];
+        let keys = self.redis_keys_cached(key);
         match self
             .client
-            .eval(
-                &self.script,
-                &self.redis_keys(key),
-                &args,
-                "runtime-lease",
-                scope,
-            )
+            .eval(&self.script, &*keys, &args, "runtime-lease", scope)
             .await
             .map_err(map_error)?
         {

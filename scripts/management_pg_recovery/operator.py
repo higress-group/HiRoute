@@ -14,11 +14,12 @@ import subprocess
 import tempfile
 import time
 
-from .isolated import NotDrained
-
-
 MIGRATION_LOCK = 0x48_69_52_6F_75_74_65
 CONNECT_TIMEOUT_SECONDS = 10
+
+
+class NotDrained(RuntimeError):
+    """The cut cannot be taken or used."""
 
 
 def literal(value: str) -> str:

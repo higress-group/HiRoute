@@ -16,38 +16,49 @@ pub(super) struct State {
     pub deletion_floor: u64,
 }
 
+pub(super) const SELECT_COLUMNS: &str = "w.control_epoch,w.protection_key_id,w.material_revision,w.active_bundle_revision::text,w.current_key_epoch::text,w.previous_key_epoch::text,w.previous_read_until_ms,w.deletion_head::text,w.deletion_floor::text,COALESCE(w.content_capture_epoch = w.control_epoch, false),COALESCE(w.upstream_capture_epoch = w.control_epoch, false),w.upstream_capture_request_kib,w.upstream_capture_response_kib";
+
+pub(super) fn decode_row(
+    row: &tokio_postgres::Row,
+    key: &SnapshotProtectionKey,
+) -> PortResult<State> {
+    if field::<String>(row, 1)? != key.identity().as_str() {
+        return Err(error(
+            hiroute_domain::PortErrorCode::Crypto,
+            "snapshot.protection_key",
+        ));
+    }
+    Ok(State {
+        epoch: field(row, 0)?,
+        material_revision: unsigned(field(row, 2)?)?,
+        active: field::<Option<String>>(row, 3)?.map(number).transpose()?,
+        key_epoch: number(field(row, 4)?)?,
+        previous_key_epoch: field::<Option<String>>(row, 5)?.map(number).transpose()?,
+        previous_read_until: field::<Option<i64>>(row, 6)?.map(unsigned).transpose()?,
+        deletion_head: number(field(row, 7)?)?,
+        deletion_floor: number(field(row, 8)?)?,
+        content_capture_enabled: field(row, 9)?,
+        upstream_capture_enabled: field(row, 10)?,
+        upstream_capture_limits: super::super::upstream_capture::limits(row, 11, 12)?,
+    })
+}
+
 pub(super) async fn read<C: GenericClient + Sync>(
     db: &C,
     schema: &str,
     workspace: &str,
     key: &SnapshotProtectionKey,
 ) -> PortResult<Option<State>> {
-    super::schema::require(db, schema)
+    let row = db
+        .query_opt(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM \"{schema}\".gateway_sync_workspaces w WHERE w.workspace_id=$1"
+            ),
+            &[&workspace],
+        )
         .await
-        .map_err(|_| unavailable("snapshot.pg.schema"))?;
-    let row=db.query_opt(&format!("SELECT control_epoch,protection_key_id,material_revision,active_bundle_revision::text,current_key_epoch::text,previous_key_epoch::text,previous_read_until_ms,deletion_head::text,deletion_floor::text,COALESCE(content_capture_epoch = control_epoch, false),COALESCE(upstream_capture_epoch = control_epoch, false),upstream_capture_request_kib,upstream_capture_response_kib FROM \"{schema}\".gateway_sync_workspaces WHERE workspace_id=$1"),&[&workspace]).await.map_err(database)?;
-    row.map(|row| {
-        if field::<String>(&row, 1)? != key.identity().as_str() {
-            return Err(error(
-                hiroute_domain::PortErrorCode::Crypto,
-                "snapshot.protection_key",
-            ));
-        }
-        Ok(State {
-            epoch: field(&row, 0)?,
-            material_revision: unsigned(field(&row, 2)?)?,
-            active: field::<Option<String>>(&row, 3)?.map(number).transpose()?,
-            key_epoch: number(field(&row, 4)?)?,
-            previous_key_epoch: field::<Option<String>>(&row, 5)?.map(number).transpose()?,
-            previous_read_until: field::<Option<i64>>(&row, 6)?.map(unsigned).transpose()?,
-            deletion_head: number(field(&row, 7)?)?,
-            deletion_floor: number(field(&row, 8)?)?,
-            content_capture_enabled: field(&row, 9)?,
-            upstream_capture_enabled: field(&row, 10)?,
-            upstream_capture_limits: super::super::upstream_capture::limits(&row, 11, 12)?,
-        })
-    })
-    .transpose()
+        .map_err(database)?;
+    row.map(|row| decode_row(&row, key)).transpose()
 }
 
 pub(crate) fn material_aad(

@@ -125,16 +125,11 @@ CREATE TABLE IF NOT EXISTS observation_tier2_lifecycle (
  PRIMARY KEY(workspace,control_epoch,producer_id,producer_epoch,stream_id,event_id),
  FOREIGN KEY(workspace,control_epoch,request_id) REFERENCES observation_query_request(workspace,control_epoch,request_id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS observation_tier2_revoked (
- workspace text NOT NULL,control_epoch text NOT NULL,authorization_id text NOT NULL,
- PRIMARY KEY(workspace,control_epoch,authorization_id)
-);
 CREATE TABLE IF NOT EXISTS observation_tier2_grant (
  workspace text NOT NULL,control_epoch text NOT NULL,authorization_id text NOT NULL,channel text NOT NULL,
- claim_uid text NOT NULL,namespace text NOT NULL,service_account text NOT NULL,pod_name text NOT NULL,pod_uid text NOT NULL,grant_digest text NOT NULL,revoked boolean NOT NULL DEFAULT false,
+ namespace text NOT NULL,service_account text NOT NULL,pod_name text NOT NULL,pod_uid text NOT NULL,grant_digest text NOT NULL,revoked boolean NOT NULL DEFAULT false,
  PRIMARY KEY(workspace,control_epoch,authorization_id,channel)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS observation_tier2_grant_volume ON observation_tier2_grant(workspace,control_epoch,claim_uid,channel) WHERE NOT revoked;
 CREATE UNIQUE INDEX IF NOT EXISTS observation_tier2_grant_holder ON observation_tier2_grant(workspace,control_epoch,namespace,pod_name,pod_uid,channel) WHERE NOT revoked;
 CREATE TABLE IF NOT EXISTS observation_tier2_binding (
  workspace text NOT NULL,control_epoch text NOT NULL,authorization_id text NOT NULL,channel text NOT NULL,process_epoch text NOT NULL,

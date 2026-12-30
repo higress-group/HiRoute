@@ -1,12 +1,8 @@
+use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    io::Read,
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, io::Read, path::Path, sync::OnceLock};
 pub(super) struct Assets {
-    files: BTreeMap<String, (&'static str, Arc<[u8]>)>,
+    files: BTreeMap<String, (&'static str, Bytes)>,
     fingerprint: OnceLock<String>,
 }
 impl Assets {
@@ -25,7 +21,7 @@ impl Assets {
     fn visit(
         root: &Path,
         dir: &Path,
-        files: &mut BTreeMap<String, (&'static str, Arc<[u8]>)>,
+        files: &mut BTreeMap<String, (&'static str, Bytes)>,
         total: &mut usize,
     ) -> Result<(), ()> {
         let metadata = std::fs::symlink_metadata(dir).map_err(|_| ())?;
@@ -80,11 +76,11 @@ impl Assets {
             if bytes.len() > 16 * 1024 * 1024 || *total > 64 * 1024 * 1024 {
                 return Err(());
             }
-            files.insert(format!("/{relative}"), (mime, Arc::from(bytes)));
+            files.insert(format!("/{relative}"), (mime, Bytes::from(bytes)));
         }
         Ok(())
     }
-    pub fn get(&self, path: &str) -> Option<(&'static str, Arc<[u8]>)> {
+    pub fn get(&self, path: &str) -> Option<(&'static str, Bytes)> {
         self.files
             .get(if matches!(path, "/" | "/launch") {
                 "/index.html"

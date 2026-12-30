@@ -25,7 +25,7 @@ struct StoredCredential {
     key_id: Arc<str>,
     generation: u64,
     header: HeaderName,
-    value: HeaderValue,
+    capability: Arc<Authorization>,
     deadline: Arc<CredentialDeadline>,
     spending: Option<Arc<dyn crate::ports::AsyncKeySpendAuthority>>,
 }
@@ -56,10 +56,7 @@ impl StoredCredential {
         transport: Option<CredentialTransportOverride>,
     ) -> Result<crate::ports::CredentialLease, PortError> {
         self.deadline.check().map_err(|_| PortError::Rejected)?;
-        let capability = Arc::new(Authorization {
-            header: self.header.clone(),
-            value: self.value.clone(),
-        });
+        let capability: Arc<dyn CredentialAuthorizationCapability> = Arc::clone(&self.capability);
         let lease = match transport {
             Some(transport) => crate::ports::CredentialLease::from_capability_with_transport(
                 Arc::clone(&reference),
@@ -129,7 +126,7 @@ struct DecisionPool {
 
 pub(super) struct SnapshotCredentials {
     values: BTreeMap<String, Vec<StoredCredential>>,
-    targets: BTreeMap<(String, IngressProtocol), Vec<ExactTarget>>,
+    targets: BTreeMap<IngressProtocol, BTreeMap<String, Vec<ExactTarget>>>,
     headers: BTreeSet<(String, String)>,
     decisions: BTreeMap<String, DecisionPool>,
     prices: Arc<hiroute_domain::PriceSnapshot>,
@@ -171,6 +168,10 @@ impl SnapshotCredentials {
                 return Err(BundleError::Incomplete);
             }
             authorization.set_sensitive(true);
+            let capability = Arc::new(Authorization {
+                header: header.clone(),
+                value: authorization,
+            });
             decoded
                 .entry(value.credential_ref.clone())
                 .or_default()
@@ -179,7 +180,7 @@ impl SnapshotCredentials {
                     key_id: value.key_id.clone().into(),
                     generation: value.generation,
                     header,
-                    value: authorization,
+                    capability,
                     spending: spending.clone(),
                     deadline: Arc::new(CredentialDeadline {
                         clock: Arc::clone(&clock),
@@ -187,7 +188,8 @@ impl SnapshotCredentials {
                     }),
                 });
         }
-        let mut targets: BTreeMap<(String, IngressProtocol), Vec<ExactTarget>> = BTreeMap::new();
+        let mut targets: BTreeMap<IngressProtocol, BTreeMap<String, Vec<ExactTarget>>> =
+            BTreeMap::new();
         for candidate in validation::candidates(publication) {
             for profile in &candidate.protocol_profiles {
                 let profile: CandidateProtocolProfile = serde_json::from_value(
@@ -231,10 +233,9 @@ impl SnapshotCredentials {
                     None => candidate.operational_target.clone(),
                 };
                 targets
-                    .entry((
-                        candidate.stable_target_key.clone(),
-                        profile.capability.upstream_protocol,
-                    ))
+                    .entry(profile.capability.upstream_protocol)
+                    .or_default()
+                    .entry(candidate.stable_target_key.clone())
                     .or_default()
                     .push(ExactTarget {
                         binding: candidate
@@ -335,10 +336,8 @@ impl SnapshotCredentials {
 
     fn target(&self, request: &CredentialLeaseRequest<'_>) -> Result<&ExactTarget, PortError> {
         self.targets
-            .get(&(
-                request.execution_binding_id.into(),
-                request.upstream_protocol,
-            ))
+            .get(&request.upstream_protocol)
+            .and_then(|by_binding| by_binding.get(request.execution_binding_id))
             .and_then(|targets| targets.iter().find(|target| target.matches(request)))
             .ok_or(PortError::Rejected)
     }

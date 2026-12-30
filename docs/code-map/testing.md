@@ -17,20 +17,6 @@ exchanges both generated RPCs over loopback. [Business component cases](../../cr
 rebuild the production price index and native route registry, reject corrupted components,
 and retain generation, workspace, lineage and exact binding membership.
 The [protocol contract](../../crates/control-protocol/README.md) owns their wire semantics.
-[Recovery-read native component vectors](../../crates/management-storage/tests/observation_recovery.rs)
-exercise exact restored request facts, valuation and body reads with current-epoch
-tombstones, immutable source coordinates, duplicate-ID rejection and read-only
-lineage authority.
-The same native fixture includes [historical expiry](../../crates/management-storage/tests/support/restored_retention.rs)
-for detail retirement, body-only expiry, current live data, unbound epochs,
-original wire hashes/watermarks, replay tombstones and unready restore refusal. Full backup restore,
-aggregated six-view comparison and cross-epoch deletion remain deployment cases.
-[Closed-target binding cases](../../crates/management-storage/tests/observation_recovery_qualification.rs)
-exercise the deployable operator qualifier on an explicitly seeded native target,
-including open-admission refusal, plan-pin rejection, runtime-role read-only
-projection and rollback with readiness unchanged. Seeded component results do not
-replace an owner artifact produced from a genuine prepared restore; the actual
-application recovery and six-view cases remain separate deployment acceptance.
 [Memory lifecycle regressions](../../crates/gateway/src/server/remote/bundle/tests.rs) cover
 complete installation, retained V1, expiry, renewal, rollback and source-scoped decision keys.
 [Core write-boundary cases](../../crates/gateway-core/tests/attempt_exchange/send_guard.rs)

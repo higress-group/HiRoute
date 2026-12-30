@@ -5,7 +5,6 @@ use hiroute_control_protocol::v1::InstanceIdentity;
 #[derive(Clone)]
 pub struct Tier2HolderGrant {
     pub authorization_id: String,
-    pub claim_uid: String,
     pub namespace: String,
     pub service_account: String,
     pub pod_name: String,
@@ -33,40 +32,27 @@ impl PgTier2Store {
         .map_err(storage)?;
         let grant = Tier2HolderGrant {
             authorization_id: format!("direct:{digest}"),
-            claim_uid: format!("direct:{digest}"),
             namespace: instance.namespace.clone(),
             service_account: instance.service_account.clone(),
             pod_name: instance.pod_name.clone(),
             pod_uid: instance.pod_uid.clone(),
             channels: vec![channel],
         };
-        self.install_holder_grants(std::slice::from_ref(&grant), &[])
+        self.install_holder_grants(std::slice::from_ref(&grant))
             .await?;
         Ok(grant)
     }
 
-    /// Operator-owned policy only. Omitting a grant does not revoke another
-    /// replica's authority; revocation IDs are explicit and irreversible.
-    pub async fn install_holder_grants(
-        &self,
-        grants: &[Tier2HolderGrant],
-        revoked: &[String],
-    ) -> Result<(), Error> {
+    /// Persist active holder grants idempotently without disturbing other replicas.
+    pub async fn install_holder_grants(&self, grants: &[Tier2HolderGrant]) -> Result<(), Error> {
         let mut db = self.pool.get().await.map_err(storage)?;
         let tx = db.transaction().await.map_err(storage)?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(storage)?;
         let schema = &self.pool.config.schema;
         let current=tx.query_opt(&format!("SELECT 1 FROM \"{schema}\".gateway_sync_workspaces w JOIN \"{schema}\".gateway_control_epochs e USING(workspace_id,control_epoch) WHERE w.workspace_id=$1 AND w.control_epoch=$2 AND e.recovery_ready FOR SHARE OF w,e"),&[&self.workspace.as_str(),&self.epoch]).await.map_err(storage)?;
         current.ok_or(Error::Unauthorized)?;
         super::super::ingest::lock(&tx, self.workspace.as_str(), &self.epoch)
             .await
             .map_err(storage)?;
-        for id in revoked {
-            tx.execute("INSERT INTO observation_tier2_revoked(workspace,control_epoch,authorization_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&self.workspace.as_str(),&self.epoch,id]).await.map_err(storage)?;
-            tx.execute("UPDATE observation_tier2_grant SET revoked=true WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3", &[&self.workspace.as_str(),&self.epoch,id]).await.map_err(storage)?;
-        }
         for grant in grants {
             let mut channels = grant
                 .channels
@@ -76,7 +62,6 @@ impl PgTier2Store {
             channels.sort_unstable();
             let digest = CanonicalDigest::of(&(
                 &grant.authorization_id,
-                &grant.claim_uid,
                 &grant.namespace,
                 &grant.service_account,
                 &grant.pod_name,
@@ -91,12 +76,8 @@ impl PgTier2Store {
             }
             for channel in &grant.channels {
                 let channel = channel.as_str();
-                let revoked: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_tier2_revoked WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3)", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id]).await.map_err(storage)?.get(0);
-                if revoked {
-                    return Err(Error::Unauthorized);
-                }
-                tx.execute("INSERT INTO observation_tier2_grant(workspace,control_epoch,authorization_id,channel,claim_uid,namespace,service_account,pod_name,pod_uid,grant_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(workspace,control_epoch,authorization_id,channel) DO NOTHING", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.claim_uid,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid,&digest]).await.map_err(storage)?;
-                let exact: bool = tx.query_one("SELECT NOT revoked AND claim_uid=$5 AND namespace=$6 AND service_account=$7 AND pod_name=$8 AND pod_uid=$9 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.claim_uid,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid]).await.map_err(storage)?.get(0);
+                tx.execute("INSERT INTO observation_tier2_grant(workspace,control_epoch,authorization_id,channel,namespace,service_account,pod_name,pod_uid,grant_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(workspace,control_epoch,authorization_id,channel) DO NOTHING", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid,&digest]).await.map_err(storage)?;
+                let exact: bool = tx.query_one("SELECT NOT revoked AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid]).await.map_err(storage)?.get(0);
                 if !exact {
                     return Err(Error::Unauthorized);
                 }
@@ -108,7 +89,7 @@ impl PgTier2Store {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn bind(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     workspace: &str,
     epoch: &str,
     instance: &InstanceIdentity,
@@ -117,7 +98,7 @@ pub(super) async fn bind(
     managed_capture: bool,
 ) -> Result<(), Error> {
     let channel = stream.channel.as_str();
-    let active = tx.query_opt("SELECT 1 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4 AND claim_uid=$5 AND namespace=$6 AND service_account=$7 AND pod_name=$8 AND pod_uid=$9 AND NOT revoked FOR SHARE", &[&workspace,&epoch,&grant.authorization_id,&channel,&grant.claim_uid,&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid]).await.map_err(storage)?;
+    let active = tx.query_opt("SELECT 1 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4 AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 AND NOT revoked FOR SHARE", &[&workspace,&epoch,&grant.authorization_id,&channel,&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid]).await.map_err(storage)?;
     active.ok_or(Error::Unauthorized)?;
     if managed_capture {
         let previous = tx
@@ -146,8 +127,8 @@ pub(super) async fn bind(
                 ];
                 tx.execute(
                     "INSERT INTO observation_tier2_grant(workspace,control_epoch,authorization_id,
-                        channel,claim_uid,namespace,service_account,pod_name,pod_uid,grant_digest,revoked)
-                     SELECT workspace,control_epoch,$5,channel,claim_uid,namespace,service_account,
+                        channel,namespace,service_account,pod_name,pod_uid,grant_digest,revoked)
+                     SELECT workspace,control_epoch,$5,channel,namespace,service_account,
                         pod_name,pod_uid,grant_digest,true FROM observation_tier2_grant
                      WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4",
                     args,
@@ -177,7 +158,7 @@ pub(super) async fn bind(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn require(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     workspace: &str,
     epoch: &str,
     instance: &InstanceIdentity,
@@ -188,7 +169,32 @@ pub(super) async fn require(
     stream_id: &str,
 ) -> Result<(), Error> {
     let channel = channel.as_str();
-    let row=tx.query_opt("SELECT 1 FROM observation_tier2_binding b JOIN observation_tier2_grant g USING(workspace,control_epoch,authorization_id,channel) WHERE b.workspace=$1 AND b.control_epoch=$2 AND b.authorization_id=$3 AND b.channel=$4 AND b.process_epoch=$5 AND b.producer_id=$6 AND b.producer_epoch=$7 AND b.stream_id=$8 AND g.claim_uid=$9 AND g.namespace=$10 AND g.service_account=$11 AND g.pod_name=$12 AND g.pod_uid=$13 AND NOT g.revoked FOR SHARE OF b,g", &[&workspace,&epoch,&grant.authorization_id,&channel,&instance.process_epoch,&producer_id,&producer_epoch,&stream_id,&grant.claim_uid,&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid]).await.map_err(storage)?;
+    let stmt = tx
+        .prepare_cached(
+            "SELECT 1 FROM observation_tier2_binding b JOIN observation_tier2_grant g USING(workspace,control_epoch,authorization_id,channel) WHERE b.workspace=$1 AND b.control_epoch=$2 AND b.authorization_id=$3 AND b.channel=$4 AND b.process_epoch=$5 AND b.producer_id=$6 AND b.producer_epoch=$7 AND b.stream_id=$8 AND g.namespace=$9 AND g.service_account=$10 AND g.pod_name=$11 AND g.pod_uid=$12 AND NOT g.revoked FOR SHARE OF b,g",
+        )
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_opt(
+            &stmt,
+            &[
+                &workspace,
+                &epoch,
+                &grant.authorization_id,
+                &channel,
+                &instance.process_epoch,
+                &producer_id,
+                &producer_epoch,
+                &stream_id,
+                &instance.namespace,
+                &instance.service_account,
+                &instance.pod_name,
+                &instance.pod_uid,
+            ],
+        )
+        .await
+        .map_err(storage)?;
     row.ok_or(Error::Unauthorized)?;
     Ok(())
 }

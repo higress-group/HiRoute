@@ -90,8 +90,10 @@ impl PgPool {
             .ssl_mode(tokio_postgres::config::SslMode::Require)
             .connect_timeout(Duration::from_millis(config.connect_timeout_ms))
             .application_name("hiroute-management")
-            .options(format!("-c search_path=pg_catalog,{} -c statement_timeout={} -c idle_in_transaction_session_timeout={}",
-                config.schema, config.statement_timeout_ms, config.statement_timeout_ms));
+            .options(format!(
+                "-c search_path=pg_catalog,{} -c statement_timeout={} -c idle_in_transaction_session_timeout={} -c synchronous_commit=on",
+                config.schema, config.statement_timeout_ms, config.statement_timeout_ms
+            ));
         let manager = Manager::from_config(
             connection,
             MakeRustlsConnect::new(tls),
@@ -202,18 +204,21 @@ impl PgPool {
             .map_err(|_| ("deadline", PgError::AcquireTimeout))?
             .map_err(checkout_error)?;
         if self.backup_admission.load(Ordering::Acquire) {
+            let needs_lock = self
+                .backup_lock_since
+                .get()
+                .is_none_or(|since| PgSession::metrics(&session).created <= *since);
             match mode {
                 Admission::Checked => {
-                    crate::backup_gate::require_open(&session, &self.config.schema)
-                        .await
-                        .map_err(|e| ("backup_gate", e))?
+                    crate::backup_gate::require_open_with_lock(
+                        &session,
+                        &self.config.schema,
+                        needs_lock,
+                    )
+                    .await
+                    .map_err(|e| ("backup_gate", e))?
                 }
-                Admission::Fast
-                    if self
-                        .backup_lock_since
-                        .get()
-                        .is_none_or(|since| PgSession::metrics(&session).created <= *since) =>
-                {
+                Admission::Fast if needs_lock => {
                     // Admission can switch on while a checkout is in progress.
                     crate::backup_gate::hold_runtime_lock(&session)
                         .await

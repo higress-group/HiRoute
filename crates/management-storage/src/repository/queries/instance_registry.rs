@@ -4,17 +4,28 @@ use deadpool_postgres::Transaction;
 use hiroute_control_protocol::v1::{BundleVersion, InstanceIdentity};
 use hiroute_domain::{PortErrorCode, PortResult};
 
+pub(crate) struct FencedSyncSession {
+    pub control_epoch: String,
+    pub offered: Option<u64>,
+    pub offered_digest: Option<Vec<u8>>,
+    pub confirmed: Option<u64>,
+    pub confirmed_digest: Option<Vec<u8>>,
+    pub delivered: u64,
+    pub cleared: u64,
+    pub reset: Option<u64>,
+}
+
 impl PgControlRepository {
     /// In the authenticated SyncConfig handler, call this before T07 changes a
     /// session. Use the returned server time for that write and commit both in
     /// the same READ COMMITTED transaction. On any error roll back the transaction.
     /// Retired sessions must outlive any request that could present that UID.
-    pub async fn fence_sync_instance(
+    pub(crate) async fn fence_sync_instance_with_session(
         &self,
         tx: &Transaction<'_>,
         identity: &InstanceIdentity,
         confirmed: Option<&BundleVersion>,
-    ) -> PortResult<u64> {
+    ) -> PortResult<(u64, Option<FencedSyncSession>)> {
         if [
             &identity.namespace,
             &identity.service_account,
@@ -38,14 +49,14 @@ impl PgControlRepository {
         // Include the schema and use unambiguous tuple encoding. A hash collision
         // only serializes two names. The lock covers the first insert as well.
         let name = encode(&(schema, workspace, &identity.namespace, &identity.pod_name))?;
-        let lock = tx
-            .query_one(
+        let lock_stmt = tx
+            .prepare_cached(
                 "SELECT current_setting('transaction_isolation'), \
                  pg_advisory_xact_lock(hashtextextended($1, 0))",
-                &[&name],
             )
             .await
             .map_err(database)?;
+        let lock = tx.query_one(&lock_stmt, &[&name]).await.map_err(database)?;
         if !matches!(
             field::<String>(&lock, 0)?.as_str(),
             "read committed" | "read uncommitted"
@@ -57,18 +68,24 @@ impl PgControlRepository {
         let sessions = format!("\"{schema}\".gateway_sync_sessions");
         // Steady-state sync is a primary-key lookup, independent of the number
         // of other Pods and retired processes. Only new sessions inspect lineage.
-        let known = tx
-            .query_opt(
-                &format!(
-                    "SELECT s.superseded, s.last_contact_at_ms,
-                        floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint,
-                        s.confirmed_revision::text, s.control_epoch, w.control_epoch
+        let known_stmt = tx
+            .prepare_cached(&format!(
+                "SELECT s.superseded, s.last_contact_at_ms,
+                    floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint,
+                    s.confirmed_revision::text, s.control_epoch, w.control_epoch,
+                    s.offered_revision::text, s.offered_sha256, s.confirmed_sha256,
+                    s.delivered_through::text, s.cleared_through::text, s.reset_through::text
                  FROM \"{schema}\".gateway_sync_workspaces w
                  LEFT JOIN {sessions} s ON s.workspace_id = w.workspace_id
                    AND s.namespace = $2 AND s.service_account = $3 AND s.pod_name = $4
                    AND s.pod_uid = $5 AND s.process_epoch = $6
                  WHERE w.workspace_id = $1"
-                ),
+            ))
+            .await
+            .map_err(database)?;
+        let known = tx
+            .query_opt(
+                &known_stmt,
                 &[
                     &workspace,
                     &identity.namespace,
@@ -83,15 +100,33 @@ impl PgControlRepository {
             .ok_or_else(|| error(PortErrorCode::NotFound, "sync_instance.workspace"))?;
         let now = unsigned(field(&known, 2)?)?;
         if let Some(timestamp) = known_contact(field(&known, 0)?, field(&known, 1)?, now)? {
-            if let Some(revision) = field::<Option<String>>(&known, 3)? {
+            let confirmed_revision = field::<Option<String>>(&known, 3)?
+                .map(counter)
+                .transpose()?;
+            let control_epoch: String = field(&known, 4)?;
+            if let Some(revision) = confirmed_revision {
                 fence_confirmation(
                     confirmed,
-                    &field::<String>(&known, 4)?,
-                    counter(revision)?,
+                    &control_epoch,
+                    revision,
                     &field::<String>(&known, 5)?,
                 )?;
             }
-            return Ok(timestamp);
+            let session = FencedSyncSession {
+                control_epoch,
+                offered: field::<Option<String>>(&known, 6)?
+                    .map(counter)
+                    .transpose()?,
+                offered_digest: field(&known, 7)?,
+                confirmed: confirmed_revision,
+                confirmed_digest: field(&known, 8)?,
+                delivered: counter(field(&known, 9)?)?,
+                cleared: counter(field(&known, 10)?)?,
+                reset: field::<Option<String>>(&known, 11)?
+                    .map(counter)
+                    .transpose()?,
+            };
+            return Ok((timestamp, Some(session)));
         }
 
         // A new process within the current UID is a cold start. Any previous
@@ -135,7 +170,7 @@ impl PgControlRepository {
             .await
             .map_err(database)?;
         }
-        Ok(now)
+        Ok((now, None))
     }
 }
 

@@ -181,18 +181,8 @@ JSON response. Legacy rows are still charged for their stored JSON. The counter
 uses `octet_length(body)`, including the new envelope, before PostgreSQL
 TOAST or other physical storage overhead. Raw retained lengths come from the
 decoded byte sequences. Observed lengths include bytes beyond a truncated
-prefix. The envelope records the original upload JSON length and binds to the
-unchanged upload digest used for replay. Exact JSON whitespace and escaping
-are transport details. Gateway capture and delivery keep the existing protocol.
-
-`PgObservationStore::compact_upstream_wire_capture` is an explicit maintenance
-entry for one current-epoch request and attempt, using owner retention authority
-and the existing content fence. It preserves the row identity and expiry, and
-writes a smaller body and the counter delta in one transaction. A retry after a
-timeout can safely find the completed row. Startup does no conversion. Old
-management binaries require the matching pre-change backup to read after compact
-rows are written. Upgrade all management readers of the shared store before
-enabling the new writer.
+prefix. The envelope records the original upload length and binds to the
+unchanged upload digest used for replay.
 
 The configurable capture retention is 1–7 days from the original request start.
 Policy changes advance a monotonic expiry watermark, so shortening and later

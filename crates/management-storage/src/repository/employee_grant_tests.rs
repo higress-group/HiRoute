@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_common as common;
+use crate::test_support as common;
 
 fn baseline() -> GatewayPublicationV1 {
     let publication: GatewayPublicationV1 = serde_json::from_slice(include_bytes!(

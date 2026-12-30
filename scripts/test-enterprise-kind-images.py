@@ -17,7 +17,6 @@ MANAGEMENT_ID = "sha256:" + "b" * 64
 GATEWAY_ID = "sha256:" + "c" * 64
 OTHER_ID = "sha256:" + "d" * 64
 BINARY_DIGEST = "e" * 64
-LAUNCHER_DIGEST = "f" * 64
 MANAGEMENT_IMAGE = "example.invalid/management:candidate"
 GATEWAY_IMAGE = "example.invalid/gateway:candidate"
 
@@ -85,40 +84,31 @@ class ConsoleTests(unittest.TestCase):
 
 
 class IdentityTests(unittest.TestCase):
-    def test_pid_one_must_be_the_gateway_and_wrapper_must_match_approved_bytes(self):
+    def test_pid_one_must_be_the_gateway(self):
         stages = {
             "gateway binary access": response(f"{BINARY_DIGEST}  hirouted\n"),
-            "Gateway launcher digest": response(f"{LAUNCHER_DIGEST}  {images.LAUNCHER}\n"),
             "Gateway entrypoint": response(
                 "HiRoute standalone gateway listener\n",
                 f"         1:\ttransferring control: {images.DAEMON}\n",
             ),
         }
         with (
-            patch.object(images, "inspect_image", return_value=inspect(GATEWAY_ID, images.LAUNCHER)),
+            patch.object(images, "inspect_image", return_value=inspect(GATEWAY_ID)),
             patch.object(images, "docker_run",
                          side_effect=lambda _, __, step, *args, **kwargs: stages[step]) as run,
         ):
             record = images.preflight_role(
-                "gateway", GATEWAY_IMAGE, GATEWAY_ID, REVISION, PLATFORM, LAUNCHER_DIGEST,
+                "gateway", GATEWAY_IMAGE, GATEWAY_ID, REVISION, PLATFORM,
             )
-            self.assertEqual(record["launcher_sha256"], LAUNCHER_DIGEST)
             self.assertEqual(record["binary_sha256"], BINARY_DIGEST)
-            self.assertIsNone(run.call_args_list[-2].kwargs["entrypoint"])
-            self.assertEqual(run.call_args_list[-1].kwargs["entrypoint"], images.DAEMON)
+            self.assertIsNone(run.call_args_list[-1].kwargs["entrypoint"])
 
-            stages["Gateway launcher digest"] = response(f"{BINARY_DIGEST}  {images.LAUNCHER}\n")
-            with self.assertRaisesRegex(ValueError, "approved input"):
-                images.preflight_role("gateway", GATEWAY_IMAGE, GATEWAY_ID, REVISION,
-                                      PLATFORM, LAUNCHER_DIGEST)
-            stages["Gateway launcher digest"] = response(f"{LAUNCHER_DIGEST}  {images.LAUNCHER}\n")
             stages["Gateway entrypoint"].stderr = (
                 f"         1:\ttransferring control: /bin/sh\n"
                 f"         9:\ttransferring control: {images.DAEMON}\n"
             )
             with self.assertRaisesRegex(ValueError, "PID 1"):
-                images.preflight_role("gateway", GATEWAY_IMAGE, GATEWAY_ID, REVISION,
-                                      PLATFORM, LAUNCHER_DIGEST)
+                images.preflight_role("gateway", GATEWAY_IMAGE, GATEWAY_ID, REVISION, PLATFORM)
 
     def test_wrong_architecture_revision_user_volume_and_entrypoint_fail_before_running(self):
         for changed in ("architecture", "revision", "user", "volume", "entrypoint"):
@@ -133,7 +123,7 @@ class IdentityTests(unittest.TestCase):
             elif changed == "volume":
                 config["Volumes"] = {"/state": {}}
             else:
-                config["Entrypoint"] = [images.LAUNCHER]
+                config["Entrypoint"] = ["/usr/local/bin/other"]
             with (
                 self.subTest(changed=changed),
                 patch.object(images, "inspect_image", return_value=info),
@@ -173,9 +163,8 @@ class HandoffTests(unittest.TestCase):
                 events.append(("tag", argv[-2]))
                 inspect_by_tag[argv[-1]] = {"Id": argv[-2]}
 
-        def checked(role, image, image_id, revision, platform, launcher_digest):
+        def checked(role, image, image_id, revision, platform):
             events.append(("preflight", role))
-            self.assertIsNone(launcher_digest)
             return dict(self.records()[role], image=image, id=image_id, commit=revision, arch=platform)
 
         with (
@@ -184,7 +173,7 @@ class HandoffTests(unittest.TestCase):
             patch.object(images, "preflight_role", side_effect=checked),
             patch.object(images, "inspect_image", side_effect=inspect_by_tag.__getitem__),
         ):
-            records = images.build_images(REVISION, PLATFORM, None)
+            records = images.build_images(REVISION, PLATFORM)
         self.assertEqual(events, [
             ("build", "management"), ("preflight", "management"),
             ("build", "gateway"), ("preflight", "gateway"),

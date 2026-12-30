@@ -68,7 +68,6 @@ fn runtime_role_announces_and_admits_content_without_bundle_update_privilege() {
     let instance = req.instance.unwrap();
     let grant = Tier2HolderGrant {
         authorization_id: "t35-runtime-permissions".into(),
-        claim_uid: "owned-test-volume".into(),
         namespace: instance.namespace.clone(),
         service_account: instance.service_account.clone(),
         pod_name: instance.pod_name.clone(),
@@ -94,7 +93,7 @@ fn runtime_role_announces_and_admits_content_without_bundle_update_privilege() {
         let permissions=db.query_one("SELECT current_user='hiroute_runtime',has_table_privilege(current_user,'hiroute.gateway_bundle_versions','SELECT'),has_table_privilege(current_user,'hiroute.gateway_bundle_versions','UPDATE'),has_table_privilege(current_user,'hiroute.gateway_bundle_versions','DELETE')",&[]).await.unwrap();
         assert!(permissions.get::<_,bool>(0)&&permissions.get::<_,bool>(1));
         assert!(!permissions.get::<_,bool>(2)&&!permissions.get::<_,bool>(3));
-        store.install_holder_grants(std::slice::from_ref(&grant),&[]).await.unwrap();
+        store.install_holder_grants(std::slice::from_ref(&grant)).await.unwrap();
         let grants=[Some(grant.clone()),Some(grant.clone())];
         store.announce(&instance,&version,&streams,&grants,false,Instant::now()+Duration::from_secs(5)).await.unwrap();
         let count:i64=db.query_one("SELECT count(*) FROM observation_tier2_binding WHERE workspace=$1 AND control_epoch=$2",&[&workspace.as_str(),&epoch]).await.unwrap().get(0);

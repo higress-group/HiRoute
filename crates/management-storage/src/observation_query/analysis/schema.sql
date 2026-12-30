@@ -42,10 +42,6 @@ CREATE TABLE IF NOT EXISTS observation_analysis_price (
 );
 CREATE INDEX IF NOT EXISTS observation_analysis_price_expiry
  ON observation_analysis_price(workspace,control_epoch,expires_ms,id);
-CREATE INDEX IF NOT EXISTS observation_analysis_scope_workspace_expiry
- ON observation_analysis_scope(workspace,expires_ms,control_epoch);
-CREATE INDEX IF NOT EXISTS observation_analysis_price_workspace_expiry
- ON observation_analysis_price(workspace,expires_ms,control_epoch);
 CREATE INDEX IF NOT EXISTS observation_analysis_scope_price_lease
  ON observation_analysis_scope(workspace,control_epoch,price_id,expires_ms)
  WHERE price_id IS NOT NULL;

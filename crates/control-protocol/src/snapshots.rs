@@ -180,8 +180,42 @@ impl PricingSnapshotV1 {
     pub fn encode(&self) -> Result<SnapshotComponent, SnapshotCodecError> {
         let snapshot = self.clone().into_snapshot(&self.workspace_id)?;
         let canonical = Self {
+            schema_version: self.schema_version.clone(),
+            workspace_id: self.workspace_id.clone(),
+            generation: self.generation.clone(),
             entries: snapshot.entries().cloned().collect(),
-            ..self.clone()
+        };
+        encode_json(PRICING_SNAPSHOT_SCHEMA_V1, &canonical)
+    }
+
+    /// Encode an already-built `PriceSnapshot` directly without rebuilding or cloning entries.
+    pub fn encode_snapshot(
+        workspace_id: &WorkspaceId,
+        snapshot: &PriceSnapshot,
+    ) -> Result<SnapshotComponent, SnapshotCodecError> {
+        if WorkspaceId::parse(workspace_id.as_str()).is_err()
+            || snapshot
+                .entries()
+                .any(|entry| &entry.target.workspace_id != workspace_id)
+        {
+            return Err(SnapshotCodecError::Workspace);
+        }
+        let generation = snapshot.generation_ref();
+        if generation.configuration_revision == 0 {
+            return Err(SnapshotCodecError::Pricing);
+        }
+        #[derive(Serialize)]
+        struct BorrowedPricingSnapshot<'a> {
+            schema_version: &'static str,
+            workspace_id: &'a WorkspaceId,
+            generation: &'a PriceGenerationRefV1,
+            entries: Vec<&'a PriceIndexEntryV1>,
+        }
+        let canonical = BorrowedPricingSnapshot {
+            schema_version: PRICING_SNAPSHOT_SCHEMA_V1,
+            workspace_id,
+            generation,
+            entries: snapshot.entries().collect(),
         };
         encode_json(PRICING_SNAPSHOT_SCHEMA_V1, &canonical)
     }

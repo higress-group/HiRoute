@@ -70,12 +70,13 @@ pub(super) fn run() {
     // installation or T12 durable usage acknowledgements.
     let effects = super::support::Effects::default();
     let attach = |management: &mut hiroute_daemon::management::ManagementHandle| {
-        management.start_rpc(
+        management.start_rpc_with_internal(
             std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
             tls.clone(),
             Duration::from_millis(10),
             auth.clone(),
             effects.clone(),
+            hiroute_management_rpc::InternalServices::default(),
         )
     };
     let address = attach(&mut management).unwrap();

@@ -260,13 +260,33 @@ pub(super) async fn cutoff(
     })
 }
 
-pub(super) async fn retention_ms(
-    tx: &Transaction<'_>,
+pub(super) async fn retention_and_cutoff(
+    tx: &deadpool_postgres::Transaction<'_>,
     workspace: &str,
     epoch: &str,
-) -> Result<i64, Error> {
-    let days = tx.query_opt("SELECT retention_days FROM observation_tier2_usage WHERE workspace=$1 AND control_epoch=$2", &[&workspace,&epoch]).await.map_err(storage)?.map_or(7, |row| row.get::<_, i32>(0));
-    Ok(i64::from(days) * DAY_MS)
+    now: i64,
+) -> Result<(i64, i64), Error> {
+    let stmt = tx
+        .prepare_cached(
+            "SELECT retention_days,expired_before_ms FROM observation_tier2_usage WHERE workspace=$1 AND control_epoch=$2",
+        )
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_opt(&stmt, &[&workspace, &epoch])
+        .await
+        .map_err(storage)?;
+    Ok(match row {
+        Some(row) => {
+            let retention = i64::from(row.get::<_, i32>(0)) * DAY_MS;
+            let cutoff = now.saturating_sub(retention).max(row.get(1));
+            (retention, cutoff)
+        }
+        None => {
+            let retention = 7 * DAY_MS;
+            (retention, now.saturating_sub(retention))
+        }
+    })
 }
 
 pub(super) async fn validate_schema(

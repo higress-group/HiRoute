@@ -35,19 +35,27 @@ pub(crate) async fn enabled(
 /// `FOR NO KEY UPDATE` projection upgrade (which would otherwise form a
 /// 3-way PostgreSQL `LockTuple`/`MultiXact` deadlock).
 pub(crate) async fn begin_direct(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
 ) -> Result<(), tokio_postgres::Error> {
-    tx.query_one(
-        "SELECT pg_advisory_xact_lock_shared(
-            hashtextextended(jsonb_build_array('hiroute.observation_query.fence', $1::text, $2::text)::text, 0)
-         )",
-        &[&ws, &epoch],
-    )
-    .await?;
-    ensure_meta(tx, ws, epoch).await?;
-    tx.query_one("SELECT revision FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2 FOR KEY SHARE",&[&ws,&epoch]).await?;
+    let lock_stmt = tx
+        .prepare_cached(
+            "SELECT pg_advisory_xact_lock_shared(
+                hashtextextended(jsonb_build_array('hiroute.observation_query.fence', $1::text, $2::text)::text, 0)
+             )",
+        )
+        .await?;
+    tx.query_one(&lock_stmt, &[&ws, &epoch]).await?;
+    let meta_stmt = tx
+        .prepare_cached(
+            "SELECT revision FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2 FOR KEY SHARE",
+        )
+        .await?;
+    if tx.query_opt(&meta_stmt, &[&ws, &epoch]).await?.is_none() {
+        ensure_meta(tx, ws, epoch).await?;
+        tx.query_one(&meta_stmt, &[&ws, &epoch]).await?;
+    }
     Ok(())
 }
 
@@ -72,8 +80,17 @@ pub(crate) async fn lock(
         &[&ws, &epoch],
     )
     .await?;
-    ensure_meta(tx, ws, epoch).await?;
-    tx.query_one("SELECT revision FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2 FOR UPDATE",&[&ws,&epoch]).await?;
+    if tx
+        .query_opt(
+            "SELECT revision FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2 FOR UPDATE",
+            &[&ws, &epoch],
+        )
+        .await?
+        .is_none()
+    {
+        ensure_meta(tx, ws, epoch).await?;
+        tx.query_one("SELECT revision FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2 FOR UPDATE",&[&ws,&epoch]).await?;
+    }
     Ok(())
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,28 +99,34 @@ pub(crate) enum RequestErasure {
     Full,
 }
 
-pub(crate) async fn erasure(
-    tx: &Transaction<'_>,
+pub(crate) async fn erasures(
+    tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
-    request: &str,
-) -> Result<Option<RequestErasure>, tokio_postgres::Error> {
-    Ok(tx.query_opt("SELECT content_only FROM observation_query_tombstone WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&ws,&epoch,&request]).await?.map(|row| {
-        if row.get(0) {
-            RequestErasure::ContentOnly
-        } else {
-            RequestErasure::Full
-        }
-    }))
-}
-
-pub(crate) async fn retired(
-    tx: &Transaction<'_>,
-    ws: &str,
-    epoch: &str,
-    request: &str,
-) -> Result<bool, tokio_postgres::Error> {
-    Ok(erasure(tx, ws, epoch, request).await?.is_some())
+    requests: &[&str],
+) -> Result<BTreeMap<String, RequestErasure>, tokio_postgres::Error> {
+    if requests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let stmt = tx
+        .prepare_cached(
+            "SELECT request_id, content_only FROM observation_query_tombstone WHERE workspace=$1 AND control_epoch=$2 AND request_id=ANY($3::text[])",
+        )
+        .await?;
+    let rows = tx.query(&stmt, &[&ws, &epoch, &requests]).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                if row.get(1) {
+                    RequestErasure::ContentOnly
+                } else {
+                    RequestErasure::Full
+                },
+            )
+        })
+        .collect())
 }
 
 pub(crate) type AffectedRequests<'a> = BTreeMap<String, Vec<(i64, &'a UsageRecord)>>;
@@ -124,8 +147,10 @@ pub(crate) async fn refresh(
     let mut quality_changes = 0_i64;
     let mut memberships = Vec::new();
     let mut changed = false;
+    let request_ids: Vec<&str> = requests.keys().map(String::as_str).collect();
+    let erased = erasures(tx, ws, epoch, &request_ids).await?;
     for (request, late) in requests {
-        let content_only = match erasure(tx, ws, epoch, request).await? {
+        let content_only = match erased.get(request).copied() {
             Some(RequestErasure::Full) => continue,
             Some(RequestErasure::ContentOnly) => true,
             None => false,
@@ -168,7 +193,16 @@ pub(crate) async fn refresh(
                     .to_string();
                     let body = serde_json::to_string(&link)
                         .map_err(|_| crate::tier1::ReportError::DataLoss)?;
-                    tx.execute("INSERT INTO observation_query_relation(workspace,control_epoch,request_id,body,scope_digest,run_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace,control_epoch,request_id) DO UPDATE SET conflicted=observation_query_relation.conflicted OR observation_query_relation.scope_digest<>excluded.scope_digest",&[&ws,&epoch,&request,&body,&scope,&link.run_id]).await?;
+                    let relation_stmt = tx
+                        .prepare_cached(
+                            "INSERT INTO observation_query_relation(workspace,control_epoch,request_id,body,scope_digest,run_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace,control_epoch,request_id) DO UPDATE SET conflicted=observation_query_relation.conflicted OR observation_query_relation.scope_digest<>excluded.scope_digest",
+                        )
+                        .await?;
+                    tx.execute(
+                        &relation_stmt,
+                        &[&ws, &epoch, &request, &body, &scope, &link.run_id],
+                    )
+                    .await?;
                 } else if let Some(fact) = fact {
                     facts.push(fact);
                 }
@@ -281,14 +315,13 @@ pub(crate) async fn refresh(
         let receipt_json = if content_only {
             // The content eraser removed the receipt body. Keep only an ID that
             // already belonged to the retained request.
-            summary.receipt_id = tx
-                .query_one(
+            let receipt_stmt = tx
+                .prepare_cached(
                     "SELECT receipt_id FROM observation_query_request
                  WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
-                    &[&ws, &epoch, &request],
                 )
-                .await?
-                .get(0);
+                .await?;
+            summary.receipt_id = tx.query_one(&receipt_stmt, &[&ws, &epoch, &request]).await?.get(0);
             None
         } else if terminal {
             let frozen = receipt::build_projected_receipt(&facts, complete)
@@ -474,7 +507,7 @@ fn safe_fact_json(
 }
 
 async fn apply_late_accounting(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
     request: &str,
@@ -485,16 +518,18 @@ async fn apply_late_accounting(
     }
     // A session fence can also create a tombstone for a previously unseen
     // request. Require the retained projection marked by the actual eraser.
-    let Some(row) = tx.query_opt(
-        "SELECT r.timeline_facts,r.billing FROM observation_query_request r
+    let select_stmt = tx
+        .prepare_cached(
+            "SELECT r.timeline_facts,r.billing FROM observation_query_request r
          JOIN observation_query_tombstone t USING(workspace,control_epoch,request_id,session_id)
          WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.request_id=$3
            AND r.timeline_facts IS NOT NULL AND r.billing IS NOT NULL
            AND EXISTS(SELECT 1 FROM observation_query_fact f
                WHERE (f.workspace,f.control_epoch,f.request_id)=(r.workspace,r.control_epoch,r.request_id)
                  AND f.safe_fact::jsonb->>'sensitive_fields_deleted'='true')",
-        &[&ws, &epoch, &request],
-    ).await? else {
+        )
+        .await?;
+    let Some(row) = tx.query_opt(&select_stmt, &[&ws, &epoch, &request]).await? else {
         return Ok(None);
     };
     let mut facts: Vec<ExecutionFactEnvelopeV1> =
@@ -535,11 +570,24 @@ async fn apply_late_accounting(
             return Err(ReportError::DataLoss);
         }
         let safe = safe_fact_json(&fact, &record.envelope, true)?;
-        tx.execute(
-            "INSERT INTO observation_query_fact(workspace,control_epoch,request_id,stream_id,sequence,safe_fact)
+        let insert_stmt = tx
+            .prepare_cached(
+                "INSERT INTO observation_query_fact(workspace,control_epoch,request_id,stream_id,sequence,safe_fact)
              VALUES($1,$2,$3,$4,$5::text::numeric,$6) ON CONFLICT DO NOTHING",
-            &[&ws,&epoch,&fact.correlation.request_id.as_str(),&stream_id,&fact.sequence.to_string(),&safe],
-        ).await?;
+            )
+            .await?;
+        tx.execute(
+            &insert_stmt,
+            &[
+                &ws,
+                &epoch,
+                &fact.correlation.request_id.as_str(),
+                &stream_id,
+                &fact.sequence.to_string(),
+                &safe,
+            ],
+        )
+        .await?;
         facts.push(fact);
     }
     Ok((facts.len() > original_count).then_some((facts, billing)))
@@ -621,11 +669,13 @@ fn quality_effects(facts: &[ExecutionFactEnvelopeV1]) -> Result<String, crate::t
     serde_json::to_string(&effects).map_err(|_| crate::tier1::ReportError::DataLoss)
 }
 async fn quality_members(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
     facts: &[ExecutionFactEnvelopeV1],
 ) -> Result<(), crate::tier1::ReportError> {
+    let mut segments = Vec::new();
+    let mut request_ids = Vec::new();
     for fact in facts {
         let segment = match &fact.fact {
             ExecutionFactV1::AgentTurnFinished { segment_id, .. }
@@ -641,18 +691,33 @@ async fn quality_members(
             _ => None,
         };
         if let Some(segment) = segment {
-            tx.execute("INSERT INTO observation_query_quality_member(workspace,control_epoch,segment_id,request_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&ws,&epoch,&segment,&fact.correlation.request_id.as_str()]).await?;
+            segments.push(segment);
+            request_ids.push(fact.correlation.request_id.as_str());
         }
+    }
+    if !segments.is_empty() {
+        let stmt = tx
+            .prepare_cached(
+                "INSERT INTO observation_query_quality_member(workspace,control_epoch,segment_id,request_id)
+                 SELECT $1,$2,u.segment_id,u.request_id
+                 FROM unnest($3::text[],$4::text[]) AS u(segment_id,request_id)
+                 ON CONFLICT DO NOTHING",
+            )
+            .await?;
+        tx.execute(&stmt, &[&ws, &epoch, &segments, &request_ids])
+            .await?;
     }
     Ok(())
 }
 
 async fn quality_owners(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
     facts: &[ExecutionFactEnvelopeV1],
 ) -> Result<(), ReportError> {
+    let mut select_stmt = None;
+    let mut upsert_stmt = None;
     for fact in facts {
         if let ExecutionFactV1::AgentTurnFinished {
             segment_id,
@@ -662,11 +727,33 @@ async fn quality_owners(
             ..
         } = &fact.fact
         {
-            if let Some(row)=tx.query_opt("SELECT session_id,plan_id FROM observation_query_quality_owner WHERE workspace=$1 AND control_epoch=$2 AND segment_id=$3",&[&ws,&epoch,&segment_id]).await?
-                && (row.try_get::<_,String>(0).map_err(|_|crate::tier1::ReportError::DataLoss)?!=fact.correlation.conversation_id.as_str()||row.try_get::<_,String>(1).map_err(|_|crate::tier1::ReportError::DataLoss)?!=plan_id.as_str()) {return Err(crate::tier1::ReportError::DataLoss)}
-            tx.execute("INSERT INTO observation_query_quality_owner(workspace,control_epoch,segment_id,first_request_id,first_turn_ordinal,session_id,plan_id) VALUES($1,$2,$3,$4,$5::text::numeric,$6,$7) ON CONFLICT(workspace,control_epoch,segment_id) DO UPDATE SET first_request_id=excluded.first_request_id,first_turn_ordinal=excluded.first_turn_ordinal WHERE excluded.first_turn_ordinal<observation_query_quality_owner.first_turn_ordinal",&[&ws,&epoch,&segment_id,&first_request_id.as_ref().map(|r|r.as_str()),&ordinal.to_string(),&fact.correlation.conversation_id.as_str(),&plan_id.as_str()]).await?;
-            let old=tx.query_one("SELECT execution_witness FROM observation_query_quality_owner WHERE workspace=$1 AND control_epoch=$2 AND segment_id=$3",&[&ws,&epoch,&segment_id]).await?.get::<_,Option<String>>(0);
-            let witness = if let Some(old) = old {
+            let select = match &select_stmt {
+                Some(stmt) => stmt,
+                None => select_stmt.insert(
+                    tx.prepare_cached(
+                        "SELECT session_id,plan_id,execution_witness FROM observation_query_quality_owner WHERE workspace=$1 AND control_epoch=$2 AND segment_id=$3",
+                    )
+                    .await?,
+                ),
+            };
+            let existing = tx.query_opt(select, &[&ws, &epoch, &segment_id]).await?;
+            let old_witness = if let Some(row) = existing {
+                if row
+                    .try_get::<_, String>(0)
+                    .map_err(|_| crate::tier1::ReportError::DataLoss)?
+                    != fact.correlation.conversation_id.as_str()
+                    || row
+                        .try_get::<_, String>(1)
+                        .map_err(|_| crate::tier1::ReportError::DataLoss)?
+                        != plan_id.as_str()
+                {
+                    return Err(crate::tier1::ReportError::DataLoss);
+                }
+                row.get::<_, Option<String>>(2)
+            } else {
+                None
+            };
+            let witness = if let Some(old) = old_witness {
                 let old: ExecutionFactEnvelopeV1 =
                     serde_json::from_str(&old).map_err(|_| crate::tier1::ReportError::DataLoss)?;
                 super::witness::merge(&old, fact)?
@@ -675,7 +762,34 @@ async fn quality_owners(
             };
             let witness =
                 serde_json::to_string(&witness).map_err(|_| crate::tier1::ReportError::DataLoss)?;
-            tx.execute("UPDATE observation_query_quality_owner SET execution_witness=$4 WHERE workspace=$1 AND control_epoch=$2 AND segment_id=$3",&[&ws,&epoch,&segment_id,&witness]).await?;
+            let upsert = match &upsert_stmt {
+                Some(stmt) => stmt,
+                None => upsert_stmt.insert(
+                    tx.prepare_cached(
+                        "INSERT INTO observation_query_quality_owner(workspace,control_epoch,segment_id,first_request_id,first_turn_ordinal,session_id,plan_id,execution_witness)
+                         VALUES($1,$2,$3,$4,$5::text::numeric,$6,$7,$8)
+                         ON CONFLICT(workspace,control_epoch,segment_id) DO UPDATE SET
+                           first_request_id=CASE WHEN excluded.first_turn_ordinal<observation_query_quality_owner.first_turn_ordinal THEN excluded.first_request_id ELSE observation_query_quality_owner.first_request_id END,
+                           first_turn_ordinal=CASE WHEN excluded.first_turn_ordinal<observation_query_quality_owner.first_turn_ordinal THEN excluded.first_turn_ordinal ELSE observation_query_quality_owner.first_turn_ordinal END,
+                           execution_witness=excluded.execution_witness",
+                    )
+                    .await?,
+                ),
+            };
+            tx.execute(
+                upsert,
+                &[
+                    &ws,
+                    &epoch,
+                    &segment_id,
+                    &first_request_id.as_ref().map(|r| r.as_str()),
+                    &ordinal.to_string(),
+                    &fact.correlation.conversation_id.as_str(),
+                    &plan_id.as_str(),
+                    &witness,
+                ],
+            )
+            .await?;
         }
     }
     Ok(())

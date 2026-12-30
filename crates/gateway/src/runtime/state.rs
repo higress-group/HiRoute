@@ -342,9 +342,15 @@ pub(crate) async fn validate_attempt_permits(
     permits: AttemptStatePermits<'_>,
     scope: &ExecutionScope,
 ) -> Result<(), StateAccessError> {
-    validate_permit(store, permits.binding.0, permits.binding.1, scope).await?;
-    if let Some((key, permit)) = permits.credential {
-        validate_permit(store, key, permit, scope).await?;
+    if let Some((cred_key, cred_permit)) = permits.credential {
+        let (binding_result, cred_result) = tokio::join!(
+            validate_permit(store, permits.binding.0, permits.binding.1, scope),
+            validate_permit(store, cred_key, cred_permit, scope),
+        );
+        binding_result?;
+        cred_result?;
+    } else {
+        validate_permit(store, permits.binding.0, permits.binding.1, scope).await?;
     }
     Ok(())
 }
@@ -354,8 +360,24 @@ pub(crate) async fn confirm_success(
     permits: AttemptStatePermits<'_>,
     scope: &ExecutionScope,
 ) -> Result<(), StateAccessError> {
-    for (key, permit) in std::iter::once(permits.binding).chain(permits.credential) {
-        let current = scoped_read(store, key, scope).await?;
+    let entries: [Option<(&RuntimeStateKey, StatePermit, RuntimeStateEntry)>; 2] =
+        if let Some((cred_key, cred_permit)) = permits.credential {
+            let (binding_current, cred_current) = tokio::join!(
+                scoped_read(store, permits.binding.0, scope),
+                scoped_read(store, cred_key, scope),
+            );
+            [
+                Some((permits.binding.0, permits.binding.1, binding_current?)),
+                Some((cred_key, cred_permit, cred_current?)),
+            ]
+        } else {
+            let binding_current = scoped_read(store, permits.binding.0, scope).await?;
+            [
+                Some((permits.binding.0, permits.binding.1, binding_current)),
+                None,
+            ]
+        };
+    for (key, permit, current) in entries.into_iter().flatten() {
         check_permit(&current, permit, true)?;
         if !permit.probe {
             continue;

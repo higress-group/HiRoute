@@ -155,28 +155,54 @@ impl Stream<'_> {
             }
         }
         let added: Vec<_> = fresh
-            .into_iter()
-            .filter(|r| inserted.contains(&r.event_id))
-            .map(|r| (r, erased.get(&r.request_id).copied()))
+            .iter()
+            .zip(bodies.iter())
+            .filter(|(r, _)| inserted.contains(&r.event_id))
+            .map(|(r, body)| (*r, erased.get(&r.request_id).copied(), body))
             .collect();
         if self.query_enabled && self.kind == UsageStream::ExecutionFact as i32 {
-            let live: Vec<_> = added
-                .iter()
-                .filter(|(_, e)| e.is_none())
-                .map(|(r, _)| r.sequence.to_string())
-                .collect();
-            if !live.is_empty() {
-                let stmt=tx.prepare_cached("INSERT INTO observation_query_execution_delivery
-                    (workspace,control_epoch,producer_epoch,sequence,stream_id,event_id,digest)
-                    SELECT s.workspace,s.control_epoch,s.producer_epoch,e.sequence,e.stream_id,e.event_id,sha256(e.record)
-                    FROM unnest($2::text[]) WITH ORDINALITY AS u(seq,ord)
-                    JOIN tier1_event e ON e.stream_id=$1 AND e.sequence=u.seq::numeric
-                    JOIN tier1_stream s ON s.id=e.stream_id
-                    WHERE octet_length(e.record)>0 ORDER BY u.ord ON CONFLICT DO NOTHING").await?;
-                tx.execute(&stmt, &[&self.id, &live]).await?;
+            let mut producer_epochs = Vec::new();
+            let mut seqs = Vec::new();
+            let mut event_ids = Vec::new();
+            let mut digests = Vec::new();
+            for (r, erasure, body) in &added {
+                if erasure.is_none() && !body.is_empty() {
+                    producer_epochs.push(r.producer_epoch.as_str());
+                    seqs.push(r.sequence.to_string());
+                    event_ids.push(r.event_id.as_str());
+                    digests.push(Sha256::digest(body).to_vec());
+                }
+            }
+            if !seqs.is_empty() {
+                let stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO observation_query_execution_delivery
+                         (workspace,control_epoch,producer_epoch,sequence,stream_id,event_id,digest)
+                         SELECT $1,$2,u.producer_epoch,u.seq::numeric,$3,u.event_id,u.digest
+                         FROM unnest($4::text[],$5::text[],$6::text[],$7::bytea[]) WITH ORDINALITY
+                              AS u(producer_epoch,seq,event_id,digest,ord)
+                         ORDER BY u.ord ON CONFLICT DO NOTHING",
+                    )
+                    .await?;
+                tx.execute(
+                    &stmt,
+                    &[
+                        &self.workspace,
+                        &self.epoch,
+                        &self.id,
+                        &producer_epochs,
+                        &seqs,
+                        &event_ids,
+                        &digests,
+                    ],
+                )
+                .await?;
             }
         }
-        Ok(added)
+        Ok(added
+            .into_iter()
+            .map(|(r, erasure, _)| (r, erasure))
+            .collect())
     }
 }
 

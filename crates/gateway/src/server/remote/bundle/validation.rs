@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hiroute_control_protocol::bundles::manifest_sha256;
@@ -94,9 +94,6 @@ pub(super) fn compile(
 ) -> Result<(GatewayPublicationSnapshotV3, RequestSnapshot), BundleError> {
     let version_value = manifest.version.as_ref().ok_or(BundleError::Incomplete)?;
     version(version_value, workspace)?;
-    if manifest.worker_delegation_enabled {
-        return Err(BundleError::UnsupportedSchema);
-    }
     if manifest_sha256(manifest).as_slice() != version_value.bundle_sha256 {
         return Err(BundleError::DigestMismatch);
     }
@@ -197,38 +194,44 @@ pub(super) fn compile(
             let snapshot =
                 hiroute_control_protocol::snapshots::KeySpendingSnapshotV1::decode(component)
                     .map_err(codec_error)?;
-            for binding in &snapshot.bindings {
-                let references = manifest
-                    .credentials
-                    .iter()
-                    .filter(|credential| {
-                        credential.key_id == binding.key_id
-                            && credential.generation == binding.generation
-                    })
-                    .map(|credential| credential.credential_ref.as_str())
-                    .collect::<BTreeSet<_>>();
-                if references.is_empty() {
-                    return Err(BundleError::Dependencies);
+            let mut credential_refs_by_key: std::collections::HashMap<(&str, u64), Vec<&str>> =
+                std::collections::HashMap::with_capacity(manifest.credentials.len());
+            for credential in &manifest.credentials {
+                credential_refs_by_key
+                    .entry((credential.key_id.as_str(), credential.generation))
+                    .or_default()
+                    .push(credential.credential_ref.as_str());
+            }
+            let mut execution_pairs: std::collections::HashSet<(&str, &str)> =
+                std::collections::HashSet::new();
+            for candidate in candidates(&publication) {
+                if candidate.connector_runtime == ConnectorRuntimeKind::BuiltinNative
+                    && let Some(identity) = candidate.pricing_identity.as_ref()
+                {
+                    for reference in &candidate.credential_refs {
+                        execution_pairs.insert((identity.source_id.as_str(), reference.as_str()));
+                    }
                 }
-                let execution = candidates(&publication).into_iter().any(|candidate| {
-                    candidate.connector_runtime == ConnectorRuntimeKind::BuiltinNative
-                        && candidate
-                            .pricing_identity
-                            .as_ref()
-                            .is_some_and(|identity| identity.source_id == binding.source_id)
-                        && candidate
-                            .credential_refs
-                            .iter()
-                            .any(|reference| references.contains(reference.as_str()))
+            }
+            let mut decision_pairs: std::collections::HashSet<(&str, &str)> =
+                std::collections::HashSet::new();
+            for source in &manifest.decision_source_credentials {
+                for reference in &source.credential_refs {
+                    decision_pairs.insert((source.source_id.as_str(), reference.as_str()));
+                }
+            }
+            for binding in &snapshot.bindings {
+                let Some(references) =
+                    credential_refs_by_key.get(&(binding.key_id.as_str(), binding.generation))
+                else {
+                    return Err(BundleError::Dependencies);
+                };
+                let source_id = binding.source_id.as_str();
+                let linked = references.iter().any(|reference| {
+                    execution_pairs.contains(&(source_id, *reference))
+                        || decision_pairs.contains(&(source_id, *reference))
                 });
-                let decision = manifest.decision_source_credentials.iter().any(|source| {
-                    source.source_id == binding.source_id
-                        && source
-                            .credential_refs
-                            .iter()
-                            .any(|reference| references.contains(reference.as_str()))
-                });
-                if !execution && !decision {
+                if !linked {
                     return Err(BundleError::Dependencies);
                 }
             }
@@ -279,10 +282,19 @@ pub(super) fn compile(
     if let Some(previous) = &previous_hmac {
         material_deadline = material_deadline.min(previous.validity.deadline);
     }
+    let runtime_state_namespace: Arc<str> = format!(
+        "{}:{}{}:{}",
+        version_value.workspace_id.len(),
+        version_value.workspace_id,
+        version_value.control_epoch.len(),
+        version_value.control_epoch,
+    )
+    .into();
     Ok((
         publication,
         RequestSnapshot {
             version: version_value.clone(),
+            runtime_state_namespace,
             managed_content_capture_enabled: manifest.managed_content_capture_enabled == Some(true),
             managed_upstream_capture_enabled: manifest.managed_upstream_capture_enabled
                 == Some(true),

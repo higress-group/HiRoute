@@ -173,17 +173,10 @@ loads owned scope state before admission and CAS-writes after completed capture.
 It fences epochs/deletions, bounds process-local coordination and keeps network
 waits outside the state lock. [Real Redis protocol scenarios](../../crates/gateway/src/agent_turn_history/shared/protocol_tests.rs)
 cover lost acknowledgements, conflict, expiry and operation-window overflow.
-The [terminal preparation owner](../../crates/gateway/src/agent_turn_history/shared/prepared.rs)
-persists a typed, undelivered candidate before the encoder's first terminal chunk.
-Its canonical preview does not advance accepted-wire offsets or report delivery.
-The [local write witness](../../crates/gateway-core/src/transport/pingora/completion_witness.rs)
-associates H2 terminal-frame writes and flush with one request stream.
 The Gateway crates pin the same [Pingora backport](https://github.com/Aias00/pingora/commit/050869a971214465a3f6c85a80b3beb510af0e07)
 of [cloudflare/pingora#1135](https://github.com/cloudflare/pingora/pull/1135) on
 upstream revision `0046038b`. When updating to an upstream revision that exposes
 the accessor, update both Cargo manifests and the reported Pingora revision together.
-[Asynchronous promotion](../../crates/gateway/src/agent_turn_history/shared/delivery.rs)
-updates only that original candidate without renewing its TTL or asserting peer consumption.
 [Branch resolution](../../crates/gateway/src/agent_turn_history/store/branches.rs)
 uses a bounded scope index and the [accepted response boundary](../../crates/gateway/src/agent_turn_history/boundary.rs).
 The [late-join regressions](../../crates/gateway/src/agent_turn_history/late_join_tests.rs)

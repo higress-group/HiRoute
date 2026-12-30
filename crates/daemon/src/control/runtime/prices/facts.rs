@@ -346,15 +346,8 @@ mod tests {
     use hiroute_application::prices::resolve_price_target;
     use hiroute_application_api::PriceTargetLocatorV1;
     use hiroute_domain::{PriceBillingContextV1, PriceUnknownReasonV1, SourcePriceSettingV1};
+    use hiroute_management_storage::test_support as fixture;
     use std::collections::BTreeMap;
-
-    #[allow(dead_code)]
-    mod fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../management-storage/tests/repository/common.rs"
-        ));
-    }
 
     #[test]
     fn management_prices_resolve_the_workspace_override_through_the_shared_index() {

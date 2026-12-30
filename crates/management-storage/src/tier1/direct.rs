@@ -24,10 +24,14 @@ pub fn content_addressed_batch_id(
     digest.update([0]);
     digest.update(control_epoch.as_bytes());
     digest.update([0]);
+    let mut encoded = Vec::new();
     for record in records {
-        let encoded = record.encode_to_vec();
+        encoded.clear();
+        record
+            .encode(&mut encoded)
+            .expect("Vec<u8> encoding never runs out of capacity");
         digest.update((encoded.len() as u64).to_be_bytes());
-        digest.update(encoded);
+        digest.update(&encoded);
     }
     format!("{:x}", digest.finalize())
 }
@@ -93,7 +97,7 @@ impl PgPool {
                 &tx,
                 workspace,
                 control_epoch,
-                &first_seen.keys().cloned().collect::<Vec<_>>(),
+                &first_seen.keys().map(String::as_str).collect::<Vec<_>>(),
             )
             .await?
             .iter()
@@ -108,26 +112,28 @@ impl PgPool {
         for ((producer_epoch, stream), records) in streams {
             let key: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
                 &[&workspace, &control_epoch, &producer_epoch, &stream];
-            tx.execute(
-                &tx.prepare_cached(
-                    "INSERT INTO tier1_stream(workspace,control_epoch,producer_epoch,stream)
-                 VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-                )
-                .await?,
-                key,
-            )
-            .await?;
-            let head = tx
-                .query_one(
-                    &tx.prepare_cached(
-                        "SELECT id,through_sequence::text FROM tier1_stream
+            let select_stream = tx
+                .prepare_cached(
+                    "SELECT id,through_sequence::text FROM tier1_stream
                      WHERE workspace=$1 AND control_epoch=$2 AND producer_epoch=$3 AND stream=$4
                      FOR UPDATE",
-                    )
-                    .await?,
-                    key,
                 )
                 .await?;
+            let head = match tx.query_opt(&select_stream, key).await? {
+                Some(row) => row,
+                None => {
+                    tx.execute(
+                        &tx.prepare_cached(
+                            "INSERT INTO tier1_stream(workspace,control_epoch,producer_epoch,stream)
+                         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                        )
+                        .await?,
+                        key,
+                    )
+                    .await?;
+                    tx.query_one(&select_stream, key).await?
+                }
+            };
             let stream_id: i64 = head.get(0);
             let mut highest = head
                 .get::<_, String>(1)
@@ -185,19 +191,22 @@ impl PgPool {
 
         if query_enabled {
             ingest::refresh(&tx, workspace, control_epoch, &affected).await?;
-            for (stream_id, record) in native_ready {
-                if ingest::erasure(&tx, workspace, control_epoch, &record.request_id)
-                    .await?
-                    .is_some()
-                {
-                    continue;
-                }
-                crate::observation_query::analysis::project_native_record(
+            if !native_ready.is_empty() {
+                let request_ids: Vec<&str> = native_ready
+                    .iter()
+                    .map(|(_, record)| record.request_id.as_str())
+                    .collect();
+                let erased =
+                    ingest::erasures(&tx, workspace, control_epoch, &request_ids).await?;
+                let live_native: Vec<(i64, &UsageRecord)> = native_ready
+                    .into_iter()
+                    .filter(|(_, record)| !erased.contains_key(&record.request_id))
+                    .collect();
+                crate::observation_query::analysis::project_native_records(
                     &tx,
                     workspace,
                     control_epoch,
-                    stream_id,
-                    record,
+                    &live_native,
                 )
                 .await?;
             }

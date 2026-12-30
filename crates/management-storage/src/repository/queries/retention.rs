@@ -72,9 +72,24 @@ impl PgControlRepository {
                 retain(&tx,&schema,owner,true).await?;
             }
             let rows = tx.query(&format!("SELECT owner_key,expires_at,confirmed_owner FROM \"{schema}\".plan_version_holds WHERE workspace_id=$1"), &[&workspace.as_str()]).await.map_err(database)?;
+            let mut expired_keys = Vec::new();
             for row in rows {
-                let key: String = field(&row,0)?;
-                if !keys.contains(&key) && (field::<bool>(&row,2)? || field::<i64>(&row,1)? <= now) { tx.execute(&format!("DELETE FROM \"{schema}\".plan_version_holds WHERE workspace_id=$1 AND owner_key=$2"), &[&workspace.as_str(),&key]).await.map_err(database)?; }
+                let key: String = field(&row, 0)?;
+                if !keys.contains(&key)
+                    && (field::<bool>(&row, 2)? || field::<i64>(&row, 1)? <= now)
+                {
+                    expired_keys.push(key);
+                }
+            }
+            if !expired_keys.is_empty() {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM \"{schema}\".plan_version_holds WHERE workspace_id=$1 AND owner_key=ANY($2::text[])"
+                    ),
+                    &[&workspace.as_str(), &expired_keys],
+                )
+                .await
+                .map_err(database)?;
             }
             Ok::<_,PortError>(())
             }.await;

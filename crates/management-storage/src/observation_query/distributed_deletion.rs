@@ -85,7 +85,7 @@ impl PgObservationStore {
             .ok_or(Error::InvalidQuery)?
             .to_owned();
         self.bridge.run(None,move|pool|async move{
-            let mut db=pool.get().await.map_err(storage)?;let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::ReadCommitted).start().await.map_err(storage)?;tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(storage)?;
+            let mut db=pool.get().await.map_err(storage)?;let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::ReadCommitted).start().await.map_err(storage)?;
             let scope=Scope{workspace:spec.workspace_id.as_str(),control_epoch:&epoch};
             production::lock_workspace(&tx,scope).await.map_err(map_compensation)?;
             let deletion=Deletion{scope:OperationScope{control_epoch:epoch.clone(),operation_id:operation.clone()},spec:spec.clone(),through_ms:through,accepted_change_digest:accepted};
@@ -193,15 +193,6 @@ impl PgObservationStore {
             Ok(result)
         })
     }
-    pub fn pending_shared_deletions(
-        &self,
-        p: &ObservationPrincipalV1,
-        after: i64,
-        limit: i32,
-    ) -> Result<Vec<compensation::Job>, Error> {
-        self.pending_shared_deletions_in_sweep(p, after, None, limit)
-            .map(|(_, jobs)| jobs)
-    }
 
     /// Keep one maintenance sweep bounded by the head observed on its first page.
     /// Later deletions cannot postpone retries of failed earlier operations forever.
@@ -274,9 +265,6 @@ impl PgObservationStore {
                 .build_transaction()
                 .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
                 .start()
-                .await
-                .map_err(storage)?;
-            tx.batch_execute("SET LOCAL synchronous_commit=on")
                 .await
                 .map_err(storage)?;
             let scope = Scope {

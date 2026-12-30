@@ -88,8 +88,7 @@ impl ManagementSync {
                 payload,
             }),
             pricing: Some(
-                PricingSnapshotV1::from_snapshot(self.store.workspace().clone(), &prices)
-                    .and_then(|value| value.encode())
+                PricingSnapshotV1::encode_snapshot(self.store.workspace(), &prices)
                     .map_err(|_| invalid("snapshot.pricing.encode"))?,
             ),
             native_network: Some(
@@ -100,7 +99,6 @@ impl ManagementSync {
             credentials,
             write_hmac_key: Some(self.hmac(stamp.key_epoch, now, None)?),
             previous_read_hmac_key,
-            worker_delegation_enabled: false,
             managed_content_capture_enabled: stamp.content_capture_enabled.then_some(true),
             managed_upstream_capture_enabled: stamp.upstream_capture_enabled.then_some(true),
             upstream_capture_limits: stamp.upstream_capture_limits.to_wire(),
@@ -249,17 +247,19 @@ impl ManagementSync {
                 if selected.is_empty() {
                     continue;
                 }
-                let definition = inputs
-                    .budgets
-                    .get(budget_id)
-                    .ok_or_else(|| unavailable("snapshot.budget.definition_missing"))?;
-                let period = self
-                    .store
-                    .budget_period(definition)?
-                    .ok_or_else(|| unavailable("snapshot.budget.unprovisioned"))?;
-                // Keep the original deadline and binding. The quota gate checks expiry
-                // for this key at reservation and send, including after a snapshot refresh.
-                budgets.insert(budget_id.clone(), period);
+                if !budgets.contains_key(budget_id) {
+                    let definition = inputs
+                        .budgets
+                        .get(budget_id)
+                        .ok_or_else(|| unavailable("snapshot.budget.definition_missing"))?;
+                    let period = self
+                        .store
+                        .budget_period(definition)?
+                        .ok_or_else(|| unavailable("snapshot.budget.unprovisioned"))?;
+                    // Keep the original deadline and binding. The quota gate checks expiry
+                    // for this key at reservation and send, including after a snapshot refresh.
+                    budgets.insert(budget_id.clone(), period);
+                }
                 for generation in selected {
                     bindings.push(KeySpendingBindingV1 {
                         key_id: key_id.clone(),

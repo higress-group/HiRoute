@@ -17,27 +17,27 @@ static GAP_SCRIPT: LazyLock<RedisScript> =
     LazyLock::new(|| RedisScript::new(include_str!("shared/gap.lua")));
 
 const SLOT_COUNT: usize = 64;
+const MAX_SHARD_MIRRORS: usize = 16;
 const OP_WINDOW: usize = 64;
 const WRITE_WINDOW: Duration = Duration::from_secs(5);
 
-pub(super) struct SharedSlots([Mutex<Slot>; SLOT_COUNT]);
+pub(super) struct SharedSlots([Mutex<SlotShard>; SLOT_COUNT]);
 
 impl SharedSlots {
     pub(super) fn clear_mirrors(&self) {
         for slot in &self.0 {
-            slot.lock().mirror = None;
+            slot.lock().mirrors.clear();
         }
     }
 }
 
 #[derive(Default)]
-struct Slot {
-    busy: bool,
-    mirror: Option<Mirror>,
+struct SlotShard {
+    busy: std::collections::HashSet<AgentTurnHistoryKey>,
+    mirrors: std::collections::HashMap<AgentTurnHistoryKey, Mirror>,
 }
 #[derive(Clone)]
 struct Mirror {
-    scope: AgentTurnHistoryKey,
     epoch: String,
     revision: u64,
     expires: Instant,
@@ -54,6 +54,7 @@ pub(crate) struct SharedHistoryLease {
     version: IdentityKeyVersion,
     epoch: String,
     revision: u64,
+    redis_clock: Option<(u64, Instant)>,
     offline: bool,
     trusted_until: Option<Instant>,
     gap: String,
@@ -98,7 +99,7 @@ impl AgentTurnHistoryStore {
                 inner.accounted_bytes += reserve;
                 inner.note_peak();
                 let slots = Arc::new(SharedSlots(std::array::from_fn(|_| {
-                    Mutex::new(Slot::default())
+                    Mutex::new(SlotShard::default())
                 })));
                 *retained = Some(slots.clone());
                 slots
@@ -107,15 +108,16 @@ impl AgentTurnHistoryStore {
         let slot = usize::from(scope.0[0]) % SLOT_COUNT;
         let mirror = {
             let mut state = slots.0[slot].lock();
-            if state.busy {
+            if !state.busy.insert(scope.clone()) {
                 None
             } else {
-                state.busy = true;
+                let now = Instant::now();
                 Some(
                     state
-                        .mirror
-                        .clone()
-                        .filter(|mirror| &mirror.scope == scope && mirror.expires > Instant::now()),
+                        .mirrors
+                        .get(scope)
+                        .filter(|mirror| mirror.expires > now)
+                        .cloned(),
                 )
             }
         };
@@ -134,6 +136,7 @@ impl AgentTurnHistoryStore {
             version: identity.version().clone(),
             epoch: String::new(),
             revision: 0,
+            redis_clock: None,
             offline: false,
             trusted_until: None,
             gap: String::new(),
@@ -145,7 +148,7 @@ impl AgentTurnHistoryStore {
         if read.is_ok() {
             // A positive Redis reply supersedes any stale offline mirror,
             // including unreadable content and deletion.
-            lease.slots.0[slot].lock().mirror = None;
+            lease.slots.0[slot].lock().mirrors.remove(scope);
         }
         match read {
             Ok(Read::Loaded {
@@ -175,14 +178,16 @@ impl AgentTurnHistoryStore {
                 lease.gap = gap;
                 lease.epoch = epoch;
                 lease.revision = revision;
+                lease.redis_clock = Some((now_ms, started));
                 let expires = started.checked_add(Duration::from_millis(ttl_ms))?;
                 lease.trusted_until = Some(expires);
                 lease.remember(expires);
             }
-            Ok(Read::Missing { gap, .. }) => {
+            Ok(Read::Missing { now_ms, gap }) => {
                 // Expiry/recreation cannot resurrect a previous local tuple or branch.
                 self.discard_shared_scope(scope)?;
                 lease.epoch = random_hex::<16>()?;
+                lease.redis_clock = Some((now_ms, started));
                 lease.gap = gap;
             }
             Err(error)
@@ -285,12 +290,28 @@ impl SharedHistoryLease {
         ]
     }
     fn remember(&self, expires: Instant) {
-        self.slots.0[self.slot].lock().mirror = Some(Mirror {
-            scope: self.scope.clone(),
-            epoch: self.epoch.clone(),
-            revision: self.revision,
-            expires,
-        });
+        let mut shard = self.slots.0[self.slot].lock();
+        if !shard.mirrors.contains_key(&self.scope) && shard.mirrors.len() >= MAX_SHARD_MIRRORS {
+            let now = Instant::now();
+            shard.mirrors.retain(|_, mirror| mirror.expires > now);
+            if shard.mirrors.len() >= MAX_SHARD_MIRRORS
+                && let Some(oldest) = shard
+                    .mirrors
+                    .iter()
+                    .min_by_key(|(_, mirror)| mirror.expires)
+                    .map(|(key, _)| key.clone())
+            {
+                shard.mirrors.remove(&oldest);
+            }
+        }
+        shard.mirrors.insert(
+            self.scope.clone(),
+            Mirror {
+                epoch: self.epoch.clone(),
+                revision: self.revision,
+                expires,
+            },
+        );
     }
 
     /// Reconcile an unknown write only with the exact frozen operation and payload.
@@ -323,19 +344,25 @@ impl SharedHistoryLease {
             }
             entry.branch_id.clone()
         };
-        let Ok(read) = self.read(execution).await else {
-            return false;
-        };
-        let (now_ms, gap) = match read {
-            Read::Missing { now_ms, gap } if self.revision == 0 => (now_ms, gap),
-            Read::Loaded {
-                epoch,
-                revision,
-                now_ms,
-                gap,
-                ..
-            } if epoch == self.epoch && revision == self.revision => (now_ms, gap),
-            _ => return false,
+        let (now_ms, gap) = if let Some((base_now_ms, anchor)) = self.redis_clock {
+            let elapsed_ms = u64::try_from(anchor.elapsed().as_millis()).unwrap_or(u64::MAX);
+            (base_now_ms.saturating_add(elapsed_ms), self.gap.clone())
+        } else {
+            // Offline mirror fallback has no Redis clock sample; verify live state first.
+            let Ok(read) = self.read(execution).await else {
+                return false;
+            };
+            match read {
+                Read::Missing { now_ms, gap } if self.revision == 0 => (now_ms, gap),
+                Read::Loaded {
+                    epoch,
+                    revision,
+                    now_ms,
+                    gap,
+                    ..
+                } if epoch == self.epoch && revision == self.revision => (now_ms, gap),
+                _ => return false,
+            }
         };
         if !gap.is_empty() {
             self.store.note_capture_gap(&self.scope);
@@ -444,7 +471,7 @@ impl Drop for SharedHistoryLease {
                 });
             }
         }
-        self.slots.0[self.slot].lock().busy = false;
+        self.slots.0[self.slot].lock().busy.remove(&self.scope);
     }
 }
 

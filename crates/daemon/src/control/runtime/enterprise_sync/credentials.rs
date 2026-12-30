@@ -55,6 +55,10 @@ fn decision_membership(source: &ComputeManagementSourceV2) -> v1::DecisionSource
 pub(super) struct Materials {
     values: BTreeMap<(String, String, u64), v1::CredentialLease>,
     pub decisions: BTreeMap<String, v1::DecisionSourceCredentials>,
+    material_cache: BTreeMap<
+        (String, u64, CanonicalDigest),
+        hiroute_management_storage::snapshot::ProtectedCredentialMaterial,
+    >,
 }
 
 impl Materials {
@@ -62,7 +66,9 @@ impl Materials {
         let mut result = Self {
             values: BTreeMap::new(),
             decisions: BTreeMap::new(),
+            material_cache: BTreeMap::new(),
         };
+        let mut compiled_sources = BTreeMap::new();
         for candidate in &inputs.candidates {
             let source_id = inputs.source_id(candidate)?;
             let binding = candidate
@@ -85,11 +91,15 @@ impl Materials {
                 }) {
                     return Err(invalid("snapshot.source.lineage"));
                 }
-                let facts =
-                    hiroute_application::compute_management::compile_compute_management_source(
-                        source,
-                    )
-                    .map_err(|_| unavailable("snapshot.source.not_ready"))?;
+                let facts = match compiled_sources.entry(source.source_id.as_str()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        hiroute_application::compute_management::compile_compute_management_source(
+                            source,
+                        )
+                        .map_err(|_| unavailable("snapshot.source.not_ready"))?,
+                    ),
+                };
                 let fact = facts
                     .iter()
                     .find(|fact| fact.binding_id == binding)
@@ -258,9 +268,21 @@ impl Materials {
         if matches!(auth, GatewayAuthenticationSemanticsV1::None) {
             return Ok(());
         }
-        let material = service
-            .store
-            .configured_credential_material(reference, fingerprint)?;
+        let cache_key = (
+            reference.credential_id().to_owned(),
+            reference.generation(),
+            fingerprint.clone(),
+        );
+        if !self.material_cache.contains_key(&cache_key) {
+            let loaded = service
+                .store
+                .configured_credential_material(reference, fingerprint)?;
+            self.material_cache.insert(cache_key.clone(), loaded);
+        }
+        let material = self
+            .material_cache
+            .get(&cache_key)
+            .expect("populated above");
         let (header, value) = match auth {
             GatewayAuthenticationSemanticsV1::Bearer => {
                 let mut value = b"Bearer ".to_vec();
@@ -273,13 +295,15 @@ impl Materials {
             ),
             GatewayAuthenticationSemanticsV1::None => unreachable!(),
         };
+        let valid_until_ms = material.valid_until_ms;
+        let lease_validity = validity(service, now, valid_until_ms)?;
         self.insert(v1::CredentialLease {
             credential_ref: selector.into(),
             key_id: reference.credential_id().into(),
             generation: reference.generation(),
             authorization_header: header,
             authorization_value: value,
-            validity: Some(validity(service, now, material.valid_until_ms)?),
+            validity: Some(lease_validity),
         })
     }
 
@@ -368,14 +392,7 @@ fn validate_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[allow(dead_code)]
-    mod common {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../management-storage/tests/repository/common.rs"
-        ));
-    }
+    use hiroute_management_storage::test_support as common;
 
     #[test]
     fn decision_membership_preserves_enabled_source_key_order() {

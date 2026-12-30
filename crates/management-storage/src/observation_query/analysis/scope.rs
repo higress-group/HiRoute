@@ -153,6 +153,10 @@ async fn population(tx: &Transaction<'_>, scope: &Scope) -> Result<(u64, String)
         )
         .await
         .map_err(storage)?;
+    hash_population_rows(rows).await
+}
+
+async fn hash_population_rows(rows: Vec<tokio_postgres::Row>) -> Result<(u64, String), Error> {
     let mut hash = Sha256::new();
     let count = u64::try_from(rows.len()).map_err(storage)?;
     for (index, row) in rows.into_iter().enumerate() {
@@ -294,7 +298,6 @@ pub(crate) async fn create(
         range.effective_from_ms = range.effective_to_ms;
         range.clipped_for_retention = true;
     }
-    lock(tx, reader.workspace().as_str(), &store.epoch).await?;
     let nonce:i64=tx.query_one("INSERT INTO observation_analysis_scope_clock(workspace,control_epoch,scope_sequence) VALUES($1,$2,1) ON CONFLICT(workspace,control_epoch) DO UPDATE SET scope_sequence=observation_analysis_scope_clock.scope_sequence+1 RETURNING scope_sequence",&[&reader.workspace().as_str(),&store.epoch]).await.map_err(storage)?.try_get(0).map_err(storage)?;
     let binding = reader.analysis_scope_binding()?;
     let r = population_input.r;
@@ -399,12 +402,64 @@ pub(crate) async fn create(
         index_partial,
     };
     tx.execute("INSERT INTO observation_analysis_scope(workspace,control_epoch,id,body,generation,created_ms,expires_ms) VALUES($1,$2,$3,$4,0,$5,$6)",&[&scope.workspace,&scope.epoch,&scope.id,&encode(&scope)?,&now,&expiry]).await.map_err(storage)?;
-    for member in selected {
+    for chunk in selected.chunks(256) {
         reader.check(now, q.view.content(), q.query.is_some())?;
-        tx.execute("INSERT INTO observation_analysis_member(workspace,control_epoch,scope_id,session_id,anchor_id,predecessor,gap,edge_versions) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",&[&scope.workspace,&scope.epoch,&scope.id,&member.id,&member.anchor,&member.predecessor,&member.gap,&encode(&member.edge_versions)?]).await.map_err(storage)?;
+        let mut session_ids = Vec::with_capacity(chunk.len());
+        let mut anchor_ids = Vec::with_capacity(chunk.len());
+        let mut predecessors = Vec::with_capacity(chunk.len());
+        let mut gaps = Vec::with_capacity(chunk.len());
+        let mut edge_versions = Vec::with_capacity(chunk.len());
+        for member in chunk {
+            session_ids.push(member.id.as_str());
+            anchor_ids.push(member.anchor.as_str());
+            predecessors.push(member.predecessor.as_deref());
+            gaps.push(member.gap.as_deref());
+            edge_versions.push(encode(&member.edge_versions)?);
+        }
+        tx.execute(
+            "INSERT INTO observation_analysis_member(workspace,control_epoch,scope_id,session_id,anchor_id,predecessor,gap,edge_versions)
+             SELECT $1,$2,$3,m.session_id,m.anchor_id,m.predecessor,m.gap,m.edge_versions
+             FROM unnest($4::text[],$5::text[],$6::text[],$7::text[],$8::text[])
+                  AS m(session_id,anchor_id,predecessor,gap,edge_versions)",
+            &[
+                &scope.workspace,
+                &scope.epoch,
+                &scope.id,
+                &session_ids,
+                &anchor_ids,
+                &predecessors,
+                &gaps,
+                &edge_versions,
+            ],
+        )
+        .await
+        .map_err(storage)?;
     }
-    tx.execute(&format!("INSERT INTO observation_analysis_source(workspace,control_epoch,scope_id,request_id,session_id,started_at_ms) SELECT $1,$2,$3,request_id,session_id,started_at_ms FROM ({SOURCES}) selected"),&[&scope.workspace,&scope.epoch,&scope.id,&scope.range.effective_from_ms,&scope.range.effective_to_ms,&scope.plan,&scope.agent,&scope.initial_request,&scope.source_watermark]).await.map_err(storage)?;
-    (scope.source_count, scope.source_digest) = population(tx, &scope).await?;
+    let inserted_rows = tx
+        .query(
+            &format!(
+                "WITH inserted AS (
+                     INSERT INTO observation_analysis_source(workspace,control_epoch,scope_id,request_id,session_id,started_at_ms)
+                     SELECT $1,$2,$3,request_id,session_id,started_at_ms FROM ({SOURCES}) selected
+                     RETURNING request_id,session_id,started_at_ms
+                 )
+                 SELECT request_id,session_id,started_at_ms FROM inserted ORDER BY request_id"
+            ),
+            &[
+                &scope.workspace,
+                &scope.epoch,
+                &scope.id,
+                &scope.range.effective_from_ms,
+                &scope.range.effective_to_ms,
+                &scope.plan,
+                &scope.agent,
+                &scope.initial_request,
+                &scope.source_watermark,
+            ],
+        )
+        .await
+        .map_err(storage)?;
+    (scope.source_count, scope.source_digest) = hash_population_rows(inserted_rows).await?;
     scope.source_revision = Some(revision(tx, &scope).await?);
     // The initial row exists only inside this transaction, so it cannot race another scope editor.
     tx.execute("UPDATE observation_analysis_scope SET body=$4 WHERE workspace=$1 AND control_epoch=$2 AND id=$3",&[&scope.workspace,&scope.epoch,&scope.id,&encode(&scope)?]).await.map_err(storage)?;

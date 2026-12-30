@@ -39,9 +39,10 @@ struct Request {
     updated: i64,
     valuation: ObservationValuationSummaryV2,
     billing: Vec<crate::tier1::BilledAttempt>,
-    quality: Vec<ExecutionFactEnvelopeV1>,
+    quality_raw: Option<String>,
     traffic: String,
     content_deleted: bool,
+    accepted: Option<u64>,
 }
 async fn selected(
     tx: &deadpool_postgres::Transaction<'_>,
@@ -50,8 +51,40 @@ async fn selected(
     q: &ObservationValueQueryV2,
     from: i64,
     now: i64,
+    include_trust_fields: bool,
 ) -> Result<Vec<Request>, Error> {
-    let rows=tx.query("SELECT r.request_id,r.session_id,(SELECT activity.updated_at_ms FROM observation_query_legacy_session activity WHERE activity.workspace=r.workspace AND activity.control_epoch=r.control_epoch AND activity.session_id=r.session_id),r.valuation,r.billing,r.quality,r.traffic_kind,EXISTS(SELECT 1 FROM observation_query_tombstone tomb WHERE tomb.workspace=r.workspace AND tomb.control_epoch=r.control_epoch AND tomb.request_id=r.request_id) FROM observation_query_request r WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.started_at_ms>=$3 AND r.started_at_ms<$4 AND ($5::text IS NULL OR r.session_id=$5) AND ($6::text IS NULL OR r.plan_id=$6) ORDER BY r.request_id",&[&reader.workspace().as_str(),&epoch,&from,&q.to_ms,&q.session_id,&q.plan_id]).await.map_err(storage)?;
+    let sql = if include_trust_fields {
+        "SELECT r.request_id,r.session_id,COALESCE(activity.updated_at_ms,0),r.valuation,r.billing,r.quality,r.traffic_kind,
+                EXISTS(SELECT 1 FROM observation_query_tombstone tomb WHERE tomb.workspace=r.workspace AND tomb.control_epoch=r.control_epoch AND tomb.request_id=r.request_id),
+                r.accepted_ordinal
+         FROM observation_query_request r
+         LEFT JOIN observation_query_legacy_session activity
+           ON activity.workspace=r.workspace AND activity.control_epoch=r.control_epoch AND activity.session_id=r.session_id
+         WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.started_at_ms>=$3 AND r.started_at_ms<$4
+           AND ($5::text IS NULL OR r.session_id=$5) AND ($6::text IS NULL OR r.plan_id=$6)
+         ORDER BY r.request_id"
+    } else {
+        "SELECT r.request_id,r.session_id,0::bigint,r.valuation,r.billing,NULL::text,r.traffic_kind,false,r.accepted_ordinal
+         FROM observation_query_request r
+         WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.started_at_ms>=$3 AND r.started_at_ms<$4
+           AND ($5::text IS NULL OR r.session_id=$5) AND ($6::text IS NULL OR r.plan_id=$6)
+         ORDER BY r.request_id"
+    };
+    let stmt = tx.prepare_cached(sql).await.map_err(storage)?;
+    let rows = tx
+        .query(
+            &stmt,
+            &[
+                &reader.workspace().as_str(),
+                &epoch,
+                &from,
+                &q.to_ms,
+                &q.session_id,
+                &q.plan_id,
+            ],
+        )
+        .await
+        .map_err(storage)?;
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
         reader.check(now, false, false)?;
@@ -63,21 +96,22 @@ async fn selected(
         {
             return Err(Error::Corrupt);
         }
-        let quality = row
-            .try_get::<_, Option<String>>(5)
+        let accepted = row
+            .try_get::<_, Option<i32>>(8)
             .map_err(storage)?
-            .map(|v| decode(&v))
-            .transpose()?
-            .unwrap_or_default();
+            .map(u64::try_from)
+            .transpose()
+            .map_err(storage)?;
         result.push(Request {
             id,
             session: row.try_get(1).map_err(storage)?,
             updated: row.try_get(2).map_err(storage)?,
             valuation,
             billing: decode(&row.try_get::<_, String>(4).map_err(storage)?)?,
-            quality,
+            quality_raw: row.try_get(5).map_err(storage)?,
             traffic: row.try_get(6).map_err(storage)?,
             content_deleted: row.try_get(7).map_err(storage)?,
+            accepted,
         });
     }
     Ok(result)
@@ -196,56 +230,6 @@ async fn stage_identities(
     }
     Ok(result)
 }
-async fn accepted(
-    tx: &deadpool_postgres::Transaction<'_>,
-    workspace: &WorkspaceId,
-    epoch: &str,
-    ids: &[String],
-) -> Result<BTreeMap<String, Option<u64>>, Error> {
-    let rows=tx.query("SELECT request_id,accepted_ordinal FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=ANY($3::text[])",&[&workspace.as_str(),&epoch,&ids]).await.map_err(storage)?;
-    rows.iter()
-        .map(|r| {
-            let n: Option<i32> = r.try_get(1).map_err(storage)?;
-            Ok((
-                r.try_get(0).map_err(storage)?,
-                n.map(u64::try_from).transpose().map_err(storage)?,
-            ))
-        })
-        .collect()
-}
-async fn visibility(
-    tx: &deadpool_postgres::Transaction<'_>,
-    workspace: &WorkspaceId,
-    epoch: &str,
-) -> Result<i64, Error> {
-    Ok(tx
-        .query_opt(
-            "SELECT visibility FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2",
-            &[&workspace.as_str(), &epoch],
-        )
-        .await
-        .map_err(storage)?
-        .map_or(0, |r| r.get(0)))
-}
-async fn same_visibility(
-    db: &crate::PgSession,
-    workspace: &WorkspaceId,
-    epoch: &str,
-    before: i64,
-) -> Result<(), Error> {
-    let current = db
-        .query_opt(
-            "SELECT visibility FROM observation_query_meta WHERE workspace=$1 AND control_epoch=$2",
-            &[&workspace.as_str(), &epoch],
-        )
-        .await
-        .map_err(storage)?
-        .map_or(0, |r| r.get::<_, i64>(0));
-    if before != current {
-        return Err(Error::StalePreview);
-    }
-    Ok(())
-}
 impl PgObservationStore {
     pub(super) fn api_equivalent_value(
         &self,
@@ -291,11 +275,17 @@ impl PgObservationStore {
                     .start()
                     .await
                     .map_err(storage)?;
-                let before = visibility(&tx, reader.workspace(), &epoch).await?;
-                let requests =
-                    selected(&tx, &reader, &epoch, &q, q.from_ms.max(retained), now).await?;
-                let ids = requests.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-                let accepted = accepted(&tx, reader.workspace(), &epoch, &ids).await?;
+                let before = super::visibility(&tx, reader.workspace().as_str(), &epoch).await?;
+                let requests = selected(
+                    &tx,
+                    &reader,
+                    &epoch,
+                    &q,
+                    q.from_ms.max(retained),
+                    now,
+                    false,
+                )
+                .await?;
                 let mut accumulator = ApiComparisonAccumulator::new(
                     &prices,
                     Some(&reference),
@@ -303,16 +293,12 @@ impl PgObservationStore {
                 );
                 for request in &requests {
                     reader.check(now, false, false)?;
-                    add(
-                        &mut accumulator,
-                        request,
-                        accepted.get(&request.id).copied().flatten(),
-                    )
-                    .map_err(|_| Error::InvalidQuery)?;
+                    add(&mut accumulator, request, request.accepted)
+                        .map_err(|_| Error::InvalidQuery)?;
                 }
                 let comparison = accumulator.finish();
                 tx.commit().await.map_err(storage)?;
-                same_visibility(&db, reader.workspace(), &epoch, before).await?;
+                super::check_visibility(&db, reader.workspace().as_str(), &epoch, before).await?;
                 reader.check(now, false, false)?;
                 Ok(comparison_report(
                     &q, &reference, &prices, now, retained, comparison,
@@ -353,8 +339,8 @@ impl PgObservationStore {
             .saturating_sub(hiroute_observation::managed_text::RETENTION_MS)
             .saturating_add(1);
         self.bridge.run(read_deadline(&reader),move|pool|async move{
-            let mut db=pool.get_fast().await.map_err(storage)?;let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).read_only(true).start().await.map_err(storage)?;let before=visibility(&tx,reader.workspace(),&epoch).await?;
-            let q=ObservationValueQueryV2{from_ms:scope.from_ms,to_ms:scope.to_ms,session_id:None,plan_id:Some(scope.plan_id.clone()),currency:Some(scope.currency.clone())};let requests=selected(&tx,&reader,&epoch,&q,scope.from_ms.max(retained),now).await?;let ids=requests.iter().map(|r|r.id.clone()).collect::<Vec<_>>();let accepted=accepted(&tx,reader.workspace(),&epoch,&ids).await?;
+            let mut db=pool.get_fast().await.map_err(storage)?;let tx=db.build_transaction().isolation_level(tokio_postgres::IsolationLevel::RepeatableRead).read_only(true).start().await.map_err(storage)?;let before=super::visibility(&tx,reader.workspace().as_str(),&epoch).await?;
+            let q=ObservationValueQueryV2{from_ms:scope.from_ms,to_ms:scope.to_ms,session_id:None,plan_id:Some(scope.plan_id.clone()),currency:Some(scope.currency.clone())};let requests=selected(&tx,&reader,&epoch,&q,scope.from_ms.max(retained),now,true).await?;
             let memberships=memberships(&tx,&reader,&epoch,&requests).await?;
             let segments=memberships.values().filter_map(|m|m.segment_id.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
             let stages=stage_identities(&tx,&reader,&epoch,&scope.plan_id,&segments,now).await?;
@@ -365,14 +351,18 @@ impl PgObservationStore {
                 let matched=!conflict&&first.is_some_and(|stage|stage.group==Some(scope.group));
                 if !matched{
                     let mut auxiliary=false;
-                    if membership.and_then(|m|m.segment_id.as_ref()).is_none()&&!conflict&&!request.content_deleted&&purpose_probes<128{let routes=request.quality.iter().filter(|f|matches!(f.fact,ExecutionFactV1::RouteDecision(_))).collect::<Vec<_>>();if routes.len()==1{purpose_probes+=1;let envelope=routes[0];let bytes=encode(envelope)?.len();if bytes<=65536&&bytes<=purpose_bytes{purpose_bytes-=bytes;auxiliary=envelope.correlation.workspace_id==*reader.workspace()&&envelope.correlation.conversation_id.as_str()==request.session&&envelope.correlation.request_id.as_str()==request.id&&envelope.validate_persisted_contract().is_ok()&&matches!(&envelope.fact,ExecutionFactV1::RouteDecision(route) if route.native_auxiliary);}}}
+                    if membership.and_then(|m|m.segment_id.as_ref()).is_none()&&!conflict&&!request.content_deleted&&purpose_probes<128{
+                        let quality: Vec<ExecutionFactEnvelopeV1> = request.quality_raw.as_deref().map(decode).transpose()?.unwrap_or_default();
+                        let routes=quality.iter().filter(|f|matches!(f.fact,ExecutionFactV1::RouteDecision(_))).collect::<Vec<_>>();
+                        if routes.len()==1{purpose_probes+=1;let envelope=routes[0];let bytes=encode(envelope)?.len();if bytes<=65536&&bytes<=purpose_bytes{purpose_bytes-=bytes;auxiliary=envelope.correlation.workspace_id==*reader.workspace()&&envelope.correlation.conversation_id.as_str()==request.session&&envelope.correlation.request_id.as_str()==request.id&&envelope.validate_persisted_contract().is_ok()&&matches!(&envelope.fact,ExecutionFactV1::RouteDecision(route) if route.native_auxiliary);}}
+                    }
                     if auxiliary{continue}
                     if membership.and_then(|m|m.segment_id.as_ref()).is_none()&&request.updated>now.saturating_sub(5*60*1000){return Err(Error::Unavailable)}gaps=gaps.checked_add(1).ok_or(Error::Unavailable)?;continue
                 }
-                add(&mut accumulator,request,accepted.get(&request.id).copied().flatten())?;
+                add(&mut accumulator,request,request.accepted)?;
             }
             let mut comparison:ProjectedComparison=accumulator.finish();comparison.total=comparison.total.checked_add(gaps).ok_or(Error::Unavailable)?;comparison.excluded=comparison.excluded.checked_add(gaps).ok_or(Error::Unavailable)?;if gaps!=0{comparison.routed_full=None;comparison.reference_bounds=None;}
-            tx.commit().await.map_err(storage)?;same_visibility(&db,reader.workspace(),&epoch,before).await?;reader.check(now,false,false)?;
+            tx.commit().await.map_err(storage)?;super::check_visibility(&db,reader.workspace().as_str(),&epoch,before).await?;reader.check(now,false,false)?;
             let mut report=comparison_report(&q,&reference,&prices,now,retained,comparison);report.disclosure.push_str(" Trial scope conservatively includes unresolved normal requests in the Plan/time window without assigning a revision or execution group. Excluded stage-identity gaps are included in the missing count and prevent full coverage and a full-scope difference.");Ok(report)
         })
     }

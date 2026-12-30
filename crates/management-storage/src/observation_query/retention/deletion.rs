@@ -207,7 +207,7 @@ impl PgObservationStore {
         let change_digest = preview.change_digest.to_string();
         let preview = preview.clone();
         self.bridge.run(None,move|pool|async move{
-            let mut db=pool.get().await.map_err(storage)?;let tx=db.transaction().await.map_err(storage)?;tx.batch_execute("SET LOCAL synchronous_commit=on").await.map_err(storage)?;admit(&tx,&epoch,&preview).await?;
+            let mut db=pool.get().await.map_err(storage)?;let tx=db.transaction().await.map_err(storage)?;admit(&tx,&epoch,&preview).await?;
             if let Some(row)=tx.query_opt("SELECT outcome FROM observation_query_delete_job WHERE workspace=$1 AND control_epoch=$2 AND change_digest=$3",&[&spec.workspace_id.as_str(),&epoch,&change_digest]).await.map_err(storage)?{return decode(&row.get::<_,String>(0))}
             verify_snapshot(&tx,&epoch,&preview).await?;
             let outcome=erase_session_in(&tx,&spec,&epoch,through,now).await?;

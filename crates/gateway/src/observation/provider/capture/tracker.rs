@@ -209,6 +209,7 @@ impl CanonicalResponseTracker {
             }
             CapturedNativeEvent::Head(_) => Ok(()),
             CapturedNativeEvent::Body(bytes) => self.feed(&bytes, false),
+            CapturedNativeEvent::BodyBytes(bytes) => self.feed(&bytes, false),
             CapturedNativeEvent::EndStream if self.source_ended => Ok(()),
             CapturedNativeEvent::EndStream => self.feed(&[], true),
         }
@@ -334,20 +335,36 @@ impl CanonicalResponseTracker {
             .ok_or("native_response_projector_unavailable")?
             .feed(bytes, end_stream)
             .map_err(|_| "native_response_projection_failed")?;
+        let pending = std::mem::take(&mut self.native_pending);
+        let mut offset = 0usize;
         for unit in units {
-            if unit.source_bytes > self.native_pending.len() {
+            let Some(end) = offset
+                .checked_add(unit.source_bytes)
+                .filter(|end| *end <= pending.len())
+            else {
+                self.native_pending = pending;
                 return Err("native_response_event_alignment_failed");
+            };
+            let result =
+                self.feed_capture_decoder(&pending[offset..end], false, unit.replayed_reasoning);
+            offset = end;
+            if let Err(err) = result {
+                self.native_pending = pending;
+                return Err(err);
             }
-            let source = self
-                .native_pending
-                .drain(..unit.source_bytes)
-                .collect::<Vec<_>>();
-            self.feed_capture_decoder(&source, false, unit.replayed_reasoning)?;
-            self.push_wire(unit.bytes)?;
+            if let Err(err) = self.push_wire(unit.bytes) {
+                self.native_pending = pending;
+                return Err(err);
+            }
         }
-        if self.native_pending.is_empty() {
-            self.native_pending = Vec::new();
+        if offset == pending.len() {
             self.native_pending_reservation = None;
+        } else {
+            let mut remaining = pending;
+            if offset > 0 {
+                remaining.drain(..offset);
+            }
+            self.native_pending = remaining;
         }
         if end_stream {
             if !self.native_pending.is_empty() {

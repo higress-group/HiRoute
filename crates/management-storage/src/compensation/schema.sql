@@ -38,3 +38,6 @@ CREATE TABLE IF NOT EXISTS deletion_compensation_replica (
     FOREIGN KEY (workspace, control_epoch, operation_id)
         REFERENCES deletion_compensation (workspace, control_epoch, operation_id)
 );
+CREATE INDEX IF NOT EXISTS deletion_compensation_replica_pending
+    ON deletion_compensation_replica (workspace, control_epoch, pod_uid, process_epoch, operation_id)
+    WHERE cleared_through IS NULL;

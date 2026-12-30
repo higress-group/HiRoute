@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Management-only PostgreSQL connection and storage boundary"
 
+[features]
+test-support = []
+
 [[bin]]
 name = "hiroute-management-db"
 path = "src/main.rs"

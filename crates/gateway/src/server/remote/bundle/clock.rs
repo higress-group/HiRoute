@@ -13,6 +13,10 @@ pub struct ClockSample {
 
 pub trait BundleClock: Send + Sync {
     fn sample(&self) -> ClockSample;
+
+    fn monotonic(&self) -> Instant {
+        self.sample().monotonic
+    }
 }
 
 pub struct SystemBundleClock;
@@ -27,6 +31,10 @@ impl BundleClock for SystemBundleClock {
                 .unwrap_or(0),
             monotonic: Instant::now(),
         }
+    }
+
+    fn monotonic(&self) -> Instant {
+        Instant::now()
     }
 }
 
@@ -99,6 +107,6 @@ impl ValidityWindow {
     }
 
     pub(super) fn is_valid(self, clock: &dyn BundleClock) -> bool {
-        clock.sample().monotonic < self.deadline
+        clock.monotonic() < self.deadline
     }
 }

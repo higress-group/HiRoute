@@ -126,9 +126,9 @@ JSON object requires every field below; all filesystem paths must be absolute:
 | `kube_ca_file`, `kube_bearer_token_file` | Mounted cluster CA and management SA token |
 | `gateway_namespace`, `gateway_service_account` | One allowed Gateway workload scope |
 | `token_review_timeout_ms`, `token_review_concurrency` | Positive review deadline/capacity |
-| `token_review_cache.positive_ttl_ms` | API-verified positive identity lifetime, 0–10000 ms, default 5000; zero disables decision reuse |
+| `token_review_cache.positive_ttl_ms` | API-verified positive identity lifetime, 0–60000 ms, default 15000; zero disables decision reuse |
 | `token_review_cache.capacity` | Positive identity entries, 1–65536, default 1024 |
-| `token_review_cache.bearer_refresh_ms` | Management projected-token read interval, 0–5000 ms, default 1000; zero reopens for every review |
+| `token_review_cache.bearer_refresh_ms` | Management projected-token read interval, 0–60000 ms, default 30000; zero reopens for every review |
 | `policy.manifest_ttl_ms` | Positive complete-snapshot TTL |
 | `policy.credential_ttl_ms`, `policy.hmac_ttl_ms` | Positive material lease durations |
 | `policy.refresh_ahead_ms` | Less than both material durations |

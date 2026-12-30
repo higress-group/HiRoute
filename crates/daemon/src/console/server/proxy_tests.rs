@@ -418,13 +418,7 @@ fn local_role_preserves_loopback_hosts_and_default_origin_rejection() {
 #[test]
 #[ignore = "requires an exclusive owned PostgreSQL 16.16 TLS fixture"]
 fn management_pool_read_works_while_every_connection_is_held() {
-    #[allow(dead_code)]
-    mod common {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../management-storage/tests/repository/common.rs"
-        ));
-    }
+    use hiroute_management_storage::test_support as common;
     let db = common::Fixture::load_native();
     db.bootstrap();
     let repository = db.repository(common::workspace());

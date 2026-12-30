@@ -107,7 +107,6 @@ fn direct_grant_cache_bounds_entries_and_supports_invalidation() {
     let mut cache = DirectGrantCache::default();
     let sample_grant = |pod_uid: &str, channel: Tier2Channel| Tier2HolderGrant {
         authorization_id: format!("direct:{pod_uid}:{}", channel.as_str()),
-        claim_uid: format!("direct:{pod_uid}:{}", channel.as_str()),
         namespace: "gateway".into(),
         service_account: "sa".into(),
         pod_name: "gateway-0".into(),

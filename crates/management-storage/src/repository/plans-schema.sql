@@ -36,5 +36,3 @@ CREATE TABLE IF NOT EXISTS {schema}.source_price_effects (
 );
 CREATE INDEX IF NOT EXISTS plan_version_hold_references ON {schema}.plan_version_holds(workspace_id,plan_id,content_revision);
 CREATE INDEX IF NOT EXISTS prepared_plan_versions ON {schema}.plan_versions(workspace_id,plan_id,content_revision) WHERE state='prepared';
-
-CREATE INDEX IF NOT EXISTS prepared_plan_version_lookup ON {schema}.plan_versions(workspace_id,plan_id,content_revision) WHERE state='prepared';

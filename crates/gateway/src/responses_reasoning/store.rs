@@ -323,8 +323,19 @@ impl ReasoningStore {
             }
             return;
         }
-        let Some(version) = address.version.lock().clone() else {
-            return;
+        let version = match address.version.lock().clone() {
+            Some(version) => version,
+            None => {
+                self.lookup(scope, shared, &[], Instant::now() + STATE_WAIT)
+                    .await;
+                if !shared.is_none_or(|shared| shared.allowed(self.invalidation())) {
+                    return;
+                }
+                let Some(version) = address.version.lock().clone() else {
+                    return;
+                };
+                version
+            }
         };
         let Some(op_id) = random_hex::<16>() else {
             return;

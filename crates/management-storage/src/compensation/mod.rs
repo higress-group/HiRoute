@@ -151,9 +151,6 @@ pub async fn apply<E: From<Error>>(
 ) -> Result<Recorded, E> {
     deletion.validate(active)?;
     let tx = client.transaction().await.map_err(Error::from)?;
-    tx.batch_execute("SET LOCAL synchronous_commit = on")
-        .await
-        .map_err(Error::from)?;
     let (sequence, existing) = lock_operation(&tx, active, deletion).await?;
     let recorded = if let Some(existing) = existing {
         existing

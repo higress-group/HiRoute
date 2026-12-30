@@ -803,10 +803,21 @@ fn producer_worker(
     let mut disconnected = false;
 
     loop {
-        let timeout = retry_at.map_or(LOSS_POLL_INTERVAL, |deadline: Instant| {
-            deadline.saturating_duration_since(Instant::now())
-        });
-        match receiver.recv_timeout(timeout) {
+        let received = if !disconnected
+            && retry_at.is_none()
+            && retry_loss.is_none()
+            && records.is_empty()
+            && flushes.is_empty()
+            && !loss::has_pending_loss(&shared)
+        {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            let timeout = retry_at.map_or(LOSS_POLL_INTERVAL, |deadline: Instant| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            receiver.recv_timeout(timeout)
+        };
+        match received {
             Ok(message) => delivery::collect_message(
                 *message,
                 &shared,

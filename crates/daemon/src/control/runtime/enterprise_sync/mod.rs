@@ -11,7 +11,10 @@ use hiroute_integrations::TrustedReleaseCatalog;
 use hiroute_management_rpc::WorkloadIdentity;
 use hiroute_management_storage::{
     repository::PgControlRepository,
-    snapshot::{FrozenGatewayBundle, PgGatewaySnapshots, SnapshotProtectionKey, SnapshotStamp},
+    snapshot::{
+        BundleRefreshPolicy, FrozenGatewayBundle, PgGatewaySnapshots, SnapshotProtectionKey,
+        SnapshotStamp,
+    },
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -234,6 +237,38 @@ impl ManagementSync {
         request: &SyncConfigRequest,
         pod_uid: &str,
     ) -> Result<SyncConfigResponse, (&'static str, PortError)> {
+        let use_fast_path = {
+            #[cfg(test)]
+            {
+                self.refresh_checkpoint.is_none()
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
+        if use_fast_path {
+            let now = self.clock.sample().unix_ms;
+            let refresh = BundleRefreshPolicy {
+                credential_ttl_ms: self.policy.credential_ttl_ms,
+                refresh_ahead_ms: self.policy.refresh_ahead_ms,
+                issuance_skew_ms: self.policy.issuance_skew_ms,
+            };
+            if let Some(reply) = self
+                .store
+                .try_sync_reply_if_fresh(
+                    request,
+                    pod_uid,
+                    now,
+                    self.policy.manifest_ttl_ms,
+                    self.policy.deletion_page_size,
+                    refresh,
+                )
+                .map_err(|error| ("reply", error))?
+            {
+                return Ok(reply);
+            }
+        }
         self.publish_current().map_err(|error| ("publish", error))?;
         #[cfg(test)]
         self.at_refresh_checkpoint(RefreshCheckpoint::BeforeReply);

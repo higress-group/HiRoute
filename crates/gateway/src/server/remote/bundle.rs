@@ -5,6 +5,7 @@ mod context;
 mod credentials;
 #[cfg(any(test, feature = "e2e-test-control"))]
 #[doc(hidden)]
+#[cfg(any(test, feature = "e2e-test-control"))]
 pub mod fixture;
 mod identity;
 mod pricing;
@@ -175,33 +176,6 @@ impl BundleInstaller {
         let mut ports = ProductionPorts::with_publication_feed(self.clone());
         ports.runtime_state = Arc::new(crate::ports::InMemoryRuntimeStateStore::default());
         ports
-    }
-
-    /// In-process management diagnostics reuse only this validated generation's
-    /// exact credentials and Native routes. No listener or snapshot renewal is started.
-    pub fn classifier_diagnostic_ports(self: &Arc<Self>) -> Result<ProductionPorts, BundleError> {
-        let publication = self.pin().ok_or(BundleError::Expired)?;
-        let snapshot = publication
-            .request_snapshot
-            .as_ref()
-            .ok_or(BundleError::Incomplete)?;
-        if !snapshot.is_installable() {
-            return Err(BundleError::Expired);
-        }
-        let network = hiroute_domain::NativeNetworkRegistryV1::new(self.environment.clone());
-        network
-            .initialize(
-                snapshot
-                    .native_network
-                    .entries()
-                    .map_err(|_| BundleError::Dependencies)?
-                    .cloned(),
-            )
-            .map_err(|_| BundleError::Dependencies)?;
-        let mut ports = self.production_ports();
-        ports.credentials = snapshot.credentials.clone();
-        ports.native_network = Some(Arc::new(network));
-        Ok(ports)
     }
 
     /// The owning transport must authenticate management before calling this entry.

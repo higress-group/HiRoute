@@ -154,9 +154,6 @@ impl PgPool {
             .transaction()
             .await
             .map_err(|_| EmployeeGrantError::StorageUnavailable)?;
-        tx.batch_execute("SET LOCAL synchronous_commit=on")
-            .await
-            .map_err(|_| EmployeeGrantError::StorageUnavailable)?;
         records::lock_workspace(&tx, schema, spec.workspace.as_str()).await?;
         let active = publication::active_in(&tx, schema, &spec.workspace)
             .await?

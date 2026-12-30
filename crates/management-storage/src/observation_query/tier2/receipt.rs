@@ -1,23 +1,29 @@
 //! Receipts retain the original receive decision for each accepted sequence.
 use super::{coverage::StreamKey, *};
-use tokio_postgres::{Row, types::ToSql};
+use deadpool_postgres::Transaction as DeadpoolTransaction;
+use tokio_postgres::Row;
 
 const MATCH: &str = "workspace=$1 AND control_epoch=$2 AND channel=$3 AND producer_id=$4 AND producer_epoch=$5 AND stream_id=$6";
 
 pub(super) async fn find(
-    tx: &Transaction<'_>,
-    params: &[&(dyn ToSql + Sync)],
+    tx: &DeadpoolTransaction<'_>,
+    stream_id: Option<i64>,
+    sequence: &str,
 ) -> Result<Option<Row>, Error> {
-    tx.query_opt(
-        &format!(
+    let Some(stream_id) = stream_id else {
+        return Ok(None);
+    };
+    let stmt = tx
+        .prepare_cached(
             "SELECT event_id,'sha256:'||encode(digest,'hex'),bundle,contiguous::text,content_ack
-             FROM observation_tier2_receipt WHERE sequence=$7::text::numeric AND
-             receipt_stream_id=(SELECT id FROM observation_tier2_receipt_stream WHERE {MATCH})"
-        ),
-        params,
-    )
-    .await
-    .map_err(storage)
+             FROM observation_tier2_receipt
+             WHERE receipt_stream_id=$1 AND sequence=$2::text::numeric",
+        )
+        .await
+        .map_err(storage)?;
+    tx.query_opt(&stmt, &[&stream_id, &sequence])
+        .await
+        .map_err(storage)
 }
 
 pub(super) fn replay_ack(row: &Row, record: &Tier2Record) -> Result<ObservationAckV2, Error> {
@@ -35,51 +41,55 @@ pub(super) fn replay_ack(row: &Row, record: &Tier2Record) -> Result<ObservationA
 }
 
 pub(super) async fn alias(
-    tx: &Transaction<'_>,
-    key: &StreamKey,
+    tx: &DeadpoolTransaction<'_>,
+    stream_id: Option<i64>,
     event_id: &str,
 ) -> Result<Option<String>, Error> {
-    let mut params = key.params().to_vec();
-    params.push(&event_id);
-    tx.query_opt(
-        &format!(
-            "SELECT 'sha256:'||encode(digest,'hex') FROM observation_tier2_receipt WHERE event_id=$7 AND
-             receipt_stream_id=(SELECT id FROM observation_tier2_receipt_stream WHERE {MATCH})"
-        ),
-        &params,
-    )
-    .await
-    .map(|row| row.map(|row| row.get(0)))
-    .map_err(storage)
+    let Some(stream_id) = stream_id else {
+        return Ok(None);
+    };
+    let stmt = tx
+        .prepare_cached(
+            "SELECT 'sha256:'||encode(digest,'hex') FROM observation_tier2_receipt
+             WHERE receipt_stream_id=$1 AND event_id=$2",
+        )
+        .await
+        .map_err(storage)?;
+    tx.query_opt(&stmt, &[&stream_id, &event_id])
+        .await
+        .map(|row| row.map(|row| row.get(0)))
+        .map_err(storage)
 }
 
 pub(super) async fn has_data(
-    tx: &Transaction<'_>,
-    key: &StreamKey,
+    tx: &DeadpoolTransaction<'_>,
+    stream_id: Option<i64>,
     first: u64,
     last: u64,
 ) -> Result<bool, Error> {
+    let Some(stream_id) = stream_id else {
+        return Ok(false);
+    };
     let first = first.to_string();
     let last = last.to_string();
-    let mut params = key.params().to_vec();
-    params.extend([&first as &(dyn ToSql + Sync), &last]);
-    tx.query_one(
-        &format!(
+    let stmt = tx
+        .prepare_cached(
             "SELECT EXISTS (
                  SELECT 1 FROM observation_tier2_receipt WHERE data_record
-                 AND sequence BETWEEN $7::text::numeric AND $8::text::numeric AND
-                 receipt_stream_id=(SELECT id FROM observation_tier2_receipt_stream WHERE {MATCH})
-             )"
-        ),
-        &params,
-    )
-    .await
-    .map(|row| row.get(0))
-    .map_err(storage)
+                 AND receipt_stream_id=$1
+                 AND sequence BETWEEN $2::text::numeric AND $3::text::numeric
+             )",
+        )
+        .await
+        .map_err(storage)?;
+    tx.query_one(&stmt, &[&stream_id, &first, &last])
+        .await
+        .map(|row| row.get(0))
+        .map_err(storage)
 }
 
 pub(super) async fn persist(
-    tx: &Transaction<'_>,
+    tx: &DeadpoolTransaction<'_>,
     key: &StreamKey,
     stream_id: Option<i64>,
     record: &Tier2Record,
@@ -96,10 +106,16 @@ pub(super) async fn persist(
         .as_ref()
         .map(encode)
         .transpose()?;
+    let stmt = tx
+        .prepare_cached(
+            "INSERT INTO observation_tier2_receipt
+                 (receipt_stream_id,sequence,event_id,digest,bundle,contiguous,content_ack,data_record)
+             VALUES($1,$2::text::numeric,$3,decode(substr($4::text,8),'hex'),$5,$6::text::numeric,$7,$8)",
+        )
+        .await
+        .map_err(storage)?;
     tx.execute(
-        "INSERT INTO observation_tier2_receipt
-             (receipt_stream_id,sequence,event_id,digest,bundle,contiguous,content_ack,data_record)
-         VALUES($1,$2::text::numeric,$3,decode(substr($4::text,8),'hex'),$5,$6::text::numeric,$7,$8)",
+        &stmt,
         &[
             &stream_id,
             &ack.highest_accounted_sequence.to_string(),
@@ -117,24 +133,27 @@ pub(super) async fn persist(
 }
 
 async fn ensure_stream_id(
-    tx: &Transaction<'_>,
+    tx: &DeadpoolTransaction<'_>,
     key: &StreamKey,
 ) -> Result<i64, tokio_postgres::Error> {
     // Call only after a keyed lookup found no mapping. The follow-up statement
     // can see a mapping concurrently allocated by another ingest transaction.
-    tx.execute(
-        "INSERT INTO observation_tier2_receipt_stream
-             (workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
-         VALUES($1,$2,$3,$4,$5,$6)
-         ON CONFLICT(workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
-         DO NOTHING",
-        &key.params(),
-    )
-    .await?;
-    tx.query_one(
-        &format!("SELECT id FROM observation_tier2_receipt_stream WHERE {MATCH}"),
-        &key.params(),
-    )
-    .await
-    .map(|row| row.get(0))
+    let insert = tx
+        .prepare_cached(
+            "INSERT INTO observation_tier2_receipt_stream
+                 (workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
+             VALUES($1,$2,$3,$4,$5,$6)
+             ON CONFLICT(workspace,control_epoch,channel,producer_id,producer_epoch,stream_id)
+             DO NOTHING",
+        )
+        .await?;
+    tx.execute(&insert, &key.params()).await?;
+    let select = tx
+        .prepare_cached(&format!(
+            "SELECT id FROM observation_tier2_receipt_stream WHERE {MATCH}"
+        ))
+        .await?;
+    tx.query_one(&select, &key.params())
+        .await
+        .map(|row| row.get(0))
 }

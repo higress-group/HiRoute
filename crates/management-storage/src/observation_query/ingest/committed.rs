@@ -64,7 +64,7 @@ pub(super) async fn load(
     let sessions = committed
         .iter()
         .filter_map(|record| record.fact.as_ref())
-        .map(|fact| fact.correlation.conversation_id.to_string())
+        .map(|fact| fact.correlation.conversation_id.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -104,7 +104,7 @@ pub(crate) async fn session_tombstones(
     tx: &deadpool_postgres::Transaction<'_>,
     ws: &str,
     epoch: &str,
-    sessions: &[String],
+    sessions: &[&str],
 ) -> Result<BTreeMap<String, i64>, tokio_postgres::Error> {
     if sessions.is_empty() {
         return Ok(BTreeMap::new());

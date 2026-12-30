@@ -269,8 +269,7 @@ key or ciphertext detaches optional history; a positive Redis refusal also clear
 old offline-mirror trust. Promotion preserves the original opaque envelope.
 
 The takeover reader atomically checks main state, the latest indexed candidate,
-identity, deletion barrier, gap token and Redis time/remaining TTL. For prepared,
-it observes promotion for at most 50ms within the original request deadline.
+identity, deletion barrier, gap token and Redis time/remaining TTL.
 Both phases still require the next input to identify that latest request: a
 complete matching response immediately before the current input, or the strict
 complete tool-result batch and original request prefix. A public ancestor,
@@ -292,8 +291,7 @@ recover missing scoring text or final provider facts; those remain partial or
 unknown. Trusted Redis age, candidate remaining TTL and the producer's bounded
 capture window constrain import; local access cannot renew an offline record.
 
-接手同时核对主状态、最新候选、索引、屏障、gap 与 Redis 剩余 TTL；prepared 最多观察
-50ms 晋升。两种阶段都须以次轮完整响应前缀或严格工具结果独立确认最新前序。prepared 的
+接手同时核对主状态、最新候选、索引、屏障、gap 与 Redis 剩余 TTL。两种阶段都须以次轮完整响应前缀或严格工具结果独立确认最新前序。prepared 的
 客户端关联证明不等于本跳写出；缺失的评分正文和最终供应商事实仍保持 partial/unknown。
 
 Deletion has three separate completion points: PG transaction commits existing

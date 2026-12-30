@@ -124,14 +124,6 @@ fn rejected_new_material_retains_the_entire_active_generation() {
         Err(BundleError::DigestMismatch)
     ));
     assert!(Arc::ptr_eq(&before, &installer.pin().unwrap()));
-    let mut delegation = fixture::full_response(2, 1_000_000, 120_000, None);
-    manifest(&mut delegation).worker_delegation_enabled = true;
-    reseal(&mut delegation);
-    assert!(matches!(
-        installer.apply_verified_response(&delegation),
-        Err(BundleError::UnsupportedSchema)
-    ));
-    assert!(Arc::ptr_eq(&before, &installer.pin().unwrap()));
 }
 
 #[test]
@@ -574,32 +566,4 @@ async fn expired_v1_credentials_and_captured_send_guards_never_borrow_v2_materia
         "Bearer enterprise-primary-a-v2"
     );
     assert!(current.send_guard().unwrap().check().is_ok());
-}
-
-#[test]
-fn management_diagnostic_ports_require_a_valid_generation_and_reuse_exact_authority() {
-    let (clock, installer) = clocked();
-    assert!(installer.classifier_diagnostic_ports().is_err());
-    installer
-        .apply_verified_response(&fixture::full_response(1, 1_000_000, 60_000, None))
-        .unwrap();
-    let ports = installer.classifier_diagnostic_ports().unwrap();
-    let publication = installer.pin().unwrap();
-    assert!(Arc::ptr_eq(
-        &ports.credentials,
-        &publication.request_snapshot.as_ref().unwrap().credentials,
-    ));
-    assert_eq!(
-        ports
-            .native_network
-            .unwrap()
-            .pin()
-            .unwrap()
-            .entries()
-            .unwrap()
-            .count(),
-        2
-    );
-    clock.advance(60_001);
-    assert!(installer.classifier_diagnostic_ports().is_err());
 }

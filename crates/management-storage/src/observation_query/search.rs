@@ -210,11 +210,54 @@ impl PgObservationStore {
             let cte=native_turns::scoped_cte("$5", "$6", None, "$9");
             let sql=cte+", "+&format!(include_str!("search/sessions.sql"),visible_content=capture_storage::visible_content_sql("r","c","$7"));
             let rows=tx.query(&sql,&[&r.workspace().as_str(),&epoch,&grams,&normalized.keyword,&from,&q.to_ms,&now,&q.session_id,&runs,&q.agent_id,&q.plan_id,&q.native_model,&q.outcome,&q.only_model_switch,&cursor.last_at,&cursor.last_id,&(i64::from(q.limit)+1)]).await.map_err(storage)?;
-            let more=rows.len()>usize::from(q.limit);let mut hits=Vec::new();
-            for row in rows.iter().take(usize::from(q.limit)){
-                let block=tx.query_one("SELECT b.folded,b.offsets,b.search_start,r.session_id,r.request_id,c.page,CASE WHEN NOT l.conflicted THEN l.body END AS link FROM observation_query_content_chunk b JOIN observation_query_content c USING(workspace,control_epoch,request_id,content_id) JOIN observation_query_request r USING(workspace,control_epoch,request_id) LEFT JOIN observation_query_relation l USING(workspace,control_epoch,request_id) WHERE b.workspace=$1 AND b.control_epoch=$2 AND b.request_id=$3 AND b.content_id=$4 AND b.ordinal=$5",&[&r.workspace().as_str(),&epoch,&row.get::<_,String>("request_id"),&row.get::<_,String>("content_id"),&row.get::<_,i64>("ordinal")]).await.map_err(storage)?;
-                let folded:String=block.get("folded");let found=folded.find(&normalized.keyword).ok_or(Error::Corrupt)?;
-                hits.push(anchor(&block,found)?);cursor.last_at=row.get("started_at_ms");cursor.last_id=row.get("session_id");
+            let more=rows.len()>usize::from(q.limit);let page=&rows[..rows.len().min(usize::from(q.limit))];let mut hits=Vec::with_capacity(page.len());
+            if !page.is_empty() {
+                let mut req_ids: Vec<&str> = Vec::with_capacity(page.len());
+                let mut content_ids: Vec<&str> = Vec::with_capacity(page.len());
+                let mut ordinals: Vec<i64> = Vec::with_capacity(page.len());
+                for row in page {
+                    req_ids.push(row.get("request_id"));
+                    content_ids.push(row.get("content_id"));
+                    ordinals.push(row.get("ordinal"));
+                }
+                let block_stmt = tx
+                    .prepare_cached(
+                        "SELECT b.folded,b.offsets,b.search_start,r.session_id,r.request_id,c.page,
+                                CASE WHEN NOT l.conflicted THEN l.body END AS link
+                         FROM unnest($3::text[],$4::text[],$5::bigint[]) WITH ORDINALITY AS k(request_id,content_id,ordinal,ord)
+                         JOIN observation_query_content_chunk b
+                           ON b.workspace=$1 AND b.control_epoch=$2
+                          AND b.request_id=k.request_id AND b.content_id=k.content_id AND b.ordinal=k.ordinal
+                         JOIN observation_query_content c
+                           ON c.workspace=b.workspace AND c.control_epoch=b.control_epoch
+                          AND c.request_id=b.request_id AND c.content_id=b.content_id
+                         JOIN observation_query_request r
+                           ON r.workspace=b.workspace AND r.control_epoch=b.control_epoch
+                          AND r.request_id=b.request_id
+                         LEFT JOIN observation_query_relation l
+                           ON l.workspace=b.workspace AND l.control_epoch=b.control_epoch
+                          AND l.request_id=b.request_id
+                         ORDER BY k.ord",
+                    )
+                    .await
+                    .map_err(storage)?;
+                let blocks = tx
+                    .query(
+                        &block_stmt,
+                        &[&r.workspace().as_str(), &epoch, &req_ids, &content_ids, &ordinals],
+                    )
+                    .await
+                    .map_err(storage)?;
+                if blocks.len() != page.len() {
+                    return Err(Error::Corrupt);
+                }
+                for (row, block) in page.iter().zip(blocks.iter()) {
+                    let folded: String = block.get("folded");
+                    let found = folded.find(&normalized.keyword).ok_or(Error::Corrupt)?;
+                    hits.push(anchor(block, found)?);
+                    cursor.last_at = row.get("started_at_ms");
+                    cursor.last_id = row.get("session_id");
+                }
             }
             tx.commit().await.map_err(storage)?;check_visibility(&db,r.workspace().as_str(),&epoch,visibility).await?;r.check(now,true,true)?;
             Ok(ObservationSessionSearchPageV1{hits,next_cursor:more.then(||encode_cursor(&authority,&cursor)).transpose()?,index_partial:false})

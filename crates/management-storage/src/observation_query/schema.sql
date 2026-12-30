@@ -110,12 +110,10 @@ CREATE TABLE IF NOT EXISTS observation_query_turn_member(workspace text NOT NULL
 CREATE INDEX IF NOT EXISTS observation_query_content_directory ON observation_query_content(workspace,control_epoch,id);
 CREATE INDEX IF NOT EXISTS observation_query_request_watermark ON observation_query_request(workspace,control_epoch,id);
 CREATE INDEX IF NOT EXISTS observation_query_quality_plan ON observation_query_quality_owner(workspace,control_epoch,plan_id,segment_id);
-CREATE INDEX IF NOT EXISTS observation_query_session_activity ON observation_query_request(workspace,control_epoch,session_id,updated_at_ms DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS observation_query_receipt ON observation_query_request(workspace,control_epoch,receipt_id) WHERE receipt_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS observation_query_turn ON observation_query_request(workspace,control_epoch,session_id,turn_id,started_at_ms,request_id);
-CREATE INDEX IF NOT EXISTS observation_query_session_facts ON observation_query_request(workspace,control_epoch,session_id,facts_completeness);
-CREATE INDEX IF NOT EXISTS observation_query_session_content ON observation_query_request(workspace,control_epoch,session_id,content_completeness);
+CREATE INDEX IF NOT EXISTS observation_query_session_facts ON observation_query_request(workspace,control_epoch,session_id,facts_completeness) WHERE facts_completeness <> 'complete';
 CREATE TABLE IF NOT EXISTS observation_query_legacy_session(workspace text NOT NULL,control_epoch text NOT NULL,session_id text NOT NULL,agent_id text NOT NULL,correlation text NOT NULL,started_at_ms bigint NOT NULL,updated_at_ms bigint NOT NULL,facts_completeness text NOT NULL,content_completeness text NOT NULL,tombstone_reason text,PRIMARY KEY(workspace,control_epoch,session_id));
 CREATE INDEX IF NOT EXISTS observation_query_legacy_session_time ON observation_query_legacy_session(workspace,control_epoch,updated_at_ms DESC,session_id);
 

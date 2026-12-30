@@ -76,8 +76,8 @@ INSERT INTO hiroute.observation_tier2_tail VALUES
     ('{workspace}','{epoch}','conversation_content','producer','producer-epoch','live-stream','"producer_replaced"');
 
 INSERT INTO hiroute.observation_tier2_grant
-    (workspace,control_epoch,authorization_id,channel,claim_uid,namespace,service_account,pod_name,pod_uid,grant_digest,revoked)
-VALUES ('{workspace}','{epoch}','retired-holder','conversation_content','claim','ns','sa','pod','pod-uid','retired',true);
+    (workspace,control_epoch,authorization_id,channel,namespace,service_account,pod_name,pod_uid,grant_digest,revoked)
+VALUES ('{workspace}','{epoch}','retired-holder','conversation_content','ns','sa','pod','pod-uid','retired',true);
 INSERT INTO hiroute.observation_tier2_binding
     (workspace,control_epoch,authorization_id,channel,process_epoch,producer_id,producer_epoch,stream_id)
 VALUES ('{workspace}','{epoch}','retired-holder','conversation_content','process-epoch','producer','producer-epoch','retired-stream');

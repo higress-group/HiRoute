@@ -46,38 +46,26 @@ pub(super) fn part_metadata(e: &ConversationContentEnvelopeV1) -> ConversationCo
 }
 
 pub(super) async fn apply(
-    tx: &Transaction<'_>,
+    tx: &deadpool_postgres::Transaction<'_>,
     workspace: &WorkspaceId,
     epoch: &str,
     e: &ConversationContentEnvelopeV1,
     authority: &Tier2ContentAuthority,
 ) -> Result<ObservationContentAcknowledgementV1, Failure> {
     e.validate().map_err(|_| invalid("envelope"))?;
-    match super::super::fence::content_write(
-        tx,
-        workspace.as_str(),
-        epoch,
-        e.correlation.request_id.as_str(),
-    )
-    .await
-    {
-        Ok(()) => {}
-        Err(Error::NotFound) => {
-            return Err(Failure::Reject(
-                true,
-                ObservationNackDetailV1::MissingPrerequisite {
-                    prerequisite_sequence: 1,
-                    prerequisite_event_id: None,
-                },
-            ));
-        }
-        Err(Error::StalePreview) => return Err(invalid("retired_request")),
-        Err(error) => return Err(error.into()),
-    }
     let request = e.correlation.request_id.as_str();
     let direction = e.direction.as_str();
     let fork = e.fork_id.as_str();
-    let live=tx.query_one("SELECT session_id,turn_id,started_at_ms,session_scope,correlation FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace.as_str(),&epoch,&request]).await.map_err(storage)?;
+    let live_stmt = tx
+        .prepare_cached(
+            "SELECT session_id,turn_id,started_at_ms,session_scope,correlation FROM observation_query_request WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
+        )
+        .await
+        .map_err(storage)?;
+    let live = tx
+        .query_one(&live_stmt, &[&workspace.as_str(), &epoch, &request])
+        .await
+        .map_err(storage)?;
     let session_scope: SessionScopeV1 =
         decode(&serde_json::to_string(&live.get::<_, String>(3)).map_err(storage)?)?;
     let correlation: CorrelationProvenance =
@@ -89,23 +77,36 @@ pub(super) async fn apply(
     {
         return Err(invalid("correlation"));
     }
-    let expires = live
-        .get::<_, i64>(2)
-        .checked_add(
-            super::super::capture_storage::retention_ms(tx, workspace.as_str(), epoch).await?,
-        )
-        .ok_or(Error::Corrupt)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|n| i64::try_from(n.as_millis()).ok())
         .ok_or(Error::Unavailable)?;
-    let cutoff = super::super::capture_storage::cutoff(tx, workspace.as_str(), epoch, now).await?;
-    if expires <= now || live.get::<_, i64>(2) <= cutoff {
+    let (retention_ms, cutoff) =
+        super::super::capture_storage::retention_and_cutoff(tx, workspace.as_str(), epoch, now)
+            .await?;
+    let started_at_ms = live.get::<_, i64>(2);
+    let expires = started_at_ms
+        .checked_add(retention_ms)
+        .ok_or(Error::Corrupt)?;
+    if expires <= now || started_at_ms <= cutoff {
         return Err(invalid("expired_request"));
     }
     if let Some(attempt) = &e.attempt_id {
-        let observed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_query_request r CROSS JOIN LATERAL json_array_elements(r.timeline_facts::json) f WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.request_id=$3 AND f->>'attempt_id'=$4 AND f->'fact'->>'kind'='attempt_started')",&[&workspace.as_str(),&epoch,&request,&attempt.as_str()]).await.map_err(storage)?.get(0);
+        let attempt_stmt = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM observation_query_request r CROSS JOIN LATERAL json_array_elements(r.timeline_facts::json) f WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.request_id=$3 AND f->>'attempt_id'=$4 AND f->'fact'->>'kind'='attempt_started')",
+            )
+            .await
+            .map_err(storage)?;
+        let observed: bool = tx
+            .query_one(
+                &attempt_stmt,
+                &[&workspace.as_str(), &epoch, &request, &attempt.as_str()],
+            )
+            .await
+            .map_err(storage)?
+            .get(0);
         if !observed {
             return Err(Failure::Reject(
                 true,
@@ -161,13 +162,19 @@ pub(super) async fn apply(
         super::super::content_state::request(tx, workspace.as_str(), epoch, request).await?;
         return Ok(ack(e, 0, vec![]));
     }
-    let row = tx
-        .query_opt(
+    let capture_stmt = tx
+        .prepare_cached(
             "SELECT metadata,bundle,next_chunk,state,active_content,expires_at_ms,
                 input_anchor IS NOT NULL,
                 CASE WHEN jsonb_typeof(input_anchor)='string' THEN input_anchor #>> '{}' END
          FROM observation_tier2_capture
          WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND direction=$4 AND fork_id=$5",
+        )
+        .await
+        .map_err(storage)?;
+    let row = tx
+        .query_opt(
+            &capture_stmt,
             &[&workspace.as_str(), &epoch, &request, &direction, &fork],
         )
         .await
@@ -241,32 +248,83 @@ pub(super) async fn apply(
             let skip=e.direction==ConversationContentDirectionV2::RequestInput&&e.capture.as_ref().is_some_and(|c|c.context_only)&&!tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_tier2_context_owner WHERE workspace=$1 AND control_epoch=$2 AND session_id=$3 AND request_id=$4)",&[&workspace.as_str(),&epoch,&e.correlation.conversation_id.as_str(),&request]).await.map_err(storage)?.get::<_,bool>(0);
             let mut new_active = None;
             if !skip {
-                let expired:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_query_content_tombstone WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4)",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?.get(0);
-                if expired {
-                    return Err(invalid("expired_content"));
-                }
                 let message_id = e
                     .message_instance_id
                     .as_ref()
                     .ok_or(Error::Corrupt)?
                     .as_str();
                 let role = e.message_role.as_deref().ok_or(Error::Corrupt)?;
-                let conflict:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_tier2_part WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND metadata::jsonb->>'direction'=$4 AND metadata::jsonb->>'fork_id'=$5 AND metadata::jsonb->>'message_ordinal'=$6 AND (metadata::jsonb->>'message_instance_id' IS DISTINCT FROM $7::text OR metadata::jsonb->>'message_role' IS DISTINCT FROM $8::text))",&[&workspace.as_str(),&epoch,&request,&direction,&fork,&e.message_ordinal.ok_or(Error::Corrupt)?.to_string(),&message_id,&role]).await.map_err(storage)?.get(0);
-                if conflict {
+                let message_ordinal = e.message_ordinal.ok_or(Error::Corrupt)?.to_string();
+                let part_ordinal = e.part_ordinal.ok_or(Error::Corrupt)?.to_string();
+                let part_check_stmt = tx
+                    .prepare_cached(
+                        "SELECT
+                            EXISTS(
+                                SELECT 1 FROM observation_query_content_tombstone
+                                WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4
+                            ),
+                            EXISTS(
+                                SELECT 1 FROM observation_tier2_part p
+                                CROSS JOIN LATERAL (SELECT p.metadata::jsonb AS m) x
+                                WHERE p.workspace=$1 AND p.control_epoch=$2 AND p.request_id=$3
+                                  AND x.m->>'direction'=$5 AND x.m->>'fork_id'=$6
+                                  AND x.m->>'message_ordinal'=$7
+                                  AND (x.m->>'message_instance_id' IS DISTINCT FROM $8::text
+                                       OR x.m->>'message_role' IS DISTINCT FROM $9::text)
+                            ),
+                            occ.content_id,
+                            occ.metadata,
+                            cur.metadata,
+                            cur.byte_count,
+                            cur.published,
+                            cur.expires_at_ms
+                         FROM (VALUES (1)) AS seed(n)
+                         LEFT JOIN observation_tier2_part occ
+                           ON occ.workspace=$1 AND occ.control_epoch=$2 AND occ.request_id=$3
+                          AND occ.metadata::jsonb->>'direction'=$5
+                          AND occ.metadata::jsonb->>'fork_id'=$6
+                          AND occ.metadata::jsonb->>'message_ordinal'=$7
+                          AND occ.metadata::jsonb->>'part_ordinal'=$10
+                         LEFT JOIN observation_tier2_part cur
+                           ON cur.workspace=$1 AND cur.control_epoch=$2 AND cur.request_id=$3
+                          AND cur.content_id=$4",
+                    )
+                    .await
+                    .map_err(storage)?;
+                let check = tx
+                    .query_one(
+                        &part_check_stmt,
+                        &[
+                            &workspace.as_str(),
+                            &epoch,
+                            &request,
+                            &id,
+                            &direction,
+                            &fork,
+                            &message_ordinal,
+                            &message_id,
+                            &role,
+                            &part_ordinal,
+                        ],
+                    )
+                    .await
+                    .map_err(storage)?;
+                if check.get::<_, bool>(0) {
+                    return Err(invalid("expired_content"));
+                }
+                if check.get::<_, bool>(1) {
                     return Err(invalid("message_occurrence_identity"));
                 }
-                let occupied=tx.query_opt("SELECT content_id,metadata FROM observation_tier2_part WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND metadata::jsonb->>'direction'=$4 AND metadata::jsonb->>'fork_id'=$5 AND metadata::jsonb->>'message_ordinal'=$6 AND metadata::jsonb->>'part_ordinal'=$7",&[&workspace.as_str(),&epoch,&request,&direction,&fork,&e.message_ordinal.ok_or(Error::Corrupt)?.to_string(),&e.part_ordinal.ok_or(Error::Corrupt)?.to_string()]).await.map_err(storage)?;
-                if let Some(occupied) = occupied
-                    && occupied.get::<_, String>(0) != id
+                if let Some(occ_id) = check.get::<_, Option<String>>(2)
+                    && occ_id != id
                 {
+                    let occ_meta = check.get::<_, Option<String>>(3).unwrap_or_default();
                     return Err(Failure::Reject(
                         false,
                         ObservationNackDetailV1::ImmutableProjectionConflict {
                             projection_key: format!("content_ordinal:{request}:{direction}:{fork}"),
-                            existing_digest: CanonicalDigest::of_bytes(
-                                occupied.get::<_, String>(1).as_bytes(),
-                            )
-                            .to_string(),
+                            existing_digest: CanonicalDigest::of_bytes(occ_meta.as_bytes())
+                                .to_string(),
                             rejected_digest: CanonicalDigest::of(&part_metadata(e))
                                 .map_err(storage)?
                                 .to_string(),
@@ -274,19 +332,36 @@ pub(super) async fn apply(
                     ));
                 }
                 let mut part = part_metadata(e);
-                let existing=tx.query_opt("SELECT metadata,byte_count,published,expires_at_ms FROM observation_tier2_part WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id]).await.map_err(storage)?;
-                let count = if let Some(old) = existing {
-                    let original: ConversationContentEnvelopeV1 = decode(&old.get::<_, String>(0))?;
+                let count = if let Some(old_meta) = check.get::<_, Option<String>>(4) {
+                    let original: ConversationContentEnvelopeV1 = decode(&old_meta)?;
                     part.occurred_at_unix_nanos = original.occurred_at_unix_nanos;
-                    if old.get::<_, i64>(3) <= now {
+                    if check.get::<_, Option<i64>>(7).ok_or(Error::Corrupt)? <= now {
                         return Err(invalid("expired_content"));
                     }
-                    if original != part || old.get::<_, bool>(2) {
+                    if original != part || check.get::<_, Option<bool>>(6).ok_or(Error::Corrupt)? {
                         return Err(invalid("immutable_content"));
                     }
-                    old.get::<_, i64>(1)
+                    check.get::<_, Option<i64>>(5).ok_or(Error::Corrupt)?
                 } else {
-                    tx.execute("INSERT INTO observation_tier2_part(workspace,control_epoch,request_id,content_id,metadata,expires_at_ms) VALUES($1,$2,$3,$4,$5,$6)",&[&workspace.as_str(),&epoch,&request,&id,&encode(&part)?,&expires]).await.map_err(storage)?;
+                    let insert_part_stmt = tx
+                        .prepare_cached(
+                            "INSERT INTO observation_tier2_part(workspace,control_epoch,request_id,content_id,metadata,expires_at_ms) VALUES($1,$2,$3,$4,$5,$6)",
+                        )
+                        .await
+                        .map_err(storage)?;
+                    tx.execute(
+                        &insert_part_stmt,
+                        &[
+                            &workspace.as_str(),
+                            &epoch,
+                            &request,
+                            &id,
+                            &encode(&part)?,
+                            &expires,
+                        ],
+                    )
+                    .await
+                    .map_err(storage)?;
                     0
                 };
                 let bytes = decode_canonical_content_bytes(
@@ -303,16 +378,44 @@ pub(super) async fn apply(
                 {
                     return Err(invalid("byte_count"));
                 }
-                tx.execute("INSERT INTO observation_tier2_chunk(workspace,control_epoch,request_id,content_id,ordinal,body,sha256) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&workspace.as_str(),&epoch,&request,&id,&i64::from(ordinal),&bytes,&CanonicalDigest::of_bytes(&bytes).as_str()])
+                let insert_chunk_stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO observation_tier2_chunk(workspace,control_epoch,request_id,content_id,ordinal,body,sha256) VALUES($1,$2,$3,$4,$5,$6,$7)",
+                    )
                     .await
-                    .map_err(|error| {
-                        if super::is_retained_capacity(&error) {
-                            Failure::RetainedCapacity { bytes: chunk_bytes }
-                        } else {
-                            Failure::Storage(storage(error))
-                        }
-                    })?;
-                tx.execute("UPDATE observation_tier2_part SET byte_count=$5 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",&[&workspace.as_str(),&epoch,&request,&id,&total]).await.map_err(storage)?;
+                    .map_err(storage)?;
+                tx.execute(
+                    &insert_chunk_stmt,
+                    &[
+                        &workspace.as_str(),
+                        &epoch,
+                        &request,
+                        &id,
+                        &i64::from(ordinal),
+                        &bytes,
+                        &CanonicalDigest::of_bytes(&bytes).as_str(),
+                    ],
+                )
+                .await
+                .map_err(|error| {
+                    if super::is_retained_capacity(&error) {
+                        Failure::RetainedCapacity { bytes: chunk_bytes }
+                    } else {
+                        Failure::Storage(storage(error))
+                    }
+                })?;
+                let update_part_stmt = tx
+                    .prepare_cached(
+                        "UPDATE observation_tier2_part SET byte_count=$5 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND content_id=$4",
+                    )
+                    .await
+                    .map_err(storage)?;
+                tx.execute(
+                    &update_part_stmt,
+                    &[&workspace.as_str(), &epoch, &request, &id, &total],
+                )
+                .await
+                .map_err(storage)?;
                 new_active = Some(id.to_owned());
                 if e.content_ref
                     .as_ref()
@@ -327,7 +430,26 @@ pub(super) async fn apply(
             let next = next
                 .checked_add(1)
                 .ok_or_else(|| invalid("chunk_ordinal"))?;
-            tx.execute("UPDATE observation_tier2_capture SET next_chunk=$6,active_content=$7 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND direction=$4 AND fork_id=$5",&[&workspace.as_str(),&epoch,&request,&direction,&fork,&i64::from(next),&new_active]).await.map_err(storage)?;
+            let update_capture_stmt = tx
+                .prepare_cached(
+                    "UPDATE observation_tier2_capture SET next_chunk=$6,active_content=$7 WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND direction=$4 AND fork_id=$5",
+                )
+                .await
+                .map_err(storage)?;
+            tx.execute(
+                &update_capture_stmt,
+                &[
+                    &workspace.as_str(),
+                    &epoch,
+                    &request,
+                    &direction,
+                    &fork,
+                    &i64::from(next),
+                    &new_active,
+                ],
+            )
+            .await
+            .map_err(storage)?;
             Ok(ack(e, next, blobs))
         }
         ConversationContentPhaseV2::Finish | ConversationContentPhaseV2::Abort => {
@@ -340,8 +462,28 @@ pub(super) async fn apply(
                 .result_transcript_root
                 .as_ref()
                 .ok_or_else(|| invalid("result_transcript_root"))?;
-            tx.execute("UPDATE observation_tier2_capture SET state=$6,terminal_sequence=$7::text::numeric,partial=partial OR $8,active_content=NULL WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND direction=$4 AND fork_id=$5",&[&workspace.as_str(),&epoch,&request,&direction,&fork,&e.phase.as_str(),&e.sequence.to_string(),&(e.phase==ConversationContentPhaseV2::Abort||e.loss_watermark.is_some())]).await.map_err(storage)?;
-            super::super::tier2_write::put_transcript(
+            let finish_capture_stmt = tx
+                .prepare_cached(
+                    "UPDATE observation_tier2_capture SET state=$6,terminal_sequence=$7::text::numeric,partial=partial OR $8,active_content=NULL WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3 AND direction=$4 AND fork_id=$5",
+                )
+                .await
+                .map_err(storage)?;
+            tx.execute(
+                &finish_capture_stmt,
+                &[
+                    &workspace.as_str(),
+                    &epoch,
+                    &request,
+                    &direction,
+                    &fork,
+                    &e.phase.as_str(),
+                    &e.sequence.to_string(),
+                    &(e.phase == ConversationContentPhaseV2::Abort || e.loss_watermark.is_some()),
+                ],
+            )
+            .await
+            .map_err(storage)?;
+            super::super::tier2_write::put_transcript_fenced(
                 tx,
                 workspace,
                 epoch,

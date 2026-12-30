@@ -694,24 +694,21 @@ impl RequestObservation {
         if !self.tracks_attempts() {
             return None;
         }
-        let attempt = {
+        let (attempt, first_frame) = {
             let mut state = self.lock_state();
             if state.published_disposition != Some(Disposition::Accept) {
                 return None;
             }
-            if let Some(accepted) = &state.accepted_attempt {
-                Some(accepted.clone())
+            let attempt = if let Some(accepted) = &state.accepted_attempt {
+                accepted.clone()
             } else {
                 let attempt = state.current_attempt.take()?;
                 state.accepted_attempt = Some(attempt.clone());
-                Some(attempt)
-            }
-        }?;
-        let first_frame = {
-            let mut state = self.lock_state();
+                attempt
+            };
             let first = state.response_frame_ordinal == 0;
             state.response_frame_ordinal = state.response_frame_ordinal.saturating_add(1);
-            first
+            (attempt, first)
         };
         if first_frame {
             self.emit_execution(
@@ -729,6 +726,14 @@ impl RequestObservation {
         }
         self.emit_response_frame(frame_id, byte_count, first_frame);
         Some(attempt)
+    }
+
+    pub(super) fn accept_subsequent_frame(&self, frame_id: &str, byte_count: usize) {
+        {
+            let mut state = self.lock_state();
+            state.response_frame_ordinal = state.response_frame_ordinal.saturating_add(1);
+        }
+        self.emit_response_frame(frame_id, byte_count, false);
     }
 
     pub fn finish(&self, outcome: &str) {

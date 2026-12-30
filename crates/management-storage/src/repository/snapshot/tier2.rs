@@ -6,7 +6,80 @@ use hiroute_control_protocol::{
 };
 use hiroute_domain::CanonicalDigest;
 use hiroute_observation::DigestAuthority;
+use std::collections::{BTreeMap, VecDeque};
 use zeroize::Zeroizing;
+
+const AUTHORITY_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct AuthorityCacheKey {
+    control_epoch: String,
+    bundle_revision: u64,
+    bundle_sha256: [u8; 32],
+}
+
+fn cache_key(version: &BundleVersion) -> Option<AuthorityCacheKey> {
+    let bundle_sha256 = <[u8; 32]>::try_from(version.bundle_sha256.as_slice()).ok()?;
+    Some(AuthorityCacheKey {
+        control_epoch: version.control_epoch.clone(),
+        bundle_revision: version.bundle_revision,
+        bundle_sha256,
+    })
+}
+
+struct CachedAuthority {
+    content_enabled: bool,
+    upstream_enabled: bool,
+    authority: Option<Arc<Tier2ContentAuthority>>,
+}
+
+#[derive(Default)]
+pub(super) struct AuthorityCache {
+    entries: BTreeMap<AuthorityCacheKey, CachedAuthority>,
+    order: VecDeque<AuthorityCacheKey>,
+}
+
+impl AuthorityCache {
+    fn lookup(
+        &self,
+        key: &AuthorityCacheKey,
+        require_permission: bool,
+        require_upstream: bool,
+    ) -> Option<Option<Arc<Tier2ContentAuthority>>> {
+        let entry = self.entries.get(key)?;
+        if (require_permission && !entry.content_enabled)
+            || (require_upstream && !entry.upstream_enabled)
+        {
+            return Some(None);
+        }
+        entry.authority.as_ref().map(|auth| Some(Arc::clone(auth)))
+    }
+
+    fn insert(&mut self, key: AuthorityCacheKey, entry: CachedAuthority) {
+        if let Some(existing) = self.entries.get_mut(&key) {
+            existing.content_enabled = entry.content_enabled;
+            existing.upstream_enabled = entry.upstream_enabled;
+            if entry.authority.is_some() {
+                existing.authority = entry.authority;
+            }
+            return;
+        }
+        while self.entries.len() >= AUTHORITY_CACHE_CAPACITY {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, entry);
+    }
+
+    fn remove(&mut self, key: &AuthorityCacheKey) {
+        if self.entries.remove(key).is_some() {
+            self.order.retain(|existing| existing != key);
+        }
+    }
+}
 
 /// Only the retained bundle's original content-HMAC authority. It cannot expose
 /// the decrypted bundle, provider credentials or raw key bytes.
@@ -41,6 +114,14 @@ impl Tier2ContentAuthority {
 }
 
 impl PgGatewaySnapshots {
+    fn valid_tier2_version(&self, version: &BundleVersion) -> bool {
+        version.workspace_id == self.workspace().as_str()
+            && !version.control_epoch.is_empty()
+            && version.control_epoch.len() <= 256
+            && version.bundle_revision != 0
+            && version.bundle_sha256.len() == 32
+    }
+
     /// Resolve an exact retained bundle in the currently admitted accounting
     /// epoch. Expired lease times do not change historical bytes; they are not
     /// renewed here and the result supplies no new execution authority.
@@ -48,39 +129,79 @@ impl PgGatewaySnapshots {
         &self,
         version: &BundleVersion,
     ) -> PortResult<Tier2ContentAuthority> {
-        self.resolve_tier2_content_authority(version, false, false)?
-            .ok_or_else(|| corrupt("snapshot.tier2.legacy_authority"))
+        let (_, _, authority) =
+            self.resolve_tier2_content_authority_uncached(version, false, false)?;
+        authority.ok_or_else(|| corrupt("snapshot.tier2.legacy_authority"))
     }
 
-    /// Decode the same exact retained manifest used for its HMAC, with an
-    /// explicit managed permission required before any Content can be stored.
-    pub(crate) fn managed_tier2_content_authority(
-        &self,
-        version: &BundleVersion,
-    ) -> PortResult<Option<Tier2ContentAuthority>> {
-        self.resolve_tier2_content_authority(version, true, false)
-    }
-
-    /// Resolve the pinned bundle's separate upstream diagnostic permission.
-    pub(crate) fn managed_upstream_capture_authority(
-        &self,
-        version: &BundleVersion,
-    ) -> PortResult<Option<Tier2ContentAuthority>> {
-        self.resolve_tier2_content_authority(version, false, true)
-    }
-
-    fn resolve_tier2_content_authority(
+    /// Non-blocking cache lookup for internal callers that follow up with a live
+    /// PG `admit_authority` (`FOR SHARE OF w, e, m`) check in their write transaction.
+    pub(crate) fn cached_tier2_authority(
         &self,
         version: &BundleVersion,
         require_permission: bool,
         require_upstream: bool,
-    ) -> PortResult<Option<Tier2ContentAuthority>> {
-        if version.workspace_id != self.workspace().as_str()
-            || version.control_epoch.is_empty()
-            || version.control_epoch.len() > 256
-            || version.bundle_revision == 0
-            || version.bundle_sha256.len() != 32
+    ) -> Option<Option<Arc<Tier2ContentAuthority>>> {
+        if !self.valid_tier2_version(version) {
+            return None;
+        }
+        let key = cache_key(version)?;
+        self.tier2_authorities
+            .lock()
+            .ok()?
+            .lookup(&key, require_permission, require_upstream)
+    }
+
+    pub(crate) fn invalidate_tier2_authority(&self, version: &BundleVersion) {
+        if let Some(key) = cache_key(version)
+            && let Ok(mut cache) = self.tier2_authorities.lock()
         {
+            cache.remove(&key);
+        }
+    }
+
+    /// Decode (or reuse cached) retained bundle authority for internal Tier 2
+    /// and upstream wire ingest paths that always enforce `admit_authority`.
+    pub(crate) fn resolve_cached_tier2_authority(
+        &self,
+        version: &BundleVersion,
+        require_permission: bool,
+        require_upstream: bool,
+    ) -> PortResult<Option<Arc<Tier2ContentAuthority>>> {
+        if let Some(cached) =
+            self.cached_tier2_authority(version, require_permission, require_upstream)
+        {
+            return Ok(cached);
+        }
+        let (content_enabled, upstream_enabled, authority) = self
+            .resolve_tier2_content_authority_uncached(
+                version,
+                require_permission,
+                require_upstream,
+            )?;
+        let authority = authority.map(Arc::new);
+        if let Some(key) = cache_key(version)
+            && let Ok(mut cache) = self.tier2_authorities.lock()
+        {
+            cache.insert(
+                key,
+                CachedAuthority {
+                    content_enabled,
+                    upstream_enabled,
+                    authority: authority.clone(),
+                },
+            );
+        }
+        Ok(authority)
+    }
+
+    fn resolve_tier2_content_authority_uncached(
+        &self,
+        version: &BundleVersion,
+        require_permission: bool,
+        require_upstream: bool,
+    ) -> PortResult<(bool, bool, Option<Tier2ContentAuthority>)> {
+        if !self.valid_tier2_version(version) {
             return Err(invalid("snapshot.tier2.version"));
         }
         let schema = self.repository.schema().to_owned();
@@ -119,11 +240,11 @@ impl PgGatewaySnapshots {
                 schema: &schema, key: &protection, publication: publication.as_str(),
                 configuration: configuration.as_str(), material: material_revision,
             }.open(&tx,&version,&field::<Vec<u8>>(&row,4)?,&field::<Vec<u8>>(&row,5)?).await?;
-            if (require_permission && manifest.0.managed_content_capture_enabled != Some(true))
-                || (require_upstream && manifest.0.managed_upstream_capture_enabled != Some(true))
-            {
+            let content_enabled = manifest.0.managed_content_capture_enabled == Some(true);
+            let upstream_enabled = manifest.0.managed_upstream_capture_enabled == Some(true);
+            if (require_permission && !content_enabled) || (require_upstream && !upstream_enabled) {
                 tx.commit().await.map_err(database)?;
-                return Ok(None);
+                return Ok((content_enabled, upstream_enabled, None));
             }
             let supplied = manifest.0.write_hmac_key.as_ref()
                 .ok_or_else(|| corrupt("snapshot.tier2.write_hmac_missing"))?;
@@ -160,7 +281,7 @@ impl PgGatewaySnapshots {
                 digester: DigestAuthority::new(*bytes), upstream_limits,
             };
             tx.commit().await.map_err(database)?;
-            Ok(Some(authority))
+            Ok((content_enabled, upstream_enabled, Some(authority)))
         })
     }
 }

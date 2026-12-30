@@ -91,3 +91,7 @@ harness = false
 name = "gateway_product_paths"
 harness = false
 required-features = ["e2e-test-control"]
+
+[[test]]
+name = "sync_config_process"
+required-features = ["e2e-test-control"]

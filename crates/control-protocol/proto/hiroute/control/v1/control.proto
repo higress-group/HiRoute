@@ -75,8 +75,8 @@ message BundleManifest {
   repeated CredentialLease credentials = 6;
   HmacKey write_hmac_key = 7;
   HmacKey previous_read_hmac_key = 8;
-  // Enterprise Worker Delegation is disabled in v1.
-  bool worker_delegation_enabled = 9;
+  reserved 9;
+  reserved "worker_delegation_enabled";
   // A classifier cannot infer source membership from credential names or execution routes.
   repeated DecisionSourceCredentials decision_source_credentials = 10;
   // Optional frozen Key budget bindings; ledger provisioning is management-owned.
