@@ -45,6 +45,8 @@ pub(in crate::observation_query) async fn require_session(
     epoch: &str,
     instance: &InstanceIdentity,
 ) -> Result<(), Error> {
+    let instance =
+        crate::node_identity::StoredNodeIdentity::new(instance).ok_or(Error::Unauthorized)?;
     let stmt = tx
         .prepare_cached(&format!(
             "SELECT 1 FROM \"{schema}\".gateway_sync_sessions s WHERE s.workspace_id=$1 AND s.control_epoch=$2 AND s.namespace=$3 AND s.service_account=$4 AND s.pod_name=$5 AND s.pod_uid=$6 AND s.process_epoch=$7 AND NOT s.superseded AND s.reset_through IS NULL AND s.offered_revision IS NOT NULL FOR SHARE OF s"

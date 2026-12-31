@@ -888,18 +888,25 @@ production assembly and full reference-closure gates.
 
 ### Enterprise management workload authentication
 
-[T09 TLS and TokenReview vectors](../../crates/management-rpc/tests/workload_auth.rs)
-exercise both generated RPCs over actual TLS and a controlled HTTPS TokenReview peer,
-with handler-effect counts, deadline/cancellation and late-result assertions.
-They also count simultaneous reviews after cache expiry, verify independent
-progress for a different token and cover per-call review with caching disabled.
-[Admission tests](../../crates/management-rpc/src/auth/tests.rs) check that
-cancellation releases a review slot and a live waiter can take over.
+[Console-to-Gateway integration](../../crates/daemon/src/management/sync_tests/node_enrollment.rs)
+uses the authenticated Console HTTP handler to issue a join grant, starts the
+production Management RPC listener on loopback and verifies that the actual
+Gateway client enrolls, confirms a published bundle, continues after grant
+disablement and loses access on node revocation. The test requires an owned
+PostgreSQL fixture.
+
+[Node enrollment tests](../../crates/management-rpc/tests/workload_auth.rs)
+exercise both generated business RPCs over mTLS, including enrollment retries,
+certificate renewal, forged identity, expired credentials and revocation on an
+open connection. Run with a private PostgreSQL fixture.
+[Admission tests](../../crates/management-rpc/src/auth/tests.rs) check deadlines
+and reject metadata-only authentication.
+
 [Projected TLS listener cases](../../crates/management-rpc/tests/tls_listener.rs)
 cover live rotation, wrong-key retention, expiry and stalled handshakes.
 The [real management lifetime case](../../crates/daemon/tests/management_rpc.rs)
 starts the T03 production management core in an isolated child process with owned
-PostgreSQL, attaches the same transport through `ManagementHandle::start_rpc`,
+PostgreSQL, attaches the same transport through `ManagementHandle::start_rpc_with_internal`,
 and verifies denial/rotation/shutdown boundaries. Its observable business handlers
 are explicit fixtures; T07/T12/T15 product-chain and T50 real-cluster proofs remain
 separate. Select the exact ignored root case with an exclusive PG manifest; the

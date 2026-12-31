@@ -66,6 +66,16 @@ impl PgPool {
 
         let mut db = self.get_for_direct_usage().await?;
         let tx = db.transaction().await?;
+        if let Some(instance) = batch.instance.as_ref() {
+            crate::node_identity::require_live_session(
+                &tx,
+                &self.config.schema,
+                workspace,
+                control_epoch,
+                instance,
+            )
+            .await?;
+        }
         // Cache only presence so a pool opened before schema setup can discover it.
         let mut query_enabled = self.observation_query_enabled.load(Ordering::Relaxed);
         if !query_enabled {
@@ -196,8 +206,7 @@ impl PgPool {
                     .iter()
                     .map(|(_, record)| record.request_id.as_str())
                     .collect();
-                let erased =
-                    ingest::erasures(&tx, workspace, control_epoch, &request_ids).await?;
+                let erased = ingest::erasures(&tx, workspace, control_epoch, &request_ids).await?;
                 let live_native: Vec<(i64, &UsageRecord)> = native_ready
                     .into_iter()
                     .filter(|(_, record)| !erased.contains_key(&record.request_id))

@@ -222,3 +222,98 @@ async fn watcher_publishes_generation_and_stops_on_shutdown() {
     stop.send(()).unwrap();
     watcher.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn registration_allows_no_certificate_but_rejects_foreign_or_invalid_clients() {
+    let projection = Projection::new();
+    let (server_certificate, server_key) = certificate(91, 300);
+    projection.publish("generation1", &server_certificate, &server_key);
+    let tls = projection.load();
+    let (ca, ca_key) = crate::enrollment::tests::authority();
+    let issuer =
+        crate::enrollment::NodeIssuer::new(ca.pem().as_bytes(), ca_key.serialize_pem().as_bytes())
+            .unwrap();
+    let server = Arc::new(
+        tls.server_config_with_client_verifier(Some(issuer.verifier().unwrap()))
+            .unwrap(),
+    );
+    handshake(server.clone(), client_config(&[&server_certificate]))
+        .await
+        .unwrap();
+    let key = KeyPair::generate().unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&key)
+        .unwrap();
+    let issued = issuer.issue(csr.der()).unwrap();
+    let client_certificate = rustls_pemfile::certs(&mut issued.certificate_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let client = client_with_identity(&server_certificate, client_certificate, &key);
+    handshake(server.clone(), client.clone()).await.unwrap();
+    let (replacement, replacement_key) = certificate(93, 300);
+    projection.publish("generation2", &replacement, &replacement_key);
+    tls.reload().unwrap();
+    // Reusing the listener configuration retains mandatory verification of
+    // presented client identities while the server certificate resolver rotates.
+    let certs = rustls_pemfile::certs(&mut issued.certificate_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let replacement_client = client_with_identity(&replacement, certs, &key);
+    handshake(server.clone(), replacement_client).await.unwrap();
+    let (foreign_certificate, foreign_key) = certificate(92, 300);
+    assert!(
+        handshake(
+            server,
+            client_with_identity(
+                &replacement,
+                vec![foreign_certificate.der().clone()],
+                &foreign_key
+            )
+        )
+        .await
+        .is_err()
+    );
+}
+
+fn client_with_identity(
+    server: &Certificate,
+    client: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: &KeyPair,
+) -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.der().clone()).unwrap();
+    let key = rustls_pemfile::private_key(&mut key.serialize_pem().as_bytes())
+        .unwrap()
+        .unwrap();
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(client, key)
+            .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    Arc::new(config)
+}
+
+#[test]
+fn native_directory_rotation_requires_a_matching_pair_and_never_masks_broken_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, key) = certificate(810, 300);
+    let (second, next) = certificate(811, 300);
+    let cert_path = dir.path().join("tls.crt");
+    let key_path = dir.path().join("tls.key");
+    std::fs::write(&cert_path, first.pem()).unwrap();
+    std::fs::write(&key_path, key.serialize_pem()).unwrap();
+    let tls = ProjectedTls::load(dir.path(), Arc::new(|_| {})).unwrap();
+    let serial = tls.current_serial();
+    assert!(!tls.reload().unwrap());
+    std::fs::write(&cert_path, second.pem()).unwrap();
+    assert!(tls.reload().is_err());
+    assert_eq!(tls.current_serial(), serial);
+    std::fs::write(&key_path, next.serialize_pem()).unwrap();
+    assert!(tls.reload().unwrap());
+    assert_ne!(tls.current_serial(), serial);
+    std::os::unix::fs::symlink("missing", dir.path().join("..data")).unwrap();
+    assert!(tls.reload().is_err());
+}

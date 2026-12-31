@@ -19,25 +19,15 @@ impl PgControlRepository {
     /// In the authenticated SyncConfig handler, call this before T07 changes a
     /// session. Use the returned server time for that write and commit both in
     /// the same READ COMMITTED transaction. On any error roll back the transaction.
-    /// Retired sessions must outlive any request that could present that UID.
+    /// Retired sessions must outlive any request that could present that process epoch.
     pub(crate) async fn fence_sync_instance_with_session(
         &self,
         tx: &Transaction<'_>,
         identity: &InstanceIdentity,
         confirmed: Option<&BundleVersion>,
     ) -> PortResult<(u64, Option<FencedSyncSession>)> {
-        if [
-            &identity.namespace,
-            &identity.service_account,
-            &identity.pod_name,
-            &identity.pod_uid,
-            &identity.process_epoch,
-        ]
-        .iter()
-        .any(|field| field.is_empty())
-        {
-            return Err(invalid("sync_instance.identity"));
-        }
+        let identity = crate::node_identity::StoredNodeIdentity::new(identity)
+            .ok_or_else(|| invalid("sync_instance.identity"))?;
         let workspace = self.workspace().as_str();
         if confirmed.is_some_and(|report| report.workspace_id != workspace) {
             return Err(error(
@@ -67,7 +57,7 @@ impl PgControlRepository {
 
         let sessions = format!("\"{schema}\".gateway_sync_sessions");
         // Steady-state sync is a primary-key lookup, independent of the number
-        // of other Pods and retired processes. Only new sessions inspect lineage.
+        // of other nodes and retired processes. Only new sessions inspect lineage.
         let known_stmt = tx
             .prepare_cached(&format!(
                 "SELECT s.superseded, s.last_contact_at_ms,
@@ -129,47 +119,18 @@ impl PgControlRepository {
             return Ok((timestamp, Some(session)));
         }
 
-        // A new process within the current UID is a cold start. Any previous
-        // incarnation of a different UID fences that UID, even for a process
-        // epoch we have never seen. The fence also survives an SA change.
-        let lineage = tx
-            .query_one(
-                &format!(
-                    "SELECT live.pod_uid, live.service_account,
-                        EXISTS (SELECT 1 FROM {sessions} retired
-                                WHERE retired.workspace_id = $1 AND retired.namespace = $2
-                                  AND retired.pod_name = $3 AND retired.pod_uid = $4
-                                  AND retired.superseded)
-                 FROM (VALUES (1)) AS seed(n)
-                 LEFT JOIN {sessions} live ON live.workspace_id = $1
-                   AND live.namespace = $2 AND live.pod_name = $3 AND NOT live.superseded"
-                ),
-                &[
-                    &workspace,
-                    &identity.namespace,
-                    &identity.pod_name,
-                    &identity.pod_uid,
-                ],
-            )
-            .await
-            .map_err(database)?;
-        if replaces_session(
-            identity,
-            field::<Option<String>>(&lineage, 0)?.as_deref(),
-            field::<Option<String>>(&lineage, 1)?.as_deref(),
-            field(&lineage, 2)?,
-        )? {
-            tx.execute(
-                &format!(
-                    "UPDATE {sessions} SET superseded = true
-                     WHERE workspace_id = $1 AND namespace = $2 AND pod_name = $3
-                       AND NOT superseded"
-                ),
-                &[&workspace, &identity.namespace, &identity.pod_name],
-            )
-            .await
-            .map_err(database)?;
-        }
+        // Only an unseen process epoch can take over this certificate node.
+        // Exact retired process keys were rejected by known_contact above.
+        tx.execute(
+            &format!(
+                "UPDATE {sessions} SET superseded = true
+                 WHERE workspace_id = $1 AND namespace = $2 AND pod_name = $3
+                   AND NOT superseded"
+            ),
+            &[&workspace, &identity.namespace, &identity.pod_name],
+        )
+        .await
+        .map_err(database)?;
         Ok((now, None))
     }
 }
@@ -181,24 +142,6 @@ fn known_contact(retired: Option<bool>, last: Option<i64>, now: u64) -> PortResu
         (Some(false), Some(last)) => Ok(Some(now.max(unsigned(last)?))),
         _ => Err(corrupt("sync_instance.contact")),
     }
-}
-
-// Called only when the exact process key has never been registered. Old
-// process history for a still-current UID cannot retire that UID itself.
-fn replaces_session(
-    incoming: &InstanceIdentity,
-    current_uid: Option<&str>,
-    current_account: Option<&str>,
-    uid_has_retired_session: bool,
-) -> PortResult<bool> {
-    if current_uid == Some(&incoming.pod_uid) {
-        if current_account != Some(&incoming.service_account) {
-            return Err(conflict("sync_instance.service_account"));
-        }
-    } else if uid_has_retired_session {
-        return Err(conflict("sync_instance.retired"));
-    }
-    Ok(current_uid.is_some())
 }
 
 // Compare only against already committed T07 progress. The T07 writer
@@ -270,22 +213,6 @@ mod tests {
         assert!(fence_confirmation(Some(&v2), "old", 2, "recovery").is_ok());
         assert!(fence_confirmation(Some(&recovered), "old", 2, "recovery").is_ok());
         assert!(fence_confirmation(Some(&v2), "recovery", 1, "recovery").is_err());
-    }
-
-    #[test]
-    fn a_retired_uid_cannot_return_with_a_fresh_process_epoch() {
-        let caller = InstanceIdentity {
-            pod_uid: "b".into(),
-            service_account: "gateway".into(),
-            ..Default::default()
-        };
-        assert!(!replaces_session(&caller, None, None, false).unwrap());
-        assert!(replaces_session(&caller, Some("a"), Some("gateway"), false).unwrap());
-        assert!(replaces_session(&caller, Some("c"), Some("gateway"), true).is_err());
-        assert!(replaces_session(&caller, None, None, true).is_err());
-        // Restart after two or more rotations within the same current UID.
-        assert!(replaces_session(&caller, Some("b"), Some("gateway"), true).unwrap());
-        assert!(replaces_session(&caller, Some("b"), Some("different"), false).is_err());
     }
 
     #[test]

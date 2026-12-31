@@ -5,37 +5,29 @@ use hiroute_control_protocol::v1::InstanceIdentity;
 #[derive(Clone)]
 pub struct Tier2HolderGrant {
     pub authorization_id: String,
-    pub namespace: String,
-    pub service_account: String,
-    pub pod_name: String,
-    pub pod_uid: String,
+    pub node_id: String,
     pub channels: Vec<Tier2Channel>,
 }
 
 impl PgTier2Store {
-    /// Materialize a holder grant from a TokenReview-verified workload.
-    /// The verified workload tuple is the complete durable authorization boundary.
+    /// Materialize a holder grant from the certificate-authenticated node.
+    /// The verified node ID is the durable authorization boundary.
     pub async fn ensure_direct_holder_grant(
         &self,
         instance: &InstanceIdentity,
         channel: Tier2Channel,
     ) -> Result<Tier2HolderGrant, Error> {
+        crate::node_identity::StoredNodeIdentity::new(instance).ok_or(Error::Unauthorized)?;
         let digest = CanonicalDigest::of(&(
             &self.workspace,
             &self.epoch,
-            &instance.namespace,
-            &instance.service_account,
-            &instance.pod_name,
-            &instance.pod_uid,
+            &instance.node_id,
             channel.as_str(),
         ))
         .map_err(storage)?;
         let grant = Tier2HolderGrant {
             authorization_id: format!("direct:{digest}"),
-            namespace: instance.namespace.clone(),
-            service_account: instance.service_account.clone(),
-            pod_name: instance.pod_name.clone(),
-            pod_uid: instance.pod_uid.clone(),
+            node_id: instance.node_id.clone(),
             channels: vec![channel],
         };
         self.install_holder_grants(std::slice::from_ref(&grant))
@@ -54,30 +46,26 @@ impl PgTier2Store {
             .await
             .map_err(storage)?;
         for grant in grants {
+            if !crate::node_identity::valid_node_id(&grant.node_id) {
+                return Err(Error::Unauthorized);
+            }
             let mut channels = grant
                 .channels
                 .iter()
                 .map(|channel| channel.as_str())
                 .collect::<Vec<_>>();
             channels.sort_unstable();
-            let digest = CanonicalDigest::of(&(
-                &grant.authorization_id,
-                &grant.namespace,
-                &grant.service_account,
-                &grant.pod_name,
-                &grant.pod_uid,
-                &channels,
-            ))
-            .map_err(storage)?
-            .to_string();
+            let digest = CanonicalDigest::of(&(&grant.authorization_id, &grant.node_id, &channels))
+                .map_err(storage)?
+                .to_string();
             let conflicts: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND grant_digest<>$4)", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&digest]).await.map_err(storage)?.get(0);
             if conflicts {
                 return Err(Error::Unauthorized);
             }
             for channel in &grant.channels {
                 let channel = channel.as_str();
-                tx.execute("INSERT INTO observation_tier2_grant(workspace,control_epoch,authorization_id,channel,namespace,service_account,pod_name,pod_uid,grant_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(workspace,control_epoch,authorization_id,channel) DO NOTHING", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid,&digest]).await.map_err(storage)?;
-                let exact: bool = tx.query_one("SELECT NOT revoked AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&grant.namespace,&grant.service_account,&grant.pod_name,&grant.pod_uid]).await.map_err(storage)?.get(0);
+                tx.execute("INSERT INTO observation_tier2_grant(workspace,control_epoch,authorization_id,channel,namespace,service_account,pod_name,pod_uid,grant_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(workspace,control_epoch,authorization_id,channel) DO NOTHING", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&crate::node_identity::NODE_NAMESPACE,&crate::node_identity::NODE_ACCOUNT,&grant.node_id,&grant.node_id,&digest]).await.map_err(storage)?;
+                let exact: bool = tx.query_one("SELECT NOT revoked AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4", &[&self.workspace.as_str(),&self.epoch,&grant.authorization_id,&channel,&crate::node_identity::NODE_NAMESPACE,&crate::node_identity::NODE_ACCOUNT,&grant.node_id,&grant.node_id]).await.map_err(storage)?.get(0);
                 if !exact {
                     return Err(Error::Unauthorized);
                 }
@@ -97,8 +85,10 @@ pub(super) async fn bind(
     stream: &Tier2TailNotice,
     managed_capture: bool,
 ) -> Result<(), Error> {
+    let stored_instance =
+        crate::node_identity::StoredNodeIdentity::new(instance).ok_or(Error::Unauthorized)?;
     let channel = stream.channel.as_str();
-    let active = tx.query_opt("SELECT 1 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4 AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 AND NOT revoked FOR SHARE", &[&workspace,&epoch,&grant.authorization_id,&channel,&instance.namespace,&instance.service_account,&instance.pod_name,&instance.pod_uid]).await.map_err(storage)?;
+    let active = tx.query_opt("SELECT 1 FROM observation_tier2_grant WHERE workspace=$1 AND control_epoch=$2 AND authorization_id=$3 AND channel=$4 AND namespace=$5 AND service_account=$6 AND pod_name=$7 AND pod_uid=$8 AND NOT revoked FOR SHARE", &[&workspace,&epoch,&grant.authorization_id,&channel,&stored_instance.namespace,&stored_instance.service_account,&stored_instance.pod_name,&stored_instance.pod_uid]).await.map_err(storage)?;
     active.ok_or(Error::Unauthorized)?;
     if managed_capture {
         let previous = tx
@@ -168,6 +158,8 @@ pub(super) async fn require(
     producer_epoch: &str,
     stream_id: &str,
 ) -> Result<(), Error> {
+    let stored_instance =
+        crate::node_identity::StoredNodeIdentity::new(instance).ok_or(Error::Unauthorized)?;
     let channel = channel.as_str();
     let stmt = tx
         .prepare_cached(
@@ -187,10 +179,10 @@ pub(super) async fn require(
                 &producer_id,
                 &producer_epoch,
                 &stream_id,
-                &instance.namespace,
-                &instance.service_account,
-                &instance.pod_name,
-                &instance.pod_uid,
+                &stored_instance.namespace,
+                &stored_instance.service_account,
+                &stored_instance.pod_name,
+                &stored_instance.pod_uid,
             ],
         )
         .await

@@ -141,7 +141,7 @@ pub async fn acknowledge(
            AND c.sequence=$5 AND c.session_generation=$6
            AND r.pod_uid=$7 AND r.process_epoch=$8 AND $9<=h.sequence",
         &[&scope.workspace, &scope.control_epoch, &job.operation_id, &job.session_id, &job.sequence,
-          &job.session_generation, &replica.pod_uid, &replica.process_epoch, &cleared],
+          &job.session_generation, &replica.node_id, &replica.process_epoch, &cleared],
     ).await?;
     if matched == 0 {
         return Err(Error::Conflict);

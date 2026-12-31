@@ -26,10 +26,10 @@ Console 是 `apps/desktop` 通过 `npm ci` 和 `npm run build` 生成的完整 `
 附带的 `curl` 与 `/bin/sleep` 用于探针及停止钩子。每个候选都检查四个程序的动态库可用性。
 
 公开目录的模式只用于 Console 静态文件。按现有部署契约处理 `/state`、临时目录与投射卷。
-运行时根文件系统只读，`/tmp` 通过单独的 `emptyDir` 提供写入。采用现有清单时，Secret 和投射身份卷以
+运行时根文件系统只读，`/tmp` 通过单独的 `emptyDir` 提供写入。采用现有清单时，Secret 文件以
 `0440` 随 Pod 的 `fsGroup: 10001` 供该组读取。已有 root 部署的卷按独立权限接管流程处理，
 由存储管理员在进程已停、确认独占后迁移应用属主，并保留私有目录 `0700` 和私有文件 `0600`。
-Kubernetes ServiceAccount、TokenReview 和 TLS 仍由部署配置提供。参见
+部署配置提供服务端 TLS、Management 独占的节点签发 CA，以及各网关的短期接入 Secret。运行镜像不内置 CA 私钥、接入令牌或共享的节点私钥。Management 与 Gateway 不依赖 Kubernetes API 令牌；注册成功后，Gateway 使用自己的节点客户端证书。固定主机的身份目录须持久化并由该节点独占，见[原生节点与独立 CA 示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)。参见
 [管理进程启动契约](standalone-cli.md#enterprise-management-process)。
 
 ## 从已提交的候选构建

@@ -16,11 +16,11 @@ use hiroute_control_protocol::v1::{
     BundleVersion, ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest,
     SyncConfigResponse, UsageRecord, UsageStream,
 };
-use hiroute_management_rpc::{ManagementHandlers, WorkloadIdentity, usage::UsageReceiver};
+use hiroute_management_rpc::{ManagementHandlers, NodeIdentity, usage::UsageReceiver};
 use hiroute_management_storage::{PgConfig, PgPool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use support::{ApiFixture, Harness, authenticated};
+use support::{Harness, rpc_request};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Notify,
@@ -31,14 +31,11 @@ const WS: &str = "personal/default";
 const PRODUCER: &str = "usage-producer-a";
 const REQUEST: &str = "usage-request";
 
-fn caller() -> WorkloadIdentity {
-    WorkloadIdentity {
-        namespace: "gateway-system".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-1".into(),
-        pod_uid: "pod-uid-1".into(),
-        workspace_id: None,
-        binding_generation: 0,
+fn caller(node_id: &str) -> NodeIdentity {
+    NodeIdentity {
+        node_id: node_id.into(),
+        workspace_id: WS.into(),
+        node_generation: 1,
     }
 }
 
@@ -144,7 +141,7 @@ struct Endpoint<H> {
 impl<H: ManagementHandlers> ManagementHandlers for Endpoint<H> {
     async fn sync_config(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: SyncConfigRequest,
     ) -> Result<SyncConfigResponse, Status> {
         self.handlers.sync_config(caller, request).await
@@ -152,7 +149,7 @@ impl<H: ManagementHandlers> ManagementHandlers for Endpoint<H> {
 
     async fn report_usage_batch(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: ReportUsageBatchRequest,
     ) -> Result<ReportUsageBatchResponse, Status> {
         let response = self.handlers.report_usage_batch(caller, request).await?;
@@ -228,7 +225,10 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
             .as_nanos()
     );
     let migration = PgPool::open(config(&manifest, "migrate")).await.unwrap();
-    migration.bootstrap("hiroute_runtime").await.unwrap();
+    migration
+        .bootstrap_gateway_sync("hiroute_runtime")
+        .await
+        .unwrap();
     migration.install_tier1_schema().await.unwrap();
     migration.install_observation_query_schema().await.unwrap();
     let runtime = PgPool::open(config(&manifest, "runtime")).await.unwrap();
@@ -243,9 +243,24 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
         committed: committed.clone(),
         disconnected: disconnected.clone(),
     };
-    let api = ApiFixture::start().await;
-    let mut harness = Harness::start_with_handlers(&api, Duration::from_secs(2), endpoint).await;
+    let mut harness = Harness::start_with_handlers(runtime.clone(), WS, endpoint).await;
+    let node_id = harness.node_id.clone();
     let address = harness.address;
+    // This test isolates the receiver's commit/ACK behavior. Its owned migration
+    // fixture supplies the session normally established by SyncConfig; node
+    // registration and every receiver call still use the real enrollment/TLS path.
+    let fixture_client = migration.get().await.unwrap();
+    fixture_client.execute("INSERT INTO hiroute.workspace_revision_heads(workspace_id) VALUES($1) ON CONFLICT DO NOTHING", &[&WS]).await.unwrap();
+    fixture_client
+        .execute(
+            "INSERT INTO hiroute.gateway_control_epochs(workspace_id,control_epoch) VALUES($1,$2)",
+            &[&WS, &epoch],
+        )
+        .await
+        .unwrap();
+    fixture_client.execute("INSERT INTO hiroute.gateway_sync_workspaces(workspace_id,control_epoch,protection_key_id) VALUES($1,$2,'usage-acceptance') ON CONFLICT(workspace_id) DO UPDATE SET control_epoch=excluded.control_epoch,active_bundle_revision=NULL", &[&WS,&epoch]).await.unwrap();
+    fixture_client.execute("INSERT INTO hiroute.gateway_sync_sessions(workspace_id,namespace,service_account,pod_name,pod_uid,process_epoch,control_epoch,offered_revision,offered_sha256,last_contact_at_ms) VALUES($1,'@hiroute-node','mtls',$2,$2,$3,$4,1,$5,0)", &[&WS,&node_id,&harness.instance().process_epoch,&epoch,&vec![42u8;32]]).await.unwrap();
+    drop(fixture_client);
 
     // A deferred trigger fails COMMIT after all event/stream statements ran.
     // This changes only the owned fixture and leaves the T94 transaction intact.
@@ -275,10 +290,11 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
         .unwrap()
         .get(0);
     assert!(!before_probe);
-    let request = batch(&epoch);
+    let mut request = batch(&epoch);
+    request.instance = Some(harness.instance());
     let failure = harness
         .client
-        .report_usage_batch(authenticated(request.clone(), "valid", None))
+        .report_usage_batch(rpc_request(request.clone()))
         .await
         .err()
         .unwrap();
@@ -347,7 +363,7 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
         harness
             .connect_via(proxy_address)
             .await
-            .report_usage_batch(authenticated(request.clone(), "valid", None))
+            .report_usage_batch(rpc_request(request.clone()))
             .await
     })
     .await;
@@ -373,13 +389,13 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
     assert!(committed_before_retry == request.records);
     let first = harness
         .client
-        .report_usage_batch(authenticated(request.clone(), "valid", None))
+        .report_usage_batch(rpc_request(request.clone()))
         .await
         .unwrap()
         .into_inner();
     let retry = harness
         .client
-        .report_usage_batch(authenticated(request.clone(), "valid", None))
+        .report_usage_batch(rpc_request(request.clone()))
         .await
         .unwrap()
         .into_inner();
@@ -401,9 +417,7 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
         vec![(1, 2), (2, 1), (3, 1)]
     );
 
-    assert_eq!(api.count("valid").entered, 4);
     harness.finish().await;
-    api.stop();
     runtime.close();
     migration.close();
     for command in ["stop", "start"] {
@@ -446,7 +460,7 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
     assert_eq!(relation["request_id"], native["request_id"]);
     let recovered_receiver = receiver(reopened.clone(), &epoch);
     let after = recovered_receiver
-        .report_usage_batch(caller(), request.clone())
+        .report_usage_batch(caller(&node_id), request.clone())
         .await
         .unwrap();
     assert!(after == first);
@@ -497,7 +511,7 @@ async fn failed_commit_has_no_ack_lost_ack_retry_and_restart_are_exactly_once() 
             })
         })
         .collect::<Vec<_>>();
-    let receipt = json!({"verdict":"pass","scope":"T09 TLS and HTTPS TokenReview substitute through T12 receiver with generated gRPC client",
+    let receipt = json!({"verdict":"pass","scope":"node enrollment and mutual TLS through the PG usage receiver with generated gRPC client",
         "control_epoch":epoch,"batch_id":first.batch_id,
         "failed_commit":{"rpc_code":format!("{:?}",failure.code()),"deferred_trigger_sequence":commit_probe,
             "durable_event_count":0,"durable_stream_count":stream_count},

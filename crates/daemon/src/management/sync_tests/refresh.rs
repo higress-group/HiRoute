@@ -7,7 +7,7 @@ use crate::control::runtime::enterprise_sync::RefreshCheckpoint::{
 use hiroute_control_protocol::{bundles::manifest_sha256, snapshots::PricingSnapshotV1, v1};
 use hiroute_domain::*;
 use hiroute_gateway::server::remote::bundle::{BundleError, BundleInstaller};
-use hiroute_management_rpc::WorkloadIdentity;
+use hiroute_management_rpc::NodeIdentity;
 use hiroute_management_storage::{PgPool, repository::PgControlRepository};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -24,23 +24,22 @@ struct Replica {
     service: ManagementSync,
     clock: Arc<Clock>,
     request: v1::SyncConfigRequest,
-    caller: WorkloadIdentity,
+    caller: NodeIdentity,
 }
 
 impl Replica {
-    fn new(repository: PgControlRepository, key: SnapshotProtectionKey, pod: &str) -> Self {
+    fn new(repository: PgControlRepository, key: SnapshotProtectionKey, node: &str) -> Self {
         let clock = Arc::new(Clock::new(10_000));
         let mut request = request(repository.workspace(), "refresh-process");
         let instance = request.instance.as_mut().unwrap();
-        instance.pod_name = pod.into();
-        instance.pod_uid = format!("{pod}-uid");
-        let caller = WorkloadIdentity {
-            namespace: instance.namespace.clone(),
-            service_account: instance.service_account.clone(),
-            pod_name: instance.pod_name.clone(),
-            pod_uid: instance.pod_uid.clone(),
-            workspace_id: None,
-            binding_generation: 0,
+        instance.node_id = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(node.as_bytes())
+        );
+        let caller = NodeIdentity {
+            node_id: instance.node_id.clone(),
+            workspace_id: repository.workspace().to_string(),
+            node_generation: 1,
         };
         let service = ManagementSync::open_with_clock(
             repository,

@@ -28,6 +28,7 @@ management:
   tlsSecret: "" # tls.crt, tls.key
   caConfigMap: "" # ca.pem (Management readiness and Gateway RPC trust)
   rootsSecret: "" # protection.key, cursor.key
+  nodeCaSecret: "" # ca.pem, ca.key; node-signing CA for Management only
   storage:
     existingClaim: ""
     storageClassName: ""
@@ -37,6 +38,7 @@ management:
     limits: {cpu: "2", memory: 1Gi}
 
 gateway:
+  joinTokenSecret: "" # join.token; scoped, expiring enrollment token with enough registration slots
   image: ""
   imagePullPolicy: IfNotPresent
   replicas: 2
@@ -45,8 +47,8 @@ gateway:
     limits: {cpu: "2", memory: 1Gi}
 
 # Optional multi-workspace gateways. When empty, a single hiroute-gateway is
-# deployed for `workspace`. Each entry renders an isolated ServiceAccount,
-# Service, Deployment and PodDisruptionBudget (`hiroute-gateway-<name>`).
+# deployed for `workspace`. Each entry requires its own joinTokenSecret and renders
+# a Service, Deployment and PodDisruptionBudget (`hiroute-gateway-<name>`).
 gateways: []
 
 monitoring:

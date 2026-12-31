@@ -94,10 +94,7 @@ fn scripted(
 
 fn instance() -> InstanceIdentity {
     InstanceIdentity {
-        namespace: "test".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-test".into(),
-        pod_uid: "pod-test".into(),
+        node_id: "a".repeat(64),
         process_epoch: "process-test".into(),
     }
 }

@@ -402,3 +402,14 @@ failed saves, validation before submission and exactly one Save. These are
 production-style browser checks with controlled IPC; the daemon
 `api_reasoning_survives_normal_v3_save_reopen_and_preserves_manual_values` case
 owns actual source-default save/reopen and publication-option effects.
+
+
+The management cluster scenario `desktop.interactions.cluster-workspaces` covers
+creating a gateway, issuing join credentials with lifetime and node allowances,
+copying the one-time secret and clearing it when the dialog closes. It checks
+that credential disablement leaves registered nodes active, node revocation is
+scoped to the selected gateway, failures can be retried, and archived gateways
+expose read-only registration history. It preserves gateway drill-down and
+return navigation, old and new node identifiers, and the wide overview geometry.
+The host boundary is synthetic. Actual registration, mTLS, revocation of existing
+connections and accounting isolation require backend and deployed scenarios.

@@ -294,19 +294,19 @@ impl PgGatewaySnapshots {
     }
 
     /// Every successful reply, including Unchanged, uses a fresh PG transaction
-    /// and the exact active complete bundle. ACKs are scoped to this reviewed UID
+    /// and the exact active complete bundle. ACKs are scoped to this verified node
     /// and process epoch, never inherited from a previous process's retained state.
     pub fn sync_reply(
         &self,
         request: &SyncConfigRequest,
-        verified_pod_uid: &str,
+        verified_node_id: &str,
         now_ms: u64,
         manifest_ttl_ms: u64,
         page_size: u32,
     ) -> PortResult<SyncConfigResponse> {
         self.sync_reply_inner(
             request,
-            verified_pod_uid,
+            verified_node_id,
             now_ms,
             manifest_ttl_ms,
             page_size,
@@ -321,7 +321,7 @@ impl PgGatewaySnapshots {
     pub fn try_sync_reply_if_fresh(
         &self,
         request: &SyncConfigRequest,
-        verified_pod_uid: &str,
+        verified_node_id: &str,
         now_ms: u64,
         manifest_ttl_ms: u64,
         page_size: u32,
@@ -329,7 +329,7 @@ impl PgGatewaySnapshots {
     ) -> PortResult<Option<SyncConfigResponse>> {
         self.sync_reply_inner(
             request,
-            verified_pod_uid,
+            verified_node_id,
             now_ms,
             manifest_ttl_ms,
             page_size,
@@ -340,7 +340,7 @@ impl PgGatewaySnapshots {
     fn sync_reply_inner(
         &self,
         request: &SyncConfigRequest,
-        verified_pod_uid: &str,
+        verified_node_id: &str,
         now_ms: u64,
         manifest_ttl_ms: u64,
         page_size: u32,
@@ -350,25 +350,16 @@ impl PgGatewaySnapshots {
             .instance
             .as_ref()
             .ok_or_else(|| invalid("snapshot.instance.missing"))?;
-        if request.workspace_id != self.workspace().as_str() || verified_pod_uid != instance.pod_uid
+        if request.workspace_id != self.workspace().as_str() || verified_node_id != instance.node_id
         {
             return Err(error(
                 hiroute_domain::PortErrorCode::PermissionDenied,
                 "snapshot.instance.scope",
             ));
         }
-        if [
-            &instance.namespace,
-            &instance.service_account,
-            &instance.pod_name,
-            &instance.pod_uid,
-            &instance.process_epoch,
-        ]
-        .into_iter()
-        .any(|v| v.is_empty() || v.chars().any(char::is_control))
-            || manifest_ttl_ms == 0
-            || page_size == 0
-        {
+        crate::node_identity::StoredNodeIdentity::new(instance)
+            .ok_or_else(|| invalid("snapshot.sync.input"))?;
+        if manifest_ttl_ms == 0 || page_size == 0 {
             return Err(invalid("snapshot.sync.input"));
         }
         for version in [
@@ -409,6 +400,8 @@ impl PgGatewaySnapshots {
         let repository = self.repository.clone();
         let verified_active_meta = self.verified_active_meta.clone();
         self.repository.run(move|pool|async move{
+            let stored_instance = crate::node_identity::StoredNodeIdentity::new(&instance)
+                .ok_or_else(|| invalid("snapshot.sync.input"))?;
             let mut client=pool.get_fast().await.map_err(acquire_error)?;let tx=client.build_transaction().isolation_level(tokio_postgres::IsolationLevel::ReadCommitted).start().await.map_err(database)?;
             let configuration_target =
                 super::super::records::share_workspace(&tx, &schema, workspace.as_str()).await?;
@@ -490,7 +483,7 @@ impl PgGatewaySnapshots {
                 }
             }
             if session.cleared>cleared_before {
-                crate::compensation::production::acknowledge_sync(&tx,&pool,crate::compensation::Scope{workspace:workspace.as_str(),control_epoch:&state.epoch},&crate::compensation::Replica{pod_uid:instance.pod_uid.clone(),process_epoch:instance.process_epoch.clone()},session.cleared,session.delivered).await.map_err(|_|corrupt("snapshot.deletion.compensation_ack"))?;
+                crate::compensation::production::acknowledge_sync(&tx,&pool,crate::compensation::Scope{workspace:workspace.as_str(),control_epoch:&state.epoch},&crate::compensation::Replica{node_id:instance.node_id.clone(),process_epoch:instance.process_epoch.clone()},session.cleared,session.delivered).await.map_err(|_|corrupt("snapshot.deletion.compensation_ack"))?;
             }
             if unchanged && bundle.as_ref().is_some_and(|bundle| !validity_covers(bundle.manifest.write_hmac_key.as_ref().and_then(|key| key.validity.as_ref()), now_ms)) {
                 return Err(unavailable("snapshot.bundle.hmac_expired"));
@@ -529,10 +522,10 @@ impl PgGatewaySnapshots {
                 &upsert_session,
                 &[
                     &workspace.as_str(),
-                    &instance.namespace,
-                    &instance.service_account,
-                    &instance.pod_name,
-                    &instance.pod_uid,
+                    &stored_instance.namespace,
+                    &stored_instance.service_account,
+                    &stored_instance.pod_name,
+                    &stored_instance.pod_uid,
                     &instance.process_epoch,
                     &state.epoch,
                     &target.bundle_revision.to_string(),

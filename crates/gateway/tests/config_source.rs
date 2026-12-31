@@ -11,9 +11,6 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-#[path = "support/metrics_port.rs"]
-mod metrics_port;
-
 const DEFAULT_LKG: &str = "hiroute-gateway-lkg.json";
 const NONCE: &str = "source-selection-fixture-nonce-00000001";
 
@@ -128,59 +125,12 @@ const AUTHENTICATED_REMOTE: &[&str] = &[
     "https://localhost:1",
     "--control-plane-ca-file",
     "ca.pem",
-    "--control-plane-token-file",
-    "token",
-    "--pod-name",
-    "gateway-0",
-    "--pod-uid",
-    "gateway-uid",
-    "--pod-namespace",
-    "ns",
-    "--service-account",
-    "gateway",
+    "--join-token-file",
+    "join.token",
 ];
 
 #[test]
-fn authenticated_remote_starts_direct_usage_without_creating_local_state() {
-    let root = TestRoot::new();
-    let address = available_address();
-    let _port = metrics_port::reserve();
-    let metrics = SocketAddr::new(address.ip(), 9317);
-    let mut process = Process::spawn(&root, address, AUTHENTICATED_REMOTE);
-    assert!(
-        process
-            .wait_response(address, "/_hiroute/ready", "")
-            .starts_with("HTTP/1.1 503")
-    );
-    let response = process.wait_response(metrics, "/metrics", "");
-    assert!(response.starts_with("HTTP/1.1 200"));
-    assert!(response.contains("hiroute_usage_queue_batches 0\n"));
-    let business = process.wait_response(address, "/metrics", "");
-    assert!(!business.contains("hiroute_usage_"));
-    assert_eq!(root.entries(), 0);
-}
-
-#[test]
-fn occupied_metrics_port_fails_authenticated_startup_but_not_file_mode() {
-    let _port = metrics_port::reserve();
-    let root = TestRoot::new();
-    let metrics: SocketAddr = "127.0.0.1:9317".parse().unwrap();
-    let conflict = failure(&root, metrics, AUTHENTICATED_REMOTE);
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("conflicts with internal metrics"));
-    let _occupied = TcpListener::bind(metrics).unwrap();
-    let output = failure(&root, available_address(), AUTHENTICATED_REMOTE);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("127.0.0.1:9317"));
-    let address = available_address();
-    let mut file = Process::spawn(&root, address, &[]);
-    assert!(
-        file.wait_response(address, "/_hiroute/ready", "")
-            .starts_with("HTTP/1.1 200")
-    );
-}
-
-#[test]
-fn tier2_starts_with_direct_usage_and_keeps_its_own_content_root() {
-    let _port = metrics_port::reserve();
+fn remote_registration_fails_before_opening_listeners_or_creating_content_state() {
     let root = TestRoot::new();
     let address = available_address();
     let content = root.path().canonicalize().unwrap().join("content");
@@ -192,14 +142,27 @@ fn tier2_starts_with_direct_usage_and_keeps_its_own_content_root() {
         "1000",
         "--tier2-managed-content",
     ]);
-    let mut process = Process::spawn(&root, address, &args);
-    assert!(
-        process
-            .wait_response(address, "/_hiroute/ready", "")
-            .starts_with("HTTP/1.1 503")
-    );
-    assert!(content.is_dir());
-    assert_eq!(root.entries(), 1);
+    let output = failure(&root, address, &args);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TrustBundleRead"));
+    assert!(!content.exists());
+    assert_eq!(root.entries(), 0);
+    assert!(TcpListener::bind(address).is_ok());
+}
+
+#[test]
+fn retired_kubernetes_credentials_and_pod_parameters_are_rejected() {
+    let root = TestRoot::new();
+    for option in [
+        "--control-plane-token-file",
+        "--pod-name",
+        "--pod-uid",
+        "--pod-namespace",
+        "--service-account",
+    ] {
+        let output = failure(&root, available_address(), &[option, "unused"]);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
+        assert_eq!(root.entries(), 0);
+    }
 }
 
 #[test]

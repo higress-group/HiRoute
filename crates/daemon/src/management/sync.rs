@@ -3,8 +3,7 @@ use super::{MountedFileError, read_mounted_file};
 pub use crate::control::runtime::enterprise_sync::{GatewaySyncPolicy, ManagementSync};
 use hiroute_gateway::server::remote::bundle::SystemBundleClock;
 use hiroute_management_rpc::{
-    AuthBoundary, KubeReviewCacheConfig, KubeReviewConfig, KubeTokenReviewer, ProjectedTls,
-    TlsEvent, usage::PgWorkspaceEpochResolver,
+    AuthBoundary, ProjectedTls, TlsEvent, usage::PgWorkspaceEpochResolver,
 };
 use hiroute_management_storage::{
     snapshot::SnapshotProtectionKey, workspace_directory::PgWorkspaceDirectory,
@@ -20,7 +19,6 @@ use std::{
 };
 
 /// Production composition requires an explicit listener and protected input paths.
-/// Authentication cache bounds are local to this listener.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewaySyncDeployment {
@@ -28,16 +26,9 @@ pub struct GatewaySyncDeployment {
     pub protection_key_file: PathBuf,
     pub tls_directory: PathBuf,
     pub tls_reload_interval_ms: u64,
-    pub kube_api_server: String,
-    pub kube_ca_file: PathBuf,
-    pub kube_bearer_token_file: PathBuf,
-    pub gateway_namespace: String,
-    pub gateway_service_account: String,
-    pub token_review_timeout_ms: u64,
-    pub token_review_concurrency: usize,
-    /// Bounded positive review and projected management-token caches.
-    #[serde(default)]
-    pub token_review_cache: KubeReviewCacheConfig,
+    /// Dedicated client certificate issuer, separate from the server TLS identity.
+    pub node_ca_cert_file: PathBuf,
+    pub node_ca_key_file: PathBuf,
     pub policy: GatewaySyncPolicy,
     /// Explicit optional telemetry policy, sharing this authenticated listener.
     #[serde(default)]
@@ -121,15 +112,11 @@ impl super::ManagementHandle {
         if self.stopped || self.rpc.is_some() {
             return Err("management RPC already attached or stopped".into());
         }
-        config
-            .token_review_cache
-            .validate()
-            .map_err(|_| "management TokenReview cache configuration invalid")?;
         for path in [
             &config.protection_key_file,
             &config.tls_directory,
-            &config.kube_ca_file,
-            &config.kube_bearer_token_file,
+            &config.node_ca_cert_file,
+            &config.node_ca_key_file,
         ] {
             if !path.is_absolute() {
                 return Err("management SyncConfig paths must be absolute".into());
@@ -139,15 +126,8 @@ impl super::ManagementHandle {
         let service = self.gateway_sync(key, config.policy)?;
         let tls = ProjectedTls::load(&config.tls_directory, tls_alerts())
             .map_err(|_| "management RPC TLS unavailable")?;
-        let reviewer = KubeTokenReviewer::new_with_cache(
-            KubeReviewConfig {
-                api_server: config.kube_api_server,
-                ca_pem: read_mount(&config.kube_ca_file, 1024 * 1024)?,
-                bearer_token_file: config.kube_bearer_token_file,
-            },
-            config.token_review_cache,
-        )
-        .map_err(|_| "management TokenReview configuration invalid")?;
+        let ca_pem = read_mount(&config.node_ca_cert_file, 64 * 1024)?;
+        let ca_key = zeroize::Zeroizing::new(read_mount(&config.node_ca_key_file, 64 * 1024)?);
         let _epoch = service
             .snapshots()
             .initialize_workspace()
@@ -161,29 +141,16 @@ impl super::ManagementHandle {
         .map_err(|_| "management system clock overflow")?;
         let default_ws = service.snapshots().workspace();
         PgWorkspaceDirectory::new(self._runtime.repository())
-            .ensure_default_workspace_and_workload(
-                default_ws,
-                default_ws.as_str(),
-                Some((&config.gateway_namespace, &config.gateway_service_account)),
-                now_ms,
-            )
+            .ensure_default_workspace(default_ws, default_ws.as_str(), now_ms)
             .map_err(|_| "management workspace directory bootstrap failed")?;
         let pool = service
             .snapshots()
             .control_repository()
             .usage_pool()
             .map_err(|_| "management usage database unavailable")?;
-        let workload_cache = Arc::new(super::workload_auth::WorkloadBindingCache::new(
-            pool.clone(),
-        ));
-        self._runtime.attach_workload_cache(workload_cache.clone());
-        let auth = AuthBoundary::new_dynamic(
-            reviewer,
-            workload_cache,
-            Duration::from_millis(config.token_review_timeout_ms),
-            config.token_review_concurrency,
-        )
-        .map_err(|_| "management TokenReview policy invalid")?;
+        let auth = AuthBoundary::new(pool.clone(), &ca_pem, &ca_key)
+            .map_err(|_| "management node certificate authority unavailable")?;
+        drop(ca_key);
         let receiver = hiroute_management_rpc::usage::UsageReceiver::new_multi_workspace(
             pool.clone(),
             Arc::new(PgWorkspaceEpochResolver::new(pool.clone())),

@@ -291,7 +291,6 @@
     "hiroute.historical-applicability-test-result/v1",
     "hiroute.historical-applicability-test/v1",
     "hiroute.key-budget/v1",
-    "hiroute.kube-token-review-cache/v2",
     "hiroute.launcher-upgrade-status/v1",
     "hiroute.launcher-upgrade/v1",
     "hiroute.lease/v1",
@@ -3191,6 +3190,22 @@
         "crates/management-storage/src/observation_query/tier2/legacy_registration.rs",
         "crates/management-storage/src/observation_query/tier2/legacy-registration.sql",
         "crates/management-storage/tests/migration/legacy_registration.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.ack/v2",
+      "field": "retained Gateway session, Tier 2 holder and deletion acknowledgement identity columns at 29b3ee7e0",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/node_identity",
+      "reason": "Keep prior session, stream and deletion coordinates readable without admitting historical service accounts. New authenticated nodes occupy a reserved namespace and use their public key ID and process epoch. Historical observations have no registered node ID. Startup removes runtime access to the retired bindings table.",
+      "removal_condition": "Retire only after the corresponding stored sessions, acknowledgement obligations, binding histories and recovery copies have been explicitly converted or retired without losing their identity boundaries.",
+      "allowed_paths": [
+        "crates/management-storage/src/node_identity.rs",
+        "crates/management-storage/src/repository/gateway_instances.rs",
+        "crates/management-storage/src/workspace_directory/mod.rs",
+        "crates/management-storage/tests/migration/legacy_registration.rs",
+        "crates/management-storage/tests/snapshot/instance_registry.rs",
+        "apps/desktop/src/features/gateway-cluster.ts"
       ]
     }
   ]

@@ -383,20 +383,24 @@ export const interactionConsistencyScenarios = [
       assert(!c.commands.some(({command}) => /^(apply_|save_|preview_compute_save)/.test(command)), 'Review submitted changes');
     }
   }),
-  scenario('desktop.interactions.cluster-workspaces', ['interaction-consistency'], 'Workspace drill-down, stale binding protection and scoped return', async () => {
+  scenario('desktop.interactions.cluster-workspaces', ['interaction-consistency'], 'Gateway access credentials, node revocation and isolated navigation', async () => {
     if (window.fixtureTransport !== 'console') return;
     const c = window.productShell;
     const { getActiveConsoleWorkspace } = await import('../../../src/host/console.ts');
     const { instances } = await import('./gateway-cluster-fixture.mjs');
     for (const language of ['zh', 'en']) {
+      const zh = language === 'zh';
       await seedInteractionAudit(c, { state: 'home', language });
       c.desktop.service.daemon_role = 'management';
+      const now = Date.now();
       const workspaces = ['team/main', 'team/qa'].map((workspaceId, i) => ({
         workspaceId, displayName: i ? 'QA' : 'Main', isDefault: !i, status: 'active',
         createdAtMs: 1, updatedAtMs: 2, target: instances[0].target,
-        instances, truncated: false, testGatewayOriginConfigured: !i,
-        workloads: [{ workspaceId, namespace: 'qa', serviceAccount: 'gateway-' + i,
-          active: true, bindingGeneration: 7, updatedAtMs: 1 }],
+        instances: instances.map((row, index) => {
+          const result = { ...row, nodeId: 'node-' + i + '-' + index }; delete result.pod; return result;
+        }), truncated: false, testGatewayOriginConfigured: !i,
+        nodes: [{ nodeId: 'node-' + i + '-0', grantId: 'grant-' + i, createdAtMs: now - 1000, revoked: false }],
+        grants: [{ grantId: 'grant-' + i, createdAtMs: now - 1000, expiresAtMs: now + 3600000, maxNodes: 2, usedNodes: 1, revoked: false }],
       }));
       let fail = true;
       c.handlers.cluster_workspaces_read = () => {
@@ -409,33 +413,133 @@ export const interactionConsistencyScenarios = [
       all('.cluster-overview .btn-quiet')[0].click();
       await until(() => all('.cluster-workspace-card').length === 2, 'Cluster retry');
       assert(!all('.cluster-workspace-card li').length, 'Instance rows initially crowded the overview');
+      assert(!document.querySelector('.cluster-overview').textContent.includes('ServiceAccount'), 'Legacy identity still appears');
+      const overview = all('.cluster-overview')[0], content = overview.querySelector('.page-content');
+      const previousWidth = overview.style.minWidth;
+      try {
+        overview.style.minWidth = '1280px';
+        const styles = getComputedStyle(content);
+        const available = content.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+        for (const card of all('.cluster-summary-strip, .cluster-workspace-card')) {
+          assert(Math.abs(card.getBoundingClientRect().width - available) <= 1, 'Cluster overview leaves unused width');
+        }
+      } finally { overview.style.minWidth = previousWidth; }
+      c.handlers.cluster_workspace_create = payload => {
+        assert(Object.keys(payload).sort().join(',') === 'display_name,workspace_id', 'Creation contains legacy bindings');
+        const empty = { ...workspaces[1], workspaceId: payload.workspace_id, displayName: payload.display_name, target: null, nodes: [], grants: [], instances: [] };
+        workspaces.push(empty); return { workspaceId: empty.workspaceId };
+      };
+      all('.cluster-overview .page-actions .btn-primary, .cluster-overview .page-header .btn-primary, .cluster-overview .oc-page-actions .btn-primary')[0]?.click();
+      if (!all('.cluster-dialog').length) all('.cluster-overview button').find(button => button.textContent === (zh ? '新建网关' : 'New gateway')).click();
+      await until(() => all('#create-workspace-form').length, 'Create gateway dialog');
+      assert(!all('.cluster-dialog input').some(input => input.placeholder?.includes('hiroute-gw')), 'SA inputs remain');
+      setTestInput(all('#create-workspace-form input')[0], 'New gateway');
+      all('.cluster-dialog .modal-foot .btn-primary')[0].click();
+      await until(() => all('.cluster-workspace-card').length === 3 && !all('.cluster-dialog').length, 'Create gateway');
       all('.cluster-workspace-card .btn-primary')[1].click();
-      await until(() => all('.sidebar-workspace-back').length && all('.gateway-cluster li').length,
-        'Workspace did not survive the initial snapshot refresh');
-      assert(getActiveConsoleWorkspace() === 'team/qa' && all('.nav button').length === 5,
-        'Unexpected workspace scope or secondary navigation');
-      assert(document.documentElement.scrollWidth <= innerWidth + 1, 'Workspace exceeds viewport');
-      const bindings = all('.gateway-cluster button').find(button => button.textContent.includes('SA'));
-      bindings.click();
-      const unbind = () => all('.cluster-binding-row button')[0];
-      const unbinds = () => c.commands.filter(item => item.command === 'cluster_workload_unbind');
-      await until(unbind, 'Open bindings');
-      unbind().click();
-      await until(() => all('.cluster-unbind-confirm').length, 'Unbind confirmation missing');
-      all('.cluster-unbind-confirm .btn-quiet')[0].click();
-      await until(() => !all('.cluster-unbind-confirm').length, 'Cancel unbind');
-      assert(!unbinds().length, 'Cancelling an unbind changed the binding');
-      c.handlers.cluster_workload_unbind = () => { throw { code: 'WORKLOAD_BINDING_CHANGED' }; };
-      unbind().click();
-      await until(() => all('.cluster-unbind-confirm .btn-danger').length, 'Confirmation unavailable');
-      all('.cluster-unbind-confirm .btn-danger')[0].click();
-      await until(() => all('.cluster-dialog .callout.bad').length, 'Stale binding error missing');
-      assert(unbinds().length === 1 && unbinds()[0].payload.workspace_id === 'team/qa'
-        && unbinds()[0].payload.binding_generation === 7, 'Missing workspace or observed grant generation');
+      await until(() => all('.sidebar-workspace-back').length && all('.cluster-registered-nodes li').length, 'Workspace initial refresh lost scope');
+      assert(getActiveConsoleWorkspace() === 'team/qa' && all('.nav button').length === 5, 'Unexpected gateway scope or navigation');
+      assert(document.documentElement.scrollWidth <= innerWidth + 1, 'Gateway exceeds viewport');
+      all('.gateway-cluster button').find(button => button.textContent === (zh ? '接入管理' : 'Access management')).click();
+      await until(() => all('.cluster-access-form').length, 'Open access management');
+      const fields = all('.cluster-access-form input');
+      setTestInput(fields[0], '59');
+      await until(() => all('.cluster-access-form .btn-primary')[0].disabled, 'Short TTL was accepted');
+      setTestInput(fields[0], '180'); setTestInput(fields[1], '2');
+      await until(() => !all('.cluster-access-form .btn-primary')[0].disabled, 'Valid access limits rejected');
+      let release;
+      const secret = 'fixture-join-secret-' + language;
+      c.handlers.cluster_join_token_create = payload => new Promise(resolve => {
+        release = () => {
+          const grant = { grantId: 'issued-' + language, createdAtMs: now, expiresAtMs: now + payload.ttl_seconds * 1000, maxNodes: payload.max_nodes, usedNodes: 0, revoked: false };
+          workspaces[1].grants.push(grant); resolve({ grant, token: secret });
+        };
+      });
+      all('.cluster-access-form .btn-primary')[0].click();
+      await until(() => !!release, 'Credential creation not sent');
+      assert(all('.cluster-access-form .btn-primary')[0].disabled, 'Credential issue permits duplicate submits');
+      const issues = c.commands.filter(item => item.command === 'cluster_join_token_create');
+      assert(issues.length === 1 && issues[0].payload.workspace_id === 'team/qa' && issues[0].payload.ttl_seconds === 180 && issues[0].payload.max_nodes === 2, 'Wrong gateway or join limits');
+      release();
+      await until(() => all('.cluster-issued-credential textarea')[0]?.value === secret, 'Issued credential not displayed');
+      const copy = navigator.clipboard.writeText;
+      navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied'); };
+      try {
+        all('.cluster-issued-credential .btn-primary')[0].click();
+        await until(() => all('.cluster-issued-credential [role="alert"]').length, 'Clipboard failure has no manual fallback');
+      } finally { navigator.clipboard.writeText = copy; }
+      all('.cluster-issued-credential .btn-primary')[0].click();
+      await until(() => c.clipboard.includes(secret), 'Credential copy failed');
+      assert(!document.querySelector('.cluster-join-instructions pre').textContent.includes(secret), 'Secret leaked into command');
+      assert(document.querySelector('.cluster-join-instructions pre').textContent.includes('--join-token-file'), 'Startup command omits credential file');
+      assert(!Object.values(localStorage).includes(secret) && !Object.values(sessionStorage).includes(secret), 'Credential was persisted');
       all('.cluster-dialog .modal-foot button')[0].click();
-      await until(() => !all('.cluster-dialog').length, 'Close bindings');
+      await until(() => !all('.cluster-dialog').length, 'Close access management');
+      all('.gateway-cluster button').find(button => button.textContent === (zh ? '接入管理' : 'Access management')).click();
+      await until(() => all('.cluster-access-form').length, 'Reopen access management');
+      assert(!all('.cluster-issued-credential').length && !document.body.textContent.includes(secret), 'Secret could be retrieved after closing');
+      const firstGrant = () => all('.cluster-access-row')[0];
+      firstGrant().querySelector('button').click();
+      await until(() => all('.cluster-revoke-confirm').length, 'Disable credential confirmation missing');
+      assert(all('.cluster-revoke-confirm')[0].textContent.includes(zh ? '已经注册的节点仍可同步' : 'Registered nodes can still sync'), 'Disablement is confused with node revocation');
+      all('.cluster-revoke-confirm .btn-quiet')[0].click();
+      await until(() => !all('.cluster-revoke-confirm').length, 'Cancel disable');
+      assert(!c.commands.some(item => item.command === 'cluster_join_token_revoke'), 'Cancel disabled a credential');
+      c.handlers.cluster_join_token_revoke = payload => {
+        assert(payload.workspace_id === 'team/qa' && payload.grant_id === 'grant-1', 'Wrong credential target');
+        workspaces[1].grants[0].revoked = true; return { ok: true };
+      };
+      firstGrant().querySelector('button').click();
+      await until(() => all('.cluster-revoke-confirm .btn-danger').length, 'Disable confirmation');
+      all('.cluster-revoke-confirm .btn-danger')[0].click();
+      await until(() => firstGrant().textContent.includes(zh ? '已禁用' : 'Disabled'), 'Credential not disabled');
+      assert(!workspaces[1].nodes[0].revoked, 'Disabling credential revoked an existing node');
+      all('.cluster-dialog .modal-foot button')[0].click();
+      await until(() => !all('.cluster-dialog').length, 'Close access management');
+      const node = () => all('.cluster-registered-nodes li')[0];
+      node().querySelector('button').click();
+      await until(() => all('.cluster-revoke-confirm').length, 'Node revocation confirmation missing');
+      all('.cluster-revoke-confirm .btn-quiet')[0].click();
+      await until(() => !all('.cluster-revoke-confirm').length, 'Cancel node revoke');
+      assert(!c.commands.some(item => item.command === 'cluster_node_revoke'), 'Cancel revoked node');
+      c.handlers.cluster_node_revoke = () => { throw { code: 'NODE_NOT_FOUND' }; };
+      node().querySelector('button').click();
+      await until(() => all('.cluster-revoke-confirm .btn-danger').length, 'Node confirmation');
+      all('.cluster-revoke-confirm .btn-danger')[0].click();
+      await until(() => all('.cluster-registered-nodes > .callout.bad[role="alert"]').length, 'Revoke error missing');
+      c.handlers.cluster_node_revoke = payload => {
+        assert(payload.workspace_id === 'team/qa' && payload.node_id === 'node-1-0', 'Wrong node target');
+        workspaces[1].nodes[0].revoked = true; return { ok: true };
+      };
+      all('.cluster-revoke-confirm .btn-danger')[0].click();
+      await until(() => node().textContent.includes(zh ? '已撤销' : 'Revoked') && !all('.cluster-revoke-confirm').length, 'Node not revoked');
+      assert(!workspaces[0].nodes[0].revoked, 'Revocation escaped gateway scope');
+      node().querySelector('button').click();
+      await until(() => all('.cluster-access-dialog').length, 'Revoked node has no rejoin route');
+      all('.cluster-dialog .modal-foot button')[0].click();
+      await until(() => !all('.cluster-dialog').length, 'Close rejoin dialog');
+      workspaces[1].status = 'archived';
+      all('.gateway-cluster button').find(button => button.textContent.includes(zh ? '刷新' : 'Refresh')).click();
+      await until(() => !all('.cluster-registered-nodes button').length, 'Archived gateway still permits node changes');
+      all('.gateway-cluster button').find(button => button.textContent === (zh ? '接入管理' : 'Access management')).click();
+      await until(() => all('.cluster-access-dialog').length, 'Archived access history unavailable');
+      assert(!all('.cluster-access-form, .cluster-access-row button, .cluster-issued-credential').length, 'Archived gateway permits issuing or revoking credentials');
+      all('.cluster-dialog .modal-foot button')[0].click();
+      await until(() => !all('.cluster-dialog').length, 'Close archived access history');
       all('.sidebar-workspace-back')[0].click();
       await until(() => all('.cluster-overview').length && getActiveConsoleWorkspace() === null, 'Return to cluster');
+      all('.cluster-archived-section summary')[0].click();
+      await until(() => all('.cluster-workspace-card.is-archived .btn-primary').length, 'Archived gateway history entry');
+      all('.cluster-workspace-card.is-archived .btn-primary')[0].click();
+      await until(() => all('.cluster-registered-nodes').length && getActiveConsoleWorkspace() === 'team/qa', 'Archived gateway lost its read scope');
+      assert(!all('.cluster-registered-nodes button').length, 'Reentering an archived gateway enabled node writes');
+      all('.gateway-cluster button').find(button => button.textContent === (zh ? '接入管理' : 'Access management')).click();
+      await until(() => all('.cluster-access-dialog').length, 'Archived gateway cannot open credential history');
+      assert(!all('.cluster-access-form, .cluster-access-row button').length, 'Archived history reenabled writes');
+      all('.cluster-dialog .modal-foot button')[0].click();
+      await until(() => !all('.cluster-dialog').length, 'Close archive record');
+      all('.sidebar-workspace-back')[0].click();
+      await until(() => all('.cluster-overview').length && getActiveConsoleWorkspace() === null, 'Return from archived gateway');
     }
   }),
   scenario('desktop.interactions.gateway-cluster', ['interaction-consistency'], 'Gateway cluster requires a trusted management console throughout navigation', async () => {

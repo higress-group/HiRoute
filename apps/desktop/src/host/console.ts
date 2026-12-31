@@ -138,8 +138,9 @@ export const consoleTransport: HostTransport = {
       cluster_workspace_create: '/cluster/workspaces/create',
       cluster_workspace_update: '/cluster/workspaces/update',
       cluster_workspace_archive: '/cluster/workspaces/archive',
-      cluster_workload_bind: '/cluster/workloads/bind',
-      cluster_workload_unbind: '/cluster/workloads/unbind',
+      cluster_join_token_create: '/cluster/join-tokens/create',
+      cluster_join_token_revoke: '/cluster/join-tokens/revoke',
+      cluster_node_revoke: '/cluster/nodes/revoke',
     };
     if (command in clusterPaths) {
       return request<T>(clusterPaths[command], { method: 'POST', body: JSON.stringify(args) }, true, false);

@@ -185,7 +185,7 @@ impl Delivery {
 fn capture_id(instance: &InstanceIdentity, source: &BundleVersion, payload: &[u8]) -> String {
     let mut digest = Sha256::new();
     for part in [
-        instance.pod_uid.as_bytes(),
+        instance.node_id.as_bytes(),
         instance.process_epoch.as_bytes(),
         source.workspace_id.as_bytes(),
         source.control_epoch.as_bytes(),

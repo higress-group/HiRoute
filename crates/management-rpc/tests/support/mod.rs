@@ -1,30 +1,31 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use hiroute_control_protocol::v1::gateway_control_client::GatewayControlClient;
+//! Real loopback TLS and node enrollment backed by an explicitly owned PG fixture.
+#![allow(dead_code)]
 use hiroute_control_protocol::v1::{
-    InstanceIdentity, ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest,
-    SyncConfigResponse,
+    EnrollNodeRequest, InstanceIdentity, NodeCertificate, ReportUsageBatchRequest,
+    ReportUsageBatchResponse, SyncConfigRequest, SyncConfigResponse,
+    gateway_control_client::GatewayControlClient, node_enrollment_client::NodeEnrollmentClient,
 };
-use hiroute_management_rpc::{
-    AllowedServiceAccount, AuthBoundary, KubeReviewConfig, KubeTokenReviewer, ManagementHandlers,
-    ProjectedTls, WorkloadIdentity,
+use hiroute_domain::WorkspaceId;
+use hiroute_management_rpc::{AuthBoundary, ManagementHandlers, NodeIdentity, ProjectedTls};
+use hiroute_management_storage::{
+    PgConfig, PgPool, repository::PgControlRepository, workspace_directory::PgWorkspaceDirectory,
 };
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, oneshot};
-use tokio::task::JoinHandle;
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig;
-use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
-use tonic::{Request, Status};
-
-pub const AUDIENCE: &str = "hiroute-control-v1";
-pub const SLOW_DELAY: Duration = Duration::from_millis(600);
+use rcgen::{
+    BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose, SanType,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tonic::{
+    Request, Status,
+    transport::{Certificate as TonicCertificate, Channel, ClientTlsConfig, Endpoint, Identity},
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EffectCounts {
@@ -32,21 +33,27 @@ pub struct EffectCounts {
     pub instance_updates: usize,
     pub accounting_writes: usize,
 }
-
 #[derive(Clone, Default)]
 pub struct Effects(Arc<Mutex<EffectCounts>>);
-
+impl Effects {
+    pub fn snapshot(&self) -> EffectCounts {
+        *self.0.lock().unwrap()
+    }
+}
 #[tonic::async_trait]
 impl ManagementHandlers for Effects {
     async fn sync_config(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         req: SyncConfigRequest,
     ) -> Result<SyncConfigResponse, Status> {
-        assert_eq!(caller.pod_uid, "pod-uid-1");
-        let mut effects = self.0.lock().unwrap();
-        effects.configuration_reads += 1;
-        effects.instance_updates += 1;
+        assert_eq!(caller.node_id, req.instance.unwrap().node_id);
+        if caller.workspace_id != req.workspace_id {
+            return Err(Status::permission_denied("workspace mismatch"));
+        }
+        let mut v = self.0.lock().unwrap();
+        v.configuration_reads += 1;
+        v.instance_updates += 1;
         Ok(SyncConfigResponse {
             target_version: Some(hiroute_control_protocol::v1::BundleVersion {
                 workspace_id: req.workspace_id,
@@ -56,16 +63,15 @@ impl ManagementHandlers for Effects {
             ..Default::default()
         })
     }
-
     async fn report_usage_batch(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         req: ReportUsageBatchRequest,
     ) -> Result<ReportUsageBatchResponse, Status> {
-        assert_eq!(caller.pod_uid, "pod-uid-1");
-        let mut effects = self.0.lock().unwrap();
-        effects.instance_updates += 1;
-        effects.accounting_writes += 1;
+        assert_eq!(caller.node_id, req.instance.unwrap().node_id);
+        let mut v = self.0.lock().unwrap();
+        v.instance_updates += 1;
+        v.accounting_writes += 1;
         Ok(ReportUsageBatchResponse {
             batch_id: req.batch_id,
             ..Default::default()
@@ -73,403 +79,259 @@ impl ManagementHandlers for Effects {
     }
 }
 
-impl Effects {
-    pub fn snapshot(&self) -> EffectCounts {
-        *self.0.lock().unwrap()
-    }
-
-    pub fn count(&self) -> usize {
-        self.snapshot().instance_updates
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct ApiCounts {
-    pub entered: usize,
-    pub finished: usize,
-    pub cancelled: usize,
-}
-
-pub struct ApiFixture {
-    pub url: String,
-    pub ca_pem: Vec<u8>,
-    pub token_file: PathBuf,
-    pub counts: Arc<Mutex<HashMap<String, ApiCounts>>>,
-    expected_bearer: Arc<Mutex<String>>,
-    gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
-    task: JoinHandle<()>,
-    _files: tempfile::TempDir,
-}
-
-impl ApiFixture {
-    pub async fn start() -> Self {
-        let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let key =
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
-        let mut config = ServerConfig::builder_with_provider(Arc::new(
-            tokio_rustls::rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certified.cert.der().clone()], key)
-        .unwrap();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(config));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let counts = Arc::new(Mutex::new(HashMap::new()));
-        let recorded = counts.clone();
-        let expected_bearer = Arc::new(Mutex::new("management-review-credential".to_owned()));
-        let server_bearer = expected_bearer.clone();
-        let gates = Arc::new(Mutex::new(HashMap::<String, Arc<Semaphore>>::new()));
-        let server_gates = gates.clone();
-        let task = tokio::spawn(async move {
-            let mut connections = tokio::task::JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept() => {
-                        let (socket, _) = accepted.unwrap();
-                        let acceptor = acceptor.clone();
-                        let recorded = recorded.clone();
-                        let expected_bearer = server_bearer.clone();
-                        let gates = server_gates.clone();
-                        connections.spawn(async move {
-                            let Ok(mut socket) = acceptor.accept(socket).await else { return };
-                            let mut bytes = Vec::new();
-                            let header_end = loop {
-                                let mut buffer = [0; 4096];
-                                let length = socket.read(&mut buffer).await.unwrap();
-                                if length == 0 { return; }
-                                bytes.extend_from_slice(&buffer[..length]);
-                                if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
-                                    break end + 4;
-                                }
-                                assert!(bytes.len() < 65536);
-                            };
-                            let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                            assert!(headers.starts_with("POST /apis/authentication.k8s.io/v1/tokenreviews HTTP/1.1\r\n"));
-                            let expected = format!("authorization: bearer {}\r\n", expected_bearer.lock().unwrap());
-                            assert!(headers.to_lowercase().contains(&expected));
-                            let length = headers.lines().find_map(|line| {
-                                let (name, value) = line.split_once(':')?;
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().unwrap())
-                            }).unwrap();
-                            while bytes.len() < header_end + length {
-                                let mut buffer = [0; 4096];
-                                let length = socket.read(&mut buffer).await.unwrap();
-                                if length == 0 { return; }
-                                bytes.extend_from_slice(&buffer[..length]);
-                            }
-                            let review: Value = serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
-                            assert_eq!(review["apiVersion"], "authentication.k8s.io/v1");
-                            assert_eq!(review["kind"], "TokenReview");
-                            assert_eq!(review["spec"]["audiences"], json!([AUDIENCE]));
-                            let token = review["spec"]["token"].as_str().unwrap().to_owned();
-                            recorded.lock().unwrap().entry(token.clone()).or_insert(ApiCounts::default()).entered += 1;
-                            let gate = gates.lock().unwrap().get(&token).cloned();
-                            if let Some(gate) = gate {
-                                let mut byte = [0];
-                                tokio::select! {
-                                    permit = gate.acquire() => permit.unwrap().forget(),
-                                    _ = socket.read(&mut byte) => {
-                                        recorded.lock().unwrap().get_mut(&token).unwrap().cancelled += 1;
-                                        return;
-                                    }
-                                }
-                            }
-                            if token == "slow-late" {
-                                tokio::time::sleep(SLOW_DELAY).await;
-                            } else if token.starts_with("slow-") {
-                                let mut byte = [0];
-                                tokio::select! {
-                                    _ = tokio::time::sleep(SLOW_DELAY) => {}
-                                    _ = socket.read(&mut byte) => {
-                                        recorded.lock().unwrap().get_mut(&token).unwrap().cancelled += 1;
-                                        return;
-                                    }
-                                }
-                            }
-                            let body = response(&token).to_string();
-                            let status = if matches!(token.as_str(), "api-error" | "flight-unavailable") { "503 Service Unavailable" } else { "200 OK" };
-                            let header = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                            let _ = socket.write_all(header.as_bytes()).await;
-                            let _ = socket.write_all(body.as_bytes()).await;
-                            recorded.lock().unwrap().get_mut(&token).unwrap().finished += 1;
-                        });
-                    }
-                    Some(result) = connections.join_next(), if !connections.is_empty() => {
-                        result.unwrap();
-                    }
-                }
-            }
-        });
-        let files = tempfile::tempdir().unwrap();
-        let token_file = files.path().join("token");
-        std::fs::write(&token_file, "management-review-credential").unwrap();
-        Self {
-            url: format!("https://localhost:{}", address.port()),
-            ca_pem: certified.cert.pem().into_bytes(),
-            token_file,
-            counts,
-            expected_bearer,
-            gates,
-            task,
-            _files: files,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn hold(&self, token: &str) -> Arc<Semaphore> {
-        let gate = Arc::new(Semaphore::new(0));
-        assert!(
-            self.gates
-                .lock()
-                .unwrap()
-                .insert(token.to_owned(), gate.clone())
-                .is_none()
-        );
-        gate
-    }
-
-    pub fn stop(&self) {
-        self.task.abort();
-    }
-
-    pub fn count(&self, token: &str) -> ApiCounts {
-        self.counts
-            .lock()
+pub fn fixture_manifest() -> Value {
+    let path = std::env::var_os("HIROUTE_PG_FIXTURE_MANIFEST")
+        .expect("explicit owned PostgreSQL fixture required");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(manifest["backend"], "native");
+    let root = PathBuf::from(manifest["root"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".hiroute-management-pg-fixture"))
             .unwrap()
-            .get(token)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub fn rotate_management_credential(&self) {
-        let replacement = self.token_file.with_extension("next");
-        std::fs::write(&replacement, "rotated-management-review-credential").unwrap();
-        std::fs::rename(replacement, &self.token_file).unwrap();
-        *self.expected_bearer.lock().unwrap() = "rotated-management-review-credential".into();
-    }
+            .trim(),
+        "hiroute-management-pg-fixture-1"
+    );
+    manifest
+}
+pub fn pg_config(manifest: &Value, role: &str) -> PgConfig {
+    serde_json::from_slice(&std::fs::read(manifest["configs"][role].as_str().unwrap()).unwrap())
+        .unwrap()
+}
+pub fn directory(workspace: &str) -> PgWorkspaceDirectory {
+    let manifest = fixture_manifest();
+    PgWorkspaceDirectory::new(
+        PgControlRepository::open(
+            pg_config(&manifest, "runtime"),
+            WorkspaceId::parse(workspace.to_owned()).unwrap(),
+        )
+        .unwrap(),
+    )
+}
+pub async fn fixture_pool() -> PgPool {
+    let manifest = fixture_manifest();
+    let migration = PgPool::open(pg_config(&manifest, "migrate")).await.unwrap();
+    migration
+        .bootstrap_gateway_sync("hiroute_runtime")
+        .await
+        .unwrap();
+    PgPool::open(pg_config(&manifest, "runtime")).await.unwrap()
 }
 
-impl Drop for ApiFixture {
-    fn drop(&mut self) {
-        self.stop();
-    }
+pub fn authority() -> (Certificate, KeyPair) {
+    let key = KeyPair::generate().unwrap();
+    let mut p = CertificateParams::default();
+    p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    p.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::CrlSign,
+    ];
+    (p.self_signed(&key).unwrap(), key)
 }
-
-fn response(token: &str) -> Value {
-    let mut status = json!({
-        "authenticated": true, "audiences": [AUDIENCE],
-        "user": {
-            "username": "system:serviceaccount:gateway-system:gateway",
-            "uid": "service-account-uid",
-            "extra": {
-                "authentication.kubernetes.io/pod-name": ["gateway-1"],
-                "authentication.kubernetes.io/pod-uid": ["pod-uid-1"]
-            }
-        }
-    });
-    match token {
-        "invalid-issuer" | "expired" | "invalid-audience" | "flight-denied" => {
-            status = json!({"authenticated":false,"error":"synthetic rejected token"});
-        }
-        "wrong-returned-audience" => status["audiences"] = json!(["other-service"]),
-        "wrong-sa" => {
-            status["user"]["username"] = json!("system:serviceaccount:gateway-system:other")
-        }
-        "missing-uid" => {
-            status["user"]["extra"]
-                .as_object_mut()
-                .unwrap()
-                .remove("authentication.kubernetes.io/pod-uid");
-        }
-        "multiple-uids" => {
-            status["user"]["extra"]["authentication.kubernetes.io/pod-uid"] =
-                json!(["pod-uid-1", "pod-uid-2"])
-        }
-        "wrong-uid" => {
-            status["user"]["extra"]["authentication.kubernetes.io/pod-uid"] =
-                json!(["different-uid"])
-        }
-        "wrong-pod" => {
-            status["user"]["extra"]["authentication.kubernetes.io/pod-name"] =
-                json!(["different-pod"])
-        }
-        "valid" | "slow-configured" | "slow-deadline" | "slow-cancel" | "slow-late"
-        | "api-error" | "flight-valid" | "flight-unavailable" => {}
-        _ => status = json!({"authenticated":false,"error":"unknown synthetic token"}),
-    }
-    json!({"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":status})
+pub fn node_id(key: &KeyPair) -> String {
+    Sha256::digest(key.public_key_der())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+pub fn csr(key: &KeyPair) -> Vec<u8> {
+    CertificateParams::default()
+        .serialize_request(key)
+        .unwrap()
+        .der()
+        .to_vec()
+}
+pub fn signed_node(
+    key: &KeyPair,
+    ca: &Certificate,
+    ca_key: &KeyPair,
+    claimed_id: &str,
+    lifetime: i64,
+) -> String {
+    let mut p = CertificateParams::default();
+    p.subject_alt_names = vec![SanType::URI(
+        format!("urn:hiroute:node:{claimed_id}").try_into().unwrap(),
+    )];
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    p.not_before = time::OffsetDateTime::now_utc() - time::Duration::seconds(60);
+    p.not_after = time::OffsetDateTime::now_utc() + time::Duration::seconds(lifetime);
+    p.signed_by(key, ca, ca_key).unwrap().pem()
 }
 
 pub struct Harness {
     pub client: GatewayControlClient<Channel>,
-    pub auth: AuthBoundary,
     pub effects: Effects,
-    #[allow(dead_code)]
+    pub auth: AuthBoundary,
     pub address: std::net::SocketAddr,
-    #[allow(dead_code)]
-    ca_pem: String,
+    pub node_id: String,
+    pub workspace: String,
+    pub node_key: KeyPair,
+    pub node_certificate: String,
+    pub ca_pem: String,
+    pub node_ca: Certificate,
+    pub node_ca_key: KeyPair,
+    pub directory: PgWorkspaceDirectory,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
     _files: tempfile::TempDir,
 }
-
 impl Harness {
-    pub async fn start(api: &ApiFixture, timeout: Duration) -> Self {
+    pub async fn start(pool: PgPool, workspace: &str) -> Self {
         let effects = Effects::default();
-        Self::start_inner(api, timeout, effects.clone(), effects.clone(), None, 1).await
+        Self::start_inner(pool, workspace, effects.clone(), effects).await
     }
-
-    #[allow(dead_code)]
     pub async fn start_with_handlers<H: ManagementHandlers>(
-        api: &ApiFixture,
-        timeout: Duration,
+        pool: PgPool,
+        workspace: &str,
         handlers: H,
     ) -> Self {
-        Self::start_inner(api, timeout, handlers, Effects::default(), None, 1).await
+        Self::start_inner(pool, workspace, handlers, Effects::default()).await
     }
-
-    #[allow(dead_code)]
-    pub async fn start_with_cache(
-        api: &ApiFixture,
-        cache: hiroute_management_rpc::KubeReviewCacheConfig,
-    ) -> Self {
-        let effects = Effects::default();
-        Self::start_inner(
-            api,
-            Duration::from_secs(2),
-            effects.clone(),
-            effects,
-            Some(cache),
-            1,
-        )
-        .await
-    }
-
-    #[allow(dead_code)]
-    pub async fn start_with_cache_and_capacity(
-        api: &ApiFixture,
-        cache: hiroute_management_rpc::KubeReviewCacheConfig,
-        capacity: usize,
-    ) -> Self {
-        let effects = Effects::default();
-        Self::start_inner(
-            api,
-            Duration::from_secs(2),
-            effects.clone(),
-            effects,
-            Some(cache),
-            capacity,
-        )
-        .await
-    }
-
     async fn start_inner<H: ManagementHandlers>(
-        api: &ApiFixture,
-        timeout: Duration,
+        pool: PgPool,
+        workspace: &str,
         handlers: H,
         effects: Effects,
-        cache: Option<hiroute_management_rpc::KubeReviewCacheConfig>,
-        capacity: usize,
     ) -> Self {
-        let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let directory = directory(workspace);
+        directory
+            .ensure_default_workspace(
+                &WorkspaceId::parse(workspace.to_owned()).unwrap(),
+                workspace,
+                1,
+            )
+            .unwrap();
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let ca_pem = server.cert.pem();
         let files = tempfile::tempdir().unwrap();
-        let generation = files.path().join("generation-1");
+        let generation = files.path().join("generation1");
         std::fs::create_dir(&generation).unwrap();
-        std::fs::write(generation.join("tls.crt"), certified.cert.pem()).unwrap();
-        std::fs::write(
-            generation.join("tls.key"),
-            certified.key_pair.serialize_pem(),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("generation-1", files.path().join("..data")).unwrap();
+        std::fs::write(generation.join("tls.crt"), &ca_pem).unwrap();
+        std::fs::write(generation.join("tls.key"), server.key_pair.serialize_pem()).unwrap();
+        std::os::unix::fs::symlink("generation1", files.path().join("..data")).unwrap();
         let tls = ProjectedTls::load(files.path(), Arc::new(|_| {})).unwrap();
-        let config = KubeReviewConfig {
-            api_server: api.url.clone(),
-            ca_pem: api.ca_pem.clone(),
-            bearer_token_file: api.token_file.clone(),
-        };
-        let reviewer = match cache {
-            Some(cache) => KubeTokenReviewer::new_with_cache(config, cache),
-            None => KubeTokenReviewer::new(config),
-        }
-        .unwrap();
+        let (node_ca, node_ca_key) = authority();
         let auth = AuthBoundary::new(
-            reviewer,
-            AllowedServiceAccount {
-                namespace: "gateway-system".into(),
-                service_account: "gateway".into(),
-            },
-            timeout,
-            capacity,
+            pool,
+            node_ca.pem().as_bytes(),
+            node_ca_key.serialize_pem().as_bytes(),
         )
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server_auth = auth.clone();
         let (shutdown, stopped) = oneshot::channel();
+        let server_auth = auth.clone();
         let task = tokio::spawn(async move {
             hiroute_management_rpc::serve_with_internal(
                 listener,
                 tls,
-                Duration::from_millis(25),
+                Duration::from_millis(20),
                 server_auth,
                 handlers,
-                hiroute_management_rpc::InternalServices::default(),
+                Default::default(),
                 async {
                     let _ = stopped.await;
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
         });
-        let ca_pem = certified.cert.pem();
-        let channel = Self::channel_at(address, &ca_pem).await;
-        let client = GatewayControlClient::new(channel.clone());
+        let node_key = KeyPair::generate().unwrap();
+        let (_, secret) = directory
+            .create_join_token(&WorkspaceId::parse(workspace.to_owned()).unwrap(), 60, 8)
+            .unwrap();
+        let channel = Self::channel_at(address, &ca_pem, None).await.unwrap();
+        let reply = NodeEnrollmentClient::new(channel)
+            .enroll(EnrollNodeRequest {
+                join_token: secret,
+                csr_der: csr(&node_key),
+                expected_workspace: workspace.into(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let identity = Identity::from_pem(&reply.certificate_pem, node_key.serialize_pem());
+        let channel = Self::channel_at(address, &ca_pem, Some(identity))
+            .await
+            .unwrap();
         Self {
-            client,
-            auth,
+            client: GatewayControlClient::new(channel),
             effects,
+            auth,
             address,
+            node_id: reply.node_id,
+            workspace: workspace.into(),
+            node_key,
+            node_certificate: reply.certificate_pem,
             ca_pem,
+            node_ca,
+            node_ca_key,
+            directory,
             shutdown: Some(shutdown),
             task,
             _files: files,
         }
     }
-
-    #[allow(dead_code)]
+    pub fn instance(&self) -> InstanceIdentity {
+        InstanceIdentity {
+            node_id: self.node_id.clone(),
+            process_epoch: "acceptance-process".into(),
+        }
+    }
+    pub fn identity(&self) -> Identity {
+        Identity::from_pem(&self.node_certificate, self.node_key.serialize_pem())
+    }
+    pub async fn channel(
+        &self,
+        identity: Option<Identity>,
+    ) -> Result<Channel, tonic::transport::Error> {
+        Self::channel_at(self.address, &self.ca_pem, identity).await
+    }
     pub async fn connect_via(
         &self,
         address: std::net::SocketAddr,
     ) -> GatewayControlClient<Channel> {
-        Self::connect_at(address, &self.ca_pem).await
+        GatewayControlClient::new(
+            Self::channel_at(address, &self.ca_pem, Some(self.identity()))
+                .await
+                .unwrap(),
+        )
     }
-
-    async fn connect_at(address: std::net::SocketAddr, ca: &str) -> GatewayControlClient<Channel> {
-        GatewayControlClient::new(Self::channel_at(address, ca).await)
-    }
-
-    async fn channel_at(address: std::net::SocketAddr, ca: &str) -> Channel {
+    pub async fn channel_at(
+        address: std::net::SocketAddr,
+        ca: &str,
+        identity: Option<Identity>,
+    ) -> Result<Channel, tonic::transport::Error> {
+        let mut tls = ClientTlsConfig::new()
+            .ca_certificate(TonicCertificate::from_pem(ca))
+            .domain_name("localhost");
+        if let Some(identity) = identity {
+            tls = tls.identity(identity)
+        }
         Endpoint::from_shared(format!("https://localhost:{}", address.port()))
             .unwrap()
-            .tls_config(
-                ClientTlsConfig::new()
-                    .ca_certificate(Certificate::from_pem(ca))
-                    .domain_name("localhost"),
-            )
+            .tls_config(tls)
             .unwrap()
-            .connect_timeout(Duration::from_secs(2))
+            .connect_timeout(Duration::from_secs(3))
             .connect()
             .await
-            .unwrap()
     }
-
+    pub async fn enroll(
+        &self,
+        token: &str,
+        key: &KeyPair,
+        expected: &str,
+    ) -> Result<NodeCertificate, Status> {
+        NodeEnrollmentClient::new(self.channel(None).await.unwrap())
+            .enroll(EnrollNodeRequest {
+                join_token: token.into(),
+                csr_der: csr(key),
+                expected_workspace: expected.into(),
+            })
+            .await
+            .map(|r| r.into_inner())
+    }
     pub async fn finish(mut self) {
         let _ = self.shutdown.take().unwrap().send(());
         tokio::time::timeout(Duration::from_secs(3), &mut self.task)
@@ -478,83 +340,43 @@ impl Harness {
             .unwrap();
     }
 }
-
 impl Drop for Harness {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
-
+pub fn rpc_request<T>(value: T) -> Request<T> {
+    Request::new(value)
+}
 pub fn instance() -> InstanceIdentity {
     InstanceIdentity {
-        namespace: "gateway-system".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-1".into(),
-        pod_uid: "pod-uid-1".into(),
-        process_epoch: "c3160a221b584daf83b9fcd50bfdc223".into(),
+        node_id: "0".repeat(64),
+        process_epoch: "acceptance-process".into(),
     }
 }
-
-pub fn authenticated<T>(body: T, token: &str, timeout: Option<Duration>) -> Request<T> {
-    let mut request = Request::new(body);
-    request
-        .metadata_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    if let Some(timeout) = timeout {
-        request.set_timeout(timeout);
-    }
-    request
-}
-
 pub async fn call(
     client: &mut GatewayControlClient<Channel>,
     report: bool,
-    token: &str,
     identity: Option<InstanceIdentity>,
-    timeout: Option<Duration>,
+    workspace: &str,
 ) -> Result<(), Status> {
     if report {
         client
-            .report_usage_batch(authenticated(
-                ReportUsageBatchRequest {
-                    instance: identity,
-                    batch_id: "batch".into(),
-                    ..Default::default()
-                },
-                token,
-                timeout,
-            ))
+            .report_usage_batch(ReportUsageBatchRequest {
+                instance: identity,
+                batch_id: "auth-batch".into(),
+                ..Default::default()
+            })
             .await
-            .map(|response| assert_eq!(response.into_inner().batch_id, "batch"))
+            .map(|_| ())
     } else {
         client
-            .sync_config(authenticated(
-                SyncConfigRequest {
-                    instance: identity,
-                    workspace_id: "workspace".into(),
-                    ..Default::default()
-                },
-                token,
-                timeout,
-            ))
-            .await
-            .map(|response| {
-                let version = response
-                    .into_inner()
-                    .target_version
-                    .expect("reviewed configuration");
-                assert_eq!(version.workspace_id, "workspace");
-                assert_eq!(version.bundle_revision, 41);
+            .sync_config(SyncConfigRequest {
+                instance: identity,
+                workspace_id: workspace.into(),
+                ..Default::default()
             })
+            .await
+            .map(|_| ())
     }
-}
-
-pub async fn wait_for(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !condition() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("condition reached within two seconds");
 }

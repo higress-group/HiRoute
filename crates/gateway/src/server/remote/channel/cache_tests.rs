@@ -1,130 +1,185 @@
 use super::*;
-
 use std::sync::atomic::{AtomicU64, Ordering};
-
-struct Credentials(PathBuf);
-
-impl Credentials {
-    async fn new() -> (Self, ManagementChannel) {
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = Self(std::env::temp_dir().join(format!(
-            "hiroute-channel-cache-{}-{}",
+        let p = std::env::temp_dir().join(format!(
+            "hiroute-node-{}-{}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        )));
-        std::fs::create_dir_all(&directory.0).unwrap();
-        let ca = include_bytes!("fixtures/root.pem");
-        std::fs::write(directory.0.join("ca.pem"), ca).unwrap();
-        std::fs::write(directory.0.join("token"), "projected-v1\n").unwrap();
-        let management = ManagementChannel::new(
-            "https://management.ns.svc".parse().unwrap(),
-            directory.0.join("ca.pem"),
-            directory.0.join("token"),
-            Duration::from_secs(2),
-        )
-        .unwrap();
-        // A lazy channel exercises credential preparation without opening sockets.
-        *management.inner.connection.write().await = Some(TrustedConnection {
-            ca_bundle: ca.to_vec(),
-            channel: Endpoint::from_static("http://management.test").connect_lazy(),
-            ca_stamp: None,
-            token: None,
-        });
-        (directory, management)
-    }
-
-    fn replace(&self, name: &str, contents: &[u8]) {
-        let replacement = self.0.join("replacement");
-        std::fs::write(&replacement, contents).unwrap();
-        std::fs::rename(replacement, self.0.join(name)).unwrap();
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Self(p)
     }
 }
-
-impl Drop for Credentials {
+impl Drop for Directory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-async fn authorization(management: &ManagementChannel) -> String {
-    let (_, request) = management.prepare_rpc(()).await.unwrap();
-    request
-        .metadata()
-        .get("authorization")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .into()
+#[tokio::test]
+async fn registration_token_is_bounded_and_never_becomes_bearer_metadata() {
+    let directory = Directory::new();
+    let path = directory.0.join("join.token");
+    std::fs::write(&path, "secret-token\n").unwrap();
+    assert_eq!(
+        read_join_token(&path).await.unwrap().as_str(),
+        "secret-token"
+    );
+    for invalid in ["", "a b", "line\nbreak", "非ASCII"] {
+        std::fs::write(&path, invalid).unwrap();
+        assert!(read_join_token(&path).await.is_err());
+    }
+    std::fs::write(&path, vec![b'a'; 4097]).unwrap();
+    assert!(read_join_token(&path).await.is_err());
+    let channel = ManagementChannel::new(
+        "https://localhost".parse().unwrap(),
+        "ca".into(),
+        path,
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(!channel.request(()).metadata().contains_key("authorization"));
+}
+
+#[test]
+fn fixed_identity_is_private_origin_bound_and_exclusively_owned() {
+    let directory = Directory::new();
+    let path = directory.0.join("identity");
+    let channel = ManagementChannel::new(
+        "https://management.test".parse().unwrap(),
+        "ca".into(),
+        "join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .with_identity_directory(path.clone())
+    .unwrap();
+    assert!(matches!(
+        IdentityDirectory::open(&path),
+        Err(ManagementChannelError::IdentityInUse)
+    ));
+    let first = channel.load_identity().unwrap();
+    channel.persist(&first).unwrap();
+    let second = channel.load_identity().unwrap();
+    assert_eq!(first.key.node_id, second.key.node_id);
+    assert!(second.workspace.is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(path.join("node.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+    drop(channel);
+    let another = ManagementChannel::new(
+        "https://other.test".parse().unwrap(),
+        "ca".into(),
+        "join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .with_identity_directory(path)
+    .unwrap();
+    assert!(matches!(
+        another.load_identity(),
+        Err(ManagementChannelError::IdentityInvalid)
+    ));
+}
+
+#[test]
+fn malformed_saved_identity_is_preserved_and_never_registers_over_it() {
+    let directory = Directory::new();
+    let path = directory.0.join("identity");
+    let channel = ManagementChannel::new(
+        "https://management.test".parse().unwrap(),
+        "ca".into(),
+        "join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .with_identity_directory(path.clone())
+    .unwrap();
+    hiroute_platform::durable::write_private_new(&path.join("node.json"), b"damaged").unwrap();
+    assert!(channel.load_identity().is_err());
+    assert_eq!(std::fs::read(path.join("node.json")).unwrap(), b"damaged");
 }
 
 #[tokio::test]
-async fn unchanged_credentials_reuse_bytes_and_allow_concurrent_readers() {
-    let (_directory, management) = Credentials::new().await;
-    assert_eq!(authorization(&management).await, "Bearer projected-v1");
-    let connection = management.inner.connection.read().await;
-    let bytes = connection
-        .as_ref()
-        .unwrap()
-        .token
-        .as_ref()
-        .unwrap()
-        .bytes
-        .clone();
-    // Holding another reader must not prevent a cache hit from completing.
-    assert_eq!(authorization(&management).await, "Bearer projected-v1");
-    drop(connection);
-    let connection = management.inner.connection.read().await;
-    assert!(Arc::ptr_eq(
-        &bytes,
-        &connection.as_ref().unwrap().token.as_ref().unwrap().bytes,
+async fn an_expired_identity_stops_readiness_and_cannot_fall_back_to_registration() {
+    let directory = Directory::new();
+    let ca = directory.0.join("ca.pem");
+    std::fs::write(&ca, include_bytes!("fixtures/root.pem")).unwrap();
+    let channel = ManagementChannel::new(
+        "https://management.test".parse().unwrap(),
+        ca,
+        "absent-token".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let mut node = channel.load_identity().unwrap();
+    node.workspace = Some(WorkspaceId::parse("team/a").unwrap());
+    node.expires_at_ms = now_ms() - 1;
+    let ready = channel.readiness(&node.key.node_id, "team/a");
+    *channel.inner.state.write().await = Some(node);
+    assert!(!ready.valid());
+    assert!(matches!(
+        channel.prepare_rpc(()).await,
+        Err(ManagementChannelError::Expired)
+    ));
+    assert!(matches!(
+        channel.initialize(None).await,
+        Err(ManagementChannelError::Expired)
     ));
 }
 
-#[tokio::test]
-async fn detects_same_size_overwrites_atomic_replacements_and_invalid_credentials() {
-    let (directory, management) = Credentials::new().await;
-    assert_eq!(authorization(&management).await, "Bearer projected-v1");
-    std::fs::write(directory.0.join("token"), "projected-v2\n").unwrap();
-    assert_eq!(authorization(&management).await, "Bearer projected-v2");
-    directory.replace("token", b"projected-v3\n");
-    assert_eq!(authorization(&management).await, "Bearer projected-v3");
-
-    // Identical roots at a new inode preserve the already established channel.
-    directory.replace("ca.pem", include_bytes!("fixtures/root.pem"));
-    assert_eq!(authorization(&management).await, "Bearer projected-v3");
-    directory.replace("token", b"invalid token");
-    assert!(matches!(
-        management.prepare_rpc(()).await,
-        Err(ManagementChannelError::TokenInvalid),
-    ));
-    directory.replace("token", b"projected-v4\n");
-    assert_eq!(authorization(&management).await, "Bearer projected-v4");
-    directory.replace("ca.pem", b"damaged roots");
-    assert!(matches!(
-        management.prepare_rpc(()).await,
-        Err(ManagementChannelError::TrustBundleInvalid),
-    ));
-    assert!(management.inner.connection.read().await.is_none());
+#[test]
+fn business_rejections_do_not_revoke_the_node_and_renewal_cannot_restore_revocation() {
+    let channel = ManagementChannel::new(
+        "https://management.test".parse().unwrap(),
+        "ca".into(),
+        "join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let ready = channel.readiness(&"a".repeat(64), "enterprise/test");
+    channel.accept_lifetime(now_ms() + 60_000);
+    assert!(ready.valid());
+    channel.observe_status(&tonic::Status::permission_denied("capture policy denied"));
+    assert!(ready.valid());
+    channel.observe_status(&tonic::Status::invalid_argument("invalid batch"));
+    assert!(ready.valid());
+    let mut revoked = tonic::Status::permission_denied("node revoked");
+    revoked
+        .metadata_mut()
+        .insert("hiroute-node-revoked", "1".parse().unwrap());
+    channel.observe_status(&revoked);
+    channel.accept_lifetime(now_ms() + 60_000);
+    assert!(!ready.valid(), "a racing renewal must not undo revocation");
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn projected_symlink_rotation_is_visible_on_the_next_call() {
-    use std::os::unix::fs::symlink;
-
-    let (directory, management) = Credentials::new().await;
-    std::fs::write(directory.0.join("token-v1"), "projected-v1\n").unwrap();
-    std::fs::write(directory.0.join("token-v2"), "projected-v2\n").unwrap();
-    std::fs::remove_file(directory.0.join("token")).unwrap();
-    symlink("token-v1", directory.0.join("token")).unwrap();
-    assert_eq!(authorization(&management).await, "Bearer projected-v1");
-    symlink("token-v2", directory.0.join("next-token")).unwrap();
-    std::fs::rename(directory.0.join("next-token"), directory.0.join("token")).unwrap();
-    assert_eq!(authorization(&management).await, "Bearer projected-v2");
-    std::fs::remove_file(directory.0.join("ca.pem")).unwrap();
-    assert!(matches!(
-        management.prepare_rpc(()).await,
-        Err(ManagementChannelError::TrustBundleRead),
-    ));
-    assert!(management.inner.connection.read().await.is_none());
+#[test]
+fn monotonic_certificate_deadline_cannot_be_extended_by_wall_clock_rollback() {
+    let channel = ManagementChannel::new(
+        "https://management.test".parse().unwrap(),
+        "ca".into(),
+        "join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let ready = channel.readiness(&"a".repeat(64), "enterprise/test");
+    channel.accept_lifetime(now_ms() + 60_000);
+    assert!(ready.valid());
+    channel
+        .inner
+        .valid_until_elapsed_ms
+        .store(0, Ordering::Release);
+    assert!(!ready.valid());
 }

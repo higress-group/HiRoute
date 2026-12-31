@@ -1,19 +1,43 @@
 syntax = "proto3";
 package hiroute.control.v1;
 
-// Both unary RPCs require TLS and Authorization: Bearer <projected SA token>.
+// Enroll uses server-authenticated TLS and a bounded join grant. Renew and
+// every business RPC require a verified client certificate and an active node.
+service NodeEnrollment {
+  rpc Enroll(EnrollNodeRequest) returns (NodeCertificate);
+  rpc Renew(RenewNodeRequest) returns (NodeCertificate);
+}
+
+message EnrollNodeRequest {
+  string join_token = 1;
+  bytes csr_der = 2;
+  // Optional assertion only. Management derives the workspace from the grant.
+  string expected_workspace = 3;
+}
+
+message RenewNodeRequest {
+  bytes csr_der = 1;
+}
+
+message NodeCertificate {
+  string node_id = 1;
+  string workspace_id = 2;
+  string certificate_pem = 3;
+  uint64 expires_at_ms = 4;
+}
+
 service GatewayControl {
   rpc SyncConfig(SyncConfigRequest) returns (SyncConfigResponse);
   rpc ReportUsageBatch(ReportUsageBatchRequest) returns (ReportUsageBatchResponse);
 }
 
 message InstanceIdentity {
-  string namespace = 1;
-  string service_account = 2;
-  string pod_name = 3;
-  string pod_uid = 4;
-  // Fresh random identity on EVERY process start, including within one Pod UID.
+  reserved 1 to 4;
+  reserved "namespace", "service_account", "pod_name", "pod_uid";
+  // Fresh random identity on every process start, including a fixed host restart.
   string process_epoch = 5;
+  // Lowercase hex SHA-256 of the authenticated node's SubjectPublicKeyInfo.
+  string node_id = 6;
 }
 
 message BundleVersion {

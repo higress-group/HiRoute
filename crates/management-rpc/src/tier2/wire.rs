@@ -29,7 +29,7 @@ impl GatewayTier2 for Tier2Rpc {
         request: Request<Tier2Announcement>,
     ) -> Result<Response<Tier2AnnouncementReceipt>, Status> {
         let deadline =
-            crate::auth::review_deadline(&request, self.receiver.limits.timeout)?.into_std();
+            crate::auth::rpc_deadline(&request, self.receiver.limits.timeout)?.into_std();
         let caller = self
             .auth
             .check(&request, request.get_ref().instance.as_ref())
@@ -57,7 +57,7 @@ impl GatewayTier2 for Tier2Rpc {
         request: Request<Tier2Batch>,
     ) -> Result<Response<Tier2BatchReceipt>, Status> {
         let deadline =
-            crate::auth::review_deadline(&request, self.receiver.limits.timeout)?.into_std();
+            crate::auth::rpc_deadline(&request, self.receiver.limits.timeout)?.into_std();
         let caller = self
             .auth
             .check(&request, request.get_ref().instance.as_ref())

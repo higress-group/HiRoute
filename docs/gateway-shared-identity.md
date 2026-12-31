@@ -64,8 +64,13 @@ Redis client, TLS/ACL and script-failure behavior.
 
 ## Evidence boundary
 
-The ordinary Gateway CLI remains configuration-empty until the T10 authenticated
-client is wired. Explicit `e2e-test-control` builds can emit redacted identity
+The original T24 implementation left the ordinary Gateway CLI configuration-empty
+until the authenticated client was wired. Current remote deployments enroll each
+node with a scoped join credential, then use its client certificate for configuration
+and usage RPCs. The registered node, workspace and process epoch identify that
+control-plane connection. The Agent/session identities described here remain the
+request-level continuity boundary. See [node enrollment](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)
+for the current startup path. Explicit `e2e-test-control` builds can emit redacted identity
 receipts with `HIROUTE_E2E_ENTERPRISE_IDENTITY_RECEIPTS=1`. Receipts contain derived
 IDs, key epochs and read/write status only. They are a local acceptance seam,
 not a supported administration API, configuration cache or secret export.
@@ -74,7 +79,10 @@ Unit and two-real-Gateway acceptance cover header-only/body-only identity,
 independent instances, absent identity, key-only rollover, previous-key expiry,
 read ordering, stale write rejection and forbidden same-epoch key rebinding.
 Disk/log scans exclude snapshots and raw key material. Redis Store continuation,
-TokenReview, certificate rotation, PVC takeover and PG billing keep their own gates.
+node enrollment, certificate rotation and revocation, deployment drain and PG
+billing keep their own gates. Earlier TokenReview/SA acceptance records describe
+the retired deployment identity and do not establish current node-certificate
+acceptance.
 
 ## Canonical shared fingerprints (T25 primitive)
 

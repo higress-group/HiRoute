@@ -49,6 +49,11 @@ pub(super) fn management_services(
             "sync interval must be positive".into(),
         ));
     }
+    runtime.set_node_readiness(
+        options
+            .channel
+            .readiness(&options.instance.node_id, options.workspace.as_str()),
+    );
     let rpc_budget = options.channel.sync_timeout_budget();
     let client = SyncConfigClient::new(
         options.channel,

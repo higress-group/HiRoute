@@ -67,10 +67,7 @@ fn client() -> (SyncConfigClient, Arc<Mirrors>) {
         installer,
         WorkspaceId::default(),
         InstanceIdentity {
-            namespace: "default".into(),
-            service_account: "gateway".into(),
-            pod_name: "gateway-1".into(),
-            pod_uid: "pod-uid-1".into(),
+            node_id: "a".repeat(64),
             process_epoch: "caller-supplied-epoch".into(),
         },
         mirrors.clone(),

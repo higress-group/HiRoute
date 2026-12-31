@@ -301,8 +301,9 @@ This path provisions a fresh cluster; it performs no Local data import or recove
 ## Tier 1 observation batches
 
 Management bootstrap installs the Tier 1 schema using the migration identity.
-The receiver validates the authenticated workload and PG-confirmed live process
-before `commit_direct_tier1_batch`. Direct delivery uses content-addressed immutable
+The receiver validates the authenticated node certificate and its live process.
+`commit_direct_tier1_batch` holds the PG process-session fence through the commit,
+so a replaced process cannot resume reporting under its retired epoch. Direct delivery uses content-addressed immutable
 batches; each original UsageRecord retains its producer epoch, sequence, event ID
 and request-pinned BundleVersion.
 
@@ -710,17 +711,21 @@ starting the matching Management binary:
 hiroute-management-db --config /run/management-pg/migration.json bootstrap-observation --runtime-role hiroute_runtime
 ```
 
-This entry installs the workspace directory and active ServiceAccount binding
-index through `bootstrap-gateway-sync`, then installs the observation and deletion
-layouts. It preserves directory rows on repeated execution. The runtime role keeps
-SELECT, INSERT and UPDATE on the directory and cannot DELETE either table.
+This entry installs the workspace directory, node join grants and enrolled node
+records through `bootstrap-gateway-sync`, then installs the observation and deletion
+layouts. Repeated execution preserves existing workspaces, grants and nodes. The
+runtime role keeps SELECT, INSERT and UPDATE on those three tables and cannot
+DELETE their rows. If an earlier database retains `enterprise_workspace_workloads`,
+its historical ServiceAccount binding rows remain stored while the migration
+revokes all runtime access to that retired table. A fresh installation does not
+create it. Enrolled node certificates provide current control-plane authority.
 
 Retained enterprise development databases can have the old required `claim_uid`
 column in `observation_tier2_grant`. The observation migration preserves the column,
 its constraints and all existing values. A migration-owned trigger fills this
 column only when a current Direct writer omits it. Active Direct grants use their
 own authorization ID, and retired Direct grants copy the original claim only from
-the same workspace, epoch, channel and exact workload. Explicit historical claims
+the same workspace, epoch, channel and exact stored identity. Explicit historical claims
 keep their original value. Other missing claims still fail the NOT NULL constraint.
 Fresh databases have no historical column and need no trigger. The migration also
 adopts the helper installed by the earlier validation-cluster upgrade. An unexpected

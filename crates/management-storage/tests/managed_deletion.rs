@@ -19,6 +19,9 @@ use hiroute_management_storage::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+const NODE_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const NODE_B: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
 struct Case {
     fixture: common::Fixture,
     pool: PgPool,
@@ -83,10 +86,11 @@ fn request(case: &Case, pod: &str, process: &str) -> v1::SyncConfigRequest {
     v1::SyncConfigRequest {
         workspace_id: case.workspace.to_string(),
         instance: Some(v1::InstanceIdentity {
-            namespace: "gateway-system".into(),
-            service_account: "gateway".into(),
-            pod_name: format!("gateway-{pod}"),
-            pod_uid: format!("uid-{pod}"),
+            node_id: if pod == "a" {
+                NODE_A.into()
+            } else {
+                NODE_B.into()
+            },
             process_epoch: process.into(),
         }),
         ..Default::default()
@@ -349,10 +353,10 @@ async fn sync_ack_clears_only_issued_exact_process_and_restart_does_not_retire_o
     let mut a = request(&case, "a", "process-a");
     let b = request(&case, "b", "process-b");
     case.snapshots
-        .sync_reply(&a, "uid-a", 1100, 10000, 32)
+        .sync_reply(&a, NODE_A, 1100, 10000, 32)
         .unwrap();
     case.snapshots
-        .sync_reply(&b, "uid-b", 1100, 10000, 32)
+        .sync_reply(&b, NODE_B, 1100, 10000, 32)
         .unwrap();
     let session = "observation-session-ack";
     seed(&case, "request-ack", session).await;
@@ -373,22 +377,22 @@ async fn sync_ack_clears_only_issued_exact_process_and_restart_does_not_retire_o
     });
     assert!(
         case.snapshots
-            .sync_reply(&unissued, "uid-a", 2100, 10000, 32)
+            .sync_reply(&unissued, NODE_A, 2100, 10000, 32)
             .is_err()
     );
     let page = case
         .snapshots
-        .sync_reply(&a, "uid-a", 2100, 10000, 32)
+        .sync_reply(&a, NODE_A, 2100, 10000, 32)
         .unwrap()
         .deletions
         .unwrap();
     a.deletion_cursor = page.next.clone();
     a.cleared_through = page.next;
     case.snapshots
-        .sync_reply(&a, "uid-a", 2200, 10000, 32)
+        .sync_reply(&a, NODE_A, 2200, 10000, 32)
         .unwrap();
     case.snapshots
-        .sync_reply(&a, "uid-a", 2300, 10000, 32)
+        .sync_reply(&a, NODE_A, 2300, 10000, 32)
         .unwrap();
     assert_eq!(
         case.store
@@ -401,18 +405,18 @@ async fn sync_ack_clears_only_issued_exact_process_and_restart_does_not_retire_o
     let mut restarted = request(&case, "b", "process-b-new");
     let page = case
         .snapshots
-        .sync_reply(&restarted, "uid-b", 2400, 10000, 32)
+        .sync_reply(&restarted, NODE_B, 2400, 10000, 32)
         .unwrap()
         .deletions
         .unwrap();
     restarted.deletion_cursor = page.next.clone();
     restarted.cleared_through = page.next;
     case.snapshots
-        .sync_reply(&restarted, "uid-b", 2500, 10000, 32)
+        .sync_reply(&restarted, NODE_B, 2500, 10000, 32)
         .unwrap();
     assert!(
         case.snapshots
-            .sync_reply(&b, "uid-b", 2600, 10000, 32)
+            .sync_reply(&b, NODE_B, 2600, 10000, 32)
             .is_err()
     );
     let pending = case

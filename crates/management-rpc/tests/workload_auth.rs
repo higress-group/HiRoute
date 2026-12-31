@@ -1,548 +1,376 @@
+//! Real TLS, certificate issuance and current PostgreSQL node authorization.
 #![cfg(unix)]
-
 mod support;
 
-use std::time::{Duration, Instant};
+use hiroute_control_protocol::v1::{
+    EnrollNodeRequest, RenewNodeRequest, SyncConfigRequest,
+    gateway_control_client::GatewayControlClient, node_enrollment_client::NodeEnrollmentClient,
+};
+use hiroute_domain::WorkspaceId;
+use rcgen::KeyPair;
+use std::time::{SystemTime, UNIX_EPOCH};
+use support::{Harness, call, csr, fixture_pool, node_id, signed_node};
+use tonic::{Code, Request, transport::Identity};
 
-use hiroute_control_protocol::v1::{ReportUsageBatchRequest, SyncConfigRequest};
-use support::{ApiFixture, Harness, SLOW_DELAY, call, instance, wait_for};
-use tonic::{Code, Request};
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn both_tls_rpcs_review_every_call_and_reject_without_business_effects() {
-    let api = ApiFixture::start().await;
-    let mut harness = Harness::start(&api, Duration::from_secs(1)).await;
-
-    for report in [false, true] {
-        let rpc = if report {
-            "ReportUsageBatch"
-        } else {
-            "SyncConfig"
-        };
-        let initial_effects = harness.effects.snapshot();
-        let baseline = initial_effects.instance_updates;
-        for (token, expected) in [
-            ("invalid-issuer", Code::Unauthenticated),
-            ("expired", Code::Unauthenticated),
-            ("invalid-audience", Code::Unauthenticated),
-            ("wrong-returned-audience", Code::Unauthenticated),
-            ("wrong-sa", Code::PermissionDenied),
-            ("missing-uid", Code::Unauthenticated),
-            ("multiple-uids", Code::Unauthenticated),
-            ("wrong-uid", Code::PermissionDenied),
-            ("wrong-pod", Code::PermissionDenied),
-            ("api-error", Code::Unavailable),
-        ] {
-            let reviewed = api.count(token).entered;
-            let status = call(&mut harness.client, report, token, Some(instance()), None)
-                .await
-                .unwrap_err();
-            assert_eq!(status.code(), expected, "{rpc} {token}");
-            assert_eq!(
-                harness.effects.snapshot(),
-                initial_effects,
-                "{rpc} {token} effects"
-            );
-            assert_eq!(harness.auth.in_flight(), 0);
-            assert_eq!(api.count(token).entered, reviewed + 1);
-            assert!(!status.message().contains("management-review-credential"));
-            assert!(!status.message().contains(token));
-            println!(
-                "receipt rpc={rpc} case={token} code={:?} configuration_disclosures=0 instance_updates=0 accounting_writes=0 in_flight=0",
-                status.code()
-            );
-        }
-        for field in ["namespace", "service_account", "pod_name", "pod_uid"] {
-            let mut claimed = instance();
-            match field {
-                "namespace" => claimed.namespace = "other".into(),
-                "service_account" => claimed.service_account = "other".into(),
-                "pod_name" => claimed.pod_name = "other".into(),
-                "pod_uid" => claimed.pod_uid = "other".into(),
-                _ => unreachable!(),
-            }
-            let status = call(&mut harness.client, report, "valid", Some(claimed), None)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                status.code(),
-                Code::PermissionDenied,
-                "{rpc} claimed {field}"
-            );
-            assert_eq!(harness.effects.count(), baseline);
-            println!(
-                "receipt rpc={rpc} case=claimed-{field} code={:?} business_effects=0",
-                status.code()
-            );
-        }
-        let status = call(&mut harness.client, report, "valid", None, None)
-            .await
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Unauthenticated);
-        assert_eq!(harness.effects.count(), baseline);
-
-        let status = if report {
-            harness
-                .client
-                .report_usage_batch(Request::new(ReportUsageBatchRequest {
-                    instance: Some(instance()),
-                    ..Default::default()
-                }))
-                .await
-                .err()
-                .unwrap()
-        } else {
-            harness
-                .client
-                .sync_config(Request::new(SyncConfigRequest {
-                    instance: Some(instance()),
-                    ..Default::default()
-                }))
-                .await
-                .err()
-                .unwrap()
-        };
-        assert_eq!(status.code(), Code::Unauthenticated);
-        assert_eq!(harness.effects.count(), baseline);
-
-        let reviewed = api.count("valid").entered;
-        assert_eq!(harness.effects.snapshot(), initial_effects);
-        for _ in 0..2 {
-            call(&mut harness.client, report, "valid", Some(instance()), None)
-                .await
-                .unwrap();
-        }
-        assert_eq!(api.count("valid").entered, reviewed + 2);
-        let after = harness.effects.snapshot();
-        assert_eq!(after.instance_updates, baseline + 2);
-        assert_eq!(
-            after.configuration_reads,
-            initial_effects.configuration_reads + if report { 0 } else { 2 }
-        );
-        assert_eq!(
-            after.accounting_writes,
-            initial_effects.accounting_writes + if report { 2 } else { 0 }
-        );
-        println!("side_effect_query rpc={rpc} before={initial_effects:?} after={after:?}");
-        println!(
-            "receipt rpc={rpc} case=valid repeated_calls=2 token_reviews=2 business_dispatches=2"
-        );
-    }
-
-    api.rotate_management_credential();
-    for report in [false, true] {
-        call(&mut harness.client, report, "valid", Some(instance()), None)
-            .await
-            .unwrap();
-    }
-    println!("receipt case=management-token-rotation both_rpcs=success");
-
-    api.stop();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let baseline = harness.effects.count();
-    for report in [false, true] {
-        let status = call(&mut harness.client, report, "valid", Some(instance()), None)
-            .await
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Unavailable);
-        assert_eq!(harness.effects.count(), baseline);
-        println!(
-            "receipt report={report} case=api-unreachable code={:?} business_effects=0",
-            status.code()
-        );
-    }
-    harness.finish().await;
+fn workspace() -> String {
+    format!(
+        "auth-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn apiserver_timeout_releases_in_flight_and_late_results_have_no_effect() {
-    let api = ApiFixture::start().await;
-    let mut harness = Harness::start(&api, Duration::from_millis(120)).await;
-    for report in [false, true] {
-        let baseline = harness.effects.count();
-        let started = Instant::now();
-        let status = call(
-            &mut harness.client,
-            report,
-            "slow-configured",
-            Some(instance()),
-            None,
-        )
-        .await
-        .unwrap_err();
-        let elapsed = started.elapsed();
-        assert_eq!(status.code(), Code::DeadlineExceeded);
-        assert!(elapsed >= Duration::from_millis(90), "{elapsed:?}");
-        assert!(elapsed < SLOW_DELAY, "{elapsed:?}");
-        wait_for(|| harness.auth.in_flight() == 0).await;
-        assert_eq!(harness.effects.count(), baseline);
-        call(&mut harness.client, report, "valid", Some(instance()), None)
-            .await
-            .unwrap();
-        assert_eq!(harness.effects.count(), baseline + 1);
-        tokio::time::sleep(SLOW_DELAY).await;
-        assert_eq!(harness.effects.count(), baseline + 1);
-        println!(
-            "receipt report={report} case=apiserver-slow wait_ms={} configured_limit_ms=120 in_flight=0 late_business_effects=0 subsequent_valid=success api_cancelled={}",
-            elapsed.as_millis(),
-            api.count("slow-configured").cancelled
-        );
-    }
-    assert_eq!(api.count("slow-configured").entered, 2);
-    assert_eq!(api.count("slow-configured").cancelled, 2);
-    assert_eq!(api.count("slow-configured").finished, 0);
-
-    let baseline = harness.effects.count();
-    let status = call(
-        &mut harness.client,
-        false,
-        "slow-late",
-        Some(instance()),
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(status.code(), Code::DeadlineExceeded);
-    wait_for(|| harness.auth.in_flight() == 0).await;
-    wait_for(|| api.count("slow-late").finished == 1).await;
-    assert_eq!(harness.effects.count(), baseline);
-    call(&mut harness.client, false, "valid", Some(instance()), None)
-        .await
-        .unwrap();
-    println!(
-        "receipt case=late-grant attempted_grants=1 business_effects=0 in_flight=0 subsequent_valid=success"
+#[ignore = "requires an exclusive owned PostgreSQL fixture"]
+async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity() {
+    let pool = fixture_pool().await;
+    let ws = workspace();
+    let mut h = Harness::start(pool, &ws).await;
+    let (stranger_ca, stranger_ca_key) = support::authority();
+    let stranger_key = KeyPair::generate().unwrap();
+    let stranger_id = node_id(&stranger_key);
+    let stranger_cert = signed_node(
+        &stranger_key,
+        &stranger_ca,
+        &stranger_ca_key,
+        &stranger_id,
+        300,
     );
-    harness.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn inbound_deadline_and_caller_cancel_release_review_and_allow_follow_up() {
-    let api = ApiFixture::start().await;
-    let mut harness = Harness::start(&api, Duration::from_secs(2)).await;
+    let unregistered_key = KeyPair::generate().unwrap();
+    let unregistered_id = node_id(&unregistered_key);
+    let unregistered_cert = signed_node(
+        &unregistered_key,
+        &h.node_ca,
+        &h.node_ca_key,
+        &unregistered_id,
+        300,
+    );
+    let forged_cert = signed_node(
+        &unregistered_key,
+        &h.node_ca,
+        &h.node_ca_key,
+        &h.node_id,
+        300,
+    );
+    let expired_cert = signed_node(&h.node_key, &h.node_ca, &h.node_ca_key, &h.node_id, -1);
     for report in [false, true] {
-        let baseline = harness.effects.count();
-        let started = Instant::now();
-        let status = call(
-            &mut harness.client,
-            report,
-            "slow-deadline",
-            Some(instance()),
-            Some(Duration::from_millis(70)),
-        )
-        .await
-        .unwrap_err();
-        let elapsed = started.elapsed();
-        assert!(matches!(
-            status.code(),
-            Code::DeadlineExceeded | Code::Cancelled
-        ));
-        assert!(elapsed < SLOW_DELAY, "{elapsed:?}");
-        wait_for(|| harness.auth.in_flight() == 0).await;
-        assert_eq!(harness.effects.count(), baseline);
-        call(&mut harness.client, report, "valid", Some(instance()), None)
-            .await
-            .unwrap();
-        assert_eq!(harness.effects.count(), baseline + 1);
-        println!(
-            "receipt report={report} case=inbound-deadline wait_ms={} inbound_limit_ms=70 configured_limit_ms=2000 in_flight=0 business_effects=0 subsequent_valid=success",
-            elapsed.as_millis()
-        );
-
-        let baseline = harness.effects.count();
-        let previous = api.count("slow-cancel").entered;
-        let mut client = harness.client.clone();
-        let pending = tokio::spawn(async move {
-            call(&mut client, report, "slow-cancel", Some(instance()), None).await
-        });
-        wait_for(|| api.count("slow-cancel").entered == previous + 1).await;
-        assert_eq!(harness.auth.in_flight(), 1);
-        let started = Instant::now();
-        pending.abort();
-        assert!(pending.await.unwrap_err().is_cancelled());
-        wait_for(|| harness.auth.in_flight() == 0).await;
-        let elapsed = started.elapsed();
-        assert!(elapsed < SLOW_DELAY, "{elapsed:?}");
-        assert_eq!(harness.effects.count(), baseline);
-        call(&mut harness.client, report, "valid", Some(instance()), None)
-            .await
-            .unwrap();
-        assert_eq!(harness.effects.count(), baseline + 1);
-        tokio::time::sleep(SLOW_DELAY).await;
-        assert_eq!(harness.effects.count(), baseline + 1);
-        println!(
-            "receipt report={report} case=caller-cancel drain_ms={} in_flight=0 late_business_effects=0 subsequent_valid=success",
-            elapsed.as_millis()
-        );
-    }
-    for token in ["slow-deadline", "slow-cancel"] {
-        wait_for(|| api.count(token).cancelled == 2).await;
-        assert_eq!(api.count(token).entered, 2);
-        assert_eq!(api.count(token).finished, 0);
-    }
-    harness.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn positive_review_cache_reuses_pod_identity_but_not_denials_or_changed_scope() {
-    let api = ApiFixture::start().await;
-    let mut harness = Harness::start_with_cache(
-        &api,
-        hiroute_management_rpc::KubeReviewCacheConfig {
-            bearer_refresh_ms: 0,
-            ..Default::default()
-        },
-    )
-    .await;
-    call(&mut harness.client, false, "valid", Some(instance()), None)
-        .await
-        .unwrap();
-    call(&mut harness.client, true, "valid", Some(instance()), None)
-        .await
-        .unwrap();
-    assert_eq!(api.count("valid").entered, 1);
-    let mut changed = instance();
-    changed.process_epoch = "next-process".into();
-    call(&mut harness.client, false, "valid", Some(changed), None)
-        .await
-        .unwrap();
-    assert_eq!(api.count("valid").entered, 1);
-    for _ in 0..2 {
-        let mut changed = instance();
-        changed.pod_uid = "other-uid".into();
+        let baseline = h.effects.snapshot();
+        let mut anonymous = GatewayControlClient::new(h.channel(None).await.unwrap());
         assert_eq!(
-            call(&mut harness.client, false, "valid", Some(changed), None)
+            call(&mut anonymous, report, Some(h.instance()), &ws)
                 .await
-                .unwrap_err()
+                .err()
+                .expect("request must be rejected")
+                .code(),
+            Code::Unauthenticated
+        );
+        let mut bearer_request = Request::new(SyncConfigRequest {
+            instance: Some(h.instance()),
+            workspace_id: ws.clone(),
+            ..Default::default()
+        });
+        bearer_request.metadata_mut().insert(
+            "authorization",
+            "Bearer synthetic-unused-token".parse().unwrap(),
+        );
+        assert_eq!(
+            anonymous
+                .sync_config(bearer_request)
+                .await
+                .err()
+                .expect("request must be rejected")
+                .code(),
+            Code::Unauthenticated
+        );
+        let mut claimed = h.instance();
+        claimed.node_id = "f".repeat(64);
+        assert_eq!(
+            call(&mut h.client, report, Some(claimed), &ws)
+                .await
+                .err()
+                .expect("request must be rejected")
                 .code(),
             Code::PermissionDenied
         );
         assert_eq!(
-            call(
-                &mut harness.client,
-                false,
-                "expired",
-                Some(instance()),
-                None
-            )
-            .await
-            .unwrap_err()
-            .code(),
-            Code::Unauthenticated
+            call(&mut h.client, report, None, &ws)
+                .await
+                .err()
+                .expect("request must be rejected")
+                .code(),
+            Code::PermissionDenied
         );
-    }
-    assert_eq!(api.count("valid").entered, 3);
-    assert_eq!(api.count("expired").entered, 2);
-    let effects = harness.effects.count();
-    assert!(matches!(
-        call(
-            &mut harness.client,
-            false,
-            "valid",
-            Some(instance()),
-            Some(Duration::ZERO)
-        )
-        .await
-        .unwrap_err()
-        .code(),
-        Code::DeadlineExceeded | Code::Cancelled
-    ));
-    assert_eq!(harness.effects.count(), effects);
-    harness.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn expired_same_identity_reviews_share_one_call_without_occupying_other_permits() {
-    let api = ApiFixture::start().await;
-    let gate = api.hold("flight-valid");
-    let mut harness = Harness::start_with_cache_and_capacity(
-        &api,
-        hiroute_management_rpc::KubeReviewCacheConfig {
-            positive_ttl_ms: 500,
-            ..Default::default()
-        },
-        2,
-    )
-    .await;
-    gate.add_permits(1);
-    call(
-        &mut harness.client,
-        false,
-        "flight-valid",
-        Some(instance()),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(api.count("flight-valid").entered, 1);
-    tokio::time::sleep(Duration::from_millis(550)).await;
-
-    let mut calls = Vec::new();
-    for index in 0..16 {
-        let mut client = harness.client.clone();
-        calls.push(tokio::spawn(async move {
-            call(
-                &mut client,
-                index % 2 == 0,
-                "flight-valid",
-                Some(instance()),
-                None,
-            )
-            .await
-        }));
-    }
-    wait_for(|| api.count("flight-valid").entered >= 2).await;
-    // The response gate keeps the review pending while the other HTTP/2
-    // streams reach authentication. No API response races the assertions.
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    assert_eq!(api.count("flight-valid").entered, 2);
-    assert_eq!(harness.auth.in_flight(), 1);
-    tokio::time::timeout(
-        Duration::from_millis(500),
-        call(&mut harness.client, false, "valid", Some(instance()), None),
-    )
-    .await
-    .expect("a different token can use the other review permit")
-    .unwrap();
-    assert_eq!(api.count("valid").entered, 1);
-    assert_eq!(api.count("flight-valid").finished, 1);
-    gate.add_permits(16);
-    for pending in calls {
-        pending.await.unwrap().unwrap();
-    }
-    assert_eq!(api.count("flight-valid").entered, 2);
-    assert_eq!(api.count("flight-valid").finished, 2);
-    assert_eq!(harness.auth.in_flight(), 0);
-    let effects = harness.effects.snapshot();
-    assert_eq!(effects.instance_updates, 18);
-    assert_eq!(effects.configuration_reads, 10);
-    assert_eq!(effects.accounting_writes, 8);
-    harness.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_rejections_share_the_current_review_and_later_calls_review_again() {
-    for (token, expected) in [
-        ("flight-denied", Code::Unauthenticated),
-        ("flight-unavailable", Code::Unavailable),
-    ] {
-        let api = ApiFixture::start().await;
-        let gate = api.hold(token);
-        let mut harness = Harness::start_with_cache_and_capacity(
-            &api,
-            hiroute_management_rpc::KubeReviewCacheConfig::default(),
-            2,
-        )
-        .await;
-        let mut calls = Vec::new();
-        for index in 0..12 {
-            let mut client = harness.client.clone();
-            calls.push(tokio::spawn(async move {
-                call(&mut client, index % 2 == 0, token, Some(instance()), None).await
-            }));
-        }
-        wait_for(|| api.count(token).entered >= 1).await;
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        assert_eq!(api.count(token).entered, 1, "{token}");
-        assert_eq!(harness.auth.in_flight(), 1);
-        call(&mut harness.client, false, "valid", Some(instance()), None)
-            .await
-            .unwrap();
-        gate.add_permits(12);
-        for pending in calls {
+        let mut invalid_process = h.instance();
+        invalid_process.process_epoch = "bad process".into();
+        assert_eq!(
+            call(&mut h.client, report, Some(invalid_process), &ws)
+                .await
+                .err()
+                .expect("request must be rejected")
+                .code(),
+            Code::PermissionDenied
+        );
+        for (certificate, key, expected) in [
+            (
+                &unregistered_cert,
+                &unregistered_key,
+                Code::PermissionDenied,
+            ),
+            (&forged_cert, &unregistered_key, Code::Unauthenticated),
+        ] {
+            let channel = h
+                .channel(Some(Identity::from_pem(certificate, key.serialize_pem())))
+                .await
+                .unwrap();
             assert_eq!(
-                pending.await.unwrap().unwrap_err().code(),
-                expected,
-                "{token}"
+                call(
+                    &mut GatewayControlClient::new(channel),
+                    report,
+                    Some(h.instance()),
+                    &ws
+                )
+                .await
+                .err()
+                .expect("request must be rejected")
+                .code(),
+                expected
             );
         }
-        assert_eq!(api.count(token).entered, 1, "{token}");
-        assert_eq!(harness.effects.count(), 1);
-        let status = call(&mut harness.client, false, token, Some(instance()), None)
+        for (certificate, key) in [
+            (&stranger_cert, &stranger_key),
+            (&expired_cert, &h.node_key),
+        ] {
+            if let Ok(channel) = h
+                .channel(Some(Identity::from_pem(certificate, key.serialize_pem())))
+                .await
+            {
+                assert!(
+                    call(
+                        &mut GatewayControlClient::new(channel),
+                        report,
+                        Some(h.instance()),
+                        &ws
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+        }
+        assert_eq!(h.effects.snapshot(), baseline);
+        let instance = h.instance();
+        call(&mut h.client, report, Some(instance), &ws)
             .await
-            .unwrap_err();
-        assert_eq!(status.code(), expected);
-        assert_eq!(api.count(token).entered, 2, "failures must not be cached");
-        assert_eq!(harness.effects.count(), 1);
-        assert_eq!(harness.auth.in_flight(), 0);
-        harness.finish().await;
+            .unwrap();
+        assert_eq!(
+            h.effects.snapshot().instance_updates,
+            baseline.instance_updates + 1
+        );
+        assert_eq!(h.auth.in_flight(), 0);
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn disabling_positive_cache_keeps_concurrent_per_call_reviews() {
-    let api = ApiFixture::start().await;
-    let gate = api.hold("flight-valid");
-    let harness = Harness::start_with_cache_and_capacity(
-        &api,
-        hiroute_management_rpc::KubeReviewCacheConfig {
-            positive_ttl_ms: 0,
-            ..Default::default()
-        },
-        4,
-    )
-    .await;
-    let mut calls = Vec::new();
-    for index in 0..8 {
-        let mut client = harness.client.clone();
-        calls.push(tokio::spawn(async move {
-            call(
-                &mut client,
-                index % 2 == 0,
-                "flight-valid",
-                Some(instance()),
-                None,
-            )
-            .await
-        }));
-    }
-    wait_for(|| api.count("flight-valid").entered == 4).await;
-    assert_eq!(harness.auth.in_flight(), 4);
-    gate.add_permits(8);
-    for pending in calls {
-        pending.await.unwrap().unwrap();
-    }
-    assert_eq!(api.count("flight-valid").entered, 8);
-    assert_eq!(harness.effects.count(), 8);
-    assert_eq!(harness.auth.in_flight(), 0);
-    harness.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn waiting_rpc_deadline_does_not_cancel_the_shared_review() {
-    let api = ApiFixture::start().await;
-    let gate = api.hold("flight-valid");
-    let mut harness = Harness::start_with_cache_and_capacity(
-        &api,
-        hiroute_management_rpc::KubeReviewCacheConfig::default(),
-        2,
-    )
-    .await;
-    let mut client = harness.client.clone();
-    let leader = tokio::spawn(async move {
-        call(&mut client, false, "flight-valid", Some(instance()), None).await
+    let baseline = h.effects.snapshot();
+    let mut request = Request::new(SyncConfigRequest {
+        instance: Some(h.instance()),
+        workspace_id: ws.clone(),
+        ..Default::default()
     });
-    wait_for(|| api.count("flight-valid").entered == 1).await;
-    let status = call(
-        &mut harness.client,
+    request
+        .metadata_mut()
+        .insert("grpc-timeout", "invalid".parse().unwrap());
+    assert_eq!(
+        h.client
+            .sync_config(request)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::InvalidArgument
+    );
+    assert_eq!(h.effects.snapshot(), baseline);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an exclusive owned PostgreSQL fixture"]
+async fn enrollment_replay_capacity_renewal_and_revocation_on_open_connection() {
+    let pool = fixture_pool().await;
+    let ws = workspace();
+    let mut h = Harness::start(pool, &ws).await;
+    let workspace = WorkspaceId::parse(ws.clone()).unwrap();
+    let (grant, secret) = h.directory.create_join_token(&workspace, 60, 1).unwrap();
+    let key = KeyPair::generate().unwrap();
+    assert_eq!(
+        h.enroll(&secret, &key, "foreign")
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        h.enroll("invalid-secret-with-valid-length", &key, &ws)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    let mut enrollment = NodeEnrollmentClient::new(h.channel(None).await.unwrap());
+    assert_eq!(
+        enrollment
+            .enroll(EnrollNodeRequest {
+                join_token: secret.clone(),
+                csr_der: vec![1, 2, 3],
+                expected_workspace: ws.clone()
+            })
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::InvalidArgument
+    );
+    let reply = h.enroll(&secret, &key, &ws).await.unwrap();
+    let replay = h.enroll(&secret, &key, &ws).await.unwrap();
+    assert_eq!(reply.node_id, replay.node_id);
+    assert_eq!(reply.node_id, node_id(&key));
+    assert_eq!(reply.workspace_id, ws);
+    assert_eq!(
+        h.enroll(&secret, &KeyPair::generate().unwrap(), &ws)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    let entry = h
+        .directory
+        .list_cluster_overview()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.workspace_id == ws)
+        .unwrap();
+    assert_eq!(
+        entry
+            .grants
+            .iter()
+            .find(|g| g.grant_id == grant.grant_id)
+            .unwrap()
+            .used_nodes,
+        1
+    );
+    let channel = h
+        .channel(Some(Identity::from_pem(
+            &reply.certificate_pem,
+            key.serialize_pem(),
+        )))
+        .await
+        .unwrap();
+    let mut client = GatewayControlClient::new(channel.clone());
+    let instance = hiroute_control_protocol::v1::InstanceIdentity {
+        node_id: reply.node_id.clone(),
+        process_epoch: "new-node-process".into(),
+    };
+    call(&mut client, false, Some(instance.clone()), &ws)
+        .await
+        .unwrap();
+    let renewed = NodeEnrollmentClient::new(channel.clone())
+        .renew(RenewNodeRequest { csr_der: csr(&key) })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(renewed.node_id, reply.node_id);
+    assert!(renewed.certificate_pem != reply.certificate_pem);
+    assert!(
+        renewed.expires_at_ms
+            > SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+    );
+    assert_eq!(
+        NodeEnrollmentClient::new(channel.clone())
+            .renew(RenewNodeRequest {
+                csr_der: csr(&KeyPair::generate().unwrap())
+            })
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    let renewed_channel = h
+        .channel(Some(Identity::from_pem(
+            &renewed.certificate_pem,
+            key.serialize_pem(),
+        )))
+        .await
+        .unwrap();
+    call(
+        &mut GatewayControlClient::new(renewed_channel),
         true,
-        "flight-valid",
-        Some(instance()),
-        Some(Duration::from_millis(60)),
+        Some(instance.clone()),
+        &ws,
     )
     .await
-    .unwrap_err();
-    assert!(matches!(
-        status.code(),
-        Code::DeadlineExceeded | Code::Cancelled
-    ));
-    assert_eq!(api.count("flight-valid").entered, 1);
-    assert_eq!(api.count("flight-valid").cancelled, 0);
-    assert_eq!(harness.auth.in_flight(), 1);
-    assert_eq!(harness.effects.count(), 0);
-    gate.add_permits(1);
-    leader.await.unwrap().unwrap();
-    assert_eq!(harness.effects.count(), 1);
-    assert_eq!(api.count("flight-valid").entered, 1);
-    assert_eq!(harness.auth.in_flight(), 0);
-    harness.finish().await;
+    .unwrap();
+    h.directory
+        .revoke_join_token(&workspace, &grant.grant_id)
+        .unwrap();
+    call(&mut client, false, Some(instance.clone()), &ws)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.enroll(&secret, &key, &ws)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    let baseline = h.effects.snapshot();
+    h.directory.revoke_node(&workspace, &reply.node_id).unwrap();
+    for report in [false, true] {
+        let denial = call(&mut client, report, Some(instance.clone()), &ws)
+            .await
+            .expect_err("revoked identity must be rejected on the existing channel");
+        assert_eq!(denial.code(), Code::PermissionDenied);
+        assert_eq!(denial.metadata().get("hiroute-node-revoked").unwrap(), "1");
+    }
+    assert_eq!(
+        NodeEnrollmentClient::new(channel.clone())
+            .renew(RenewNodeRequest { csr_der: csr(&key) })
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    let (_, replacement) = h.directory.create_join_token(&workspace, 60, 1).unwrap();
+    assert_eq!(
+        h.enroll(&replacement, &key, &ws)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(h.effects.snapshot(), baseline);
+    let original = h.instance();
+    call(&mut h.client, false, Some(original), &ws)
+        .await
+        .unwrap();
+    h.directory.archive_workspace(&workspace, 10).unwrap();
+    let original = h.instance();
+    assert_eq!(
+        call(&mut h.client, false, Some(original), &ws)
+            .await
+            .err()
+            .expect("request must be rejected")
+            .code(),
+        Code::PermissionDenied
+    );
+    drop(channel);
+    h.finish().await;
 }

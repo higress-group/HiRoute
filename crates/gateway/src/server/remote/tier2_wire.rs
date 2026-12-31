@@ -1,4 +1,4 @@
-//! Optional Tier 2 service over the shared rotating TLS/token channel.
+//! Optional Tier 2 service over the shared node mTLS channel.
 use super::channel::ManagementChannel;
 use crate::server::core_runtime::observation::{
     ObservationAckV2, ObservationNackV1,
@@ -49,7 +49,10 @@ impl Tier2ReportPort for ManagementChannel {
         GatewayTier2Client::new(channel)
             .announce(request)
             .await
-            .map_err(|_| Tier2Unavailable)?;
+            .map_err(|status| {
+                self.observe_status(&status);
+                Tier2Unavailable
+            })?;
         Ok(())
     }
 
@@ -97,6 +100,7 @@ impl Tier2ReportPort for ManagementChannel {
             .receive(request)
             .await
             .map_err(|status| {
+                self.observe_status(&status);
                 eprintln!(
                     "gateway Tier2 delivery: stage=receive_rpc code={}",
                     status.code() as i32

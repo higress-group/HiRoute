@@ -1,4 +1,4 @@
-//! Wire capture reuses the management connection, projected trust and token.
+//! Wire capture reuses the node mTLS connection.
 use async_trait::async_trait;
 use hiroute_control_protocol::{
     tier2::v1::{UploadWireCaptureRequest, gateway_wire_capture_client::GatewayWireCaptureClient},
@@ -36,14 +36,17 @@ impl UpstreamCapturePort for ManagementChannel {
             .upload_capture(request)
             .await
             .map(|receipt| receipt.into_inner().duplicate)
-            .map_err(|status| match status.code() {
-                tonic::Code::InvalidArgument
-                | tonic::Code::PermissionDenied
-                | tonic::Code::FailedPrecondition
-                | tonic::Code::NotFound
-                | tonic::Code::Unimplemented
-                | tonic::Code::AlreadyExists => UploadError::Rejected,
-                _ => UploadError::Transient,
+            .map_err(|status| {
+                self.observe_status(&status);
+                match status.code() {
+                    tonic::Code::InvalidArgument
+                    | tonic::Code::PermissionDenied
+                    | tonic::Code::FailedPrecondition
+                    | tonic::Code::NotFound
+                    | tonic::Code::Unimplemented
+                    | tonic::Code::AlreadyExists => UploadError::Rejected,
+                    _ => UploadError::Transient,
+                }
             })
     }
 }

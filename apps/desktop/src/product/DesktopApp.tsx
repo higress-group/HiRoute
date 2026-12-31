@@ -56,7 +56,7 @@ import {
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
 import { ClusterOverviewPage, GatewayCluster, WorkspaceInstancesView } from '../features/GatewayClusterPage';
-import { ArchiveWorkspaceDialog, CreateWorkspaceDialog, WorkloadBindingsDialog } from '../features/ClusterDialogs';
+import { ArchiveWorkspaceDialog, CreateWorkspaceDialog, NodeAccessDialog } from '../features/ClusterDialogs';
 import { canViewGatewayCluster, readClusterOverview, type ClusterOverviewReply } from '../features/gateway-cluster';
 import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
@@ -176,7 +176,7 @@ export function DesktopApp() {
   const [clusterError, setClusterError] = useState('');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
-  const [workloadDialogWorkspaceId, setWorkloadDialogWorkspaceId] = useState<string | null>(null);
+  const [accessDialogWorkspaceId, setAccessDialogWorkspaceId] = useState<string | null>(null);
   const [archiveDialogWorkspaceId, setArchiveDialogWorkspaceId] = useState<string | null>(null);
   const pollingGeneration = useRef(0);
   const supersededPendingKey = useRef<string | null>(null);
@@ -280,7 +280,7 @@ export function DesktopApp() {
       clusterRead.current++;
       setClusterLoading(false);
       setCreateWorkspaceOpen(false);
-      setWorkloadDialogWorkspaceId(null);
+      setAccessDialogWorkspaceId(null);
       setArchiveDialogWorkspaceId(null);
       if (selectedWorkspaceId) {
         resetWorkspace(null);
@@ -346,7 +346,7 @@ export function DesktopApp() {
   const activeNavigation: HomeNavigationItem[] = multiWorkspaceCluster
     ? selectedWorkspaceId
       ? [
-          { id: 'cluster', label: language === 'zh' ? '节点实例' : 'Instances', icon: 'activity' },
+          { id: 'cluster', label: language === 'zh' ? '节点管理' : 'Node management', icon: 'activity' },
           { id: 'models', label: text.pages.models, icon: 'models' },
           { id: 'routing', label: text.pages.routing, icon: 'route' },
           { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
@@ -376,7 +376,7 @@ export function DesktopApp() {
         <div className="sidebar-workspace-card">
           <strong title={selectedWorkspace.displayName}>{selectedWorkspace.displayName}</strong>
           <div className="sidebar-workspace-card-meta">
-            <code className="mono" title={selectedWorkspace.workspaceId}>{selectedWorkspace.workspaceId}</code>
+
             <span className={`badge ${selectedWorkspace.status === 'archived' ? '' : 'good'}`}>
               {selectedWorkspace.status === 'archived'
                 ? (language === 'zh' ? '已归档' : 'Archived')
@@ -393,10 +393,10 @@ export function DesktopApp() {
           <button
             type="button"
             className="sidebar-ws-shortcut"
-            onClick={() => setWorkloadDialogWorkspaceId(selectedWorkspace.workspaceId)}
+            onClick={() => setAccessDialogWorkspaceId(selectedWorkspace.workspaceId)}
           >
-            <span>{language === 'zh' ? '工作负载 SA 绑定' : 'Workload SA bindings'}</span>
-            <span className="muted">{selectedWorkspace.workloads.length}</span>
+            <span>{language === 'zh' ? '接入管理' : 'Access management'}</span>
+            <span className="muted">{selectedWorkspace.nodes.filter(node => !node.revoked).length}</span>
           </button>
           {selectedWorkspace.status === 'active' && !selectedWorkspace.isDefault && mutationAllowed && (
             <button
@@ -404,13 +404,13 @@ export function DesktopApp() {
               className="sidebar-ws-shortcut sidebar-ws-danger"
               onClick={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
             >
-              <span>{language === 'zh' ? '归档此工作区…' : 'Archive workspace…'}</span>
+              <span>{language === 'zh' ? '归档此网关…' : 'Archive gateway…'}</span>
             </button>
           )}
         </div>
       : activeWorkspaces.length > 0
         ? <div className="sidebar-cluster-section">
-            <div className="sidebar-cluster-section-title">{language === 'zh' ? '活跃工作区' : 'Active workspaces'}</div>
+            <div className="sidebar-cluster-section-title">{language === 'zh' ? '活跃网关' : 'Active gateways'}</div>
             {activeWorkspaces.map(ws => {
               const online = ws.instances.filter(i => i.contact === 'recent').length;
               return (
@@ -1243,7 +1243,7 @@ export function DesktopApp() {
                   language={language}
                   mutable={mutationAllowed}
                   onRefresh={() => void loadClusterOverview()}
-                  onManageWorkloads={() => setWorkloadDialogWorkspaceId(selectedWorkspace.workspaceId)}
+                  onManageAccess={() => setAccessDialogWorkspaceId(selectedWorkspace.workspaceId)}
                   onArchive={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
                   onRenamed={() => void loadClusterOverview()}
                 />
@@ -1256,7 +1256,7 @@ export function DesktopApp() {
                   onRefresh={() => void loadClusterOverview()}
                   onOpenCreate={() => setCreateWorkspaceOpen(true)}
                   onEnterWorkspace={wsId => void enterWorkspace(wsId)}
-                  onManageWorkloads={ws => setWorkloadDialogWorkspaceId(ws.workspaceId)}
+                  onManageAccess={ws => setAccessDialogWorkspaceId(ws.workspaceId)}
                   onArchiveWorkspace={ws => setArchiveDialogWorkspaceId(ws.workspaceId)}
                 />
             : <GatewayCluster title={text.pages.cluster} language={language} />
@@ -1311,20 +1311,20 @@ export function DesktopApp() {
         open={createWorkspaceOpen}
         language={language}
         onClose={() => setCreateWorkspaceOpen(false)}
-        onCreated={wsId => {
+        onCreated={() => {
           setCreateWorkspaceOpen(false);
-          setNotice(language === 'zh' ? `已创建工作区 ${wsId}` : `Workspace created: ${wsId}`);
+          setNotice(language === 'zh' ? '网关已创建，请进入接入管理授权节点。' : 'Gateway created. Authorize nodes under Access management.');
           void loadClusterOverview();
         }}
       />
-      <WorkloadBindingsDialog
-        key={`bind/${workloadDialogWorkspaceId}`}
-        workspace={workloadDialogWorkspaceId
-          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === workloadDialogWorkspaceId) ?? null
+      <NodeAccessDialog
+        key={`access/${accessDialogWorkspaceId}`}
+        workspace={accessDialogWorkspaceId
+          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === accessDialogWorkspaceId) ?? null
           : null}
         language={language}
         mutable={mutationAllowed}
-        onClose={() => setWorkloadDialogWorkspaceId(null)}
+        onClose={() => setAccessDialogWorkspaceId(null)}
         onChanged={() => void loadClusterOverview()}
       />
       <ArchiveWorkspaceDialog
@@ -1340,7 +1340,7 @@ export function DesktopApp() {
             setPage('cluster');
           }
           setArchiveDialogWorkspaceId(null);
-          setNotice(language === 'zh' ? '工作区已归档，已解除全部服务账号绑定。' : 'Workspace archived and workload SAs unbound.');
+          setNotice(language === 'zh' ? '网关已归档，注册、同步和续期已停止。' : 'Gateway archived. Registration, sync and renewal are blocked.');
           void loadClusterOverview();
         }}
       />

@@ -19,6 +19,10 @@ use hiroute_management_storage::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+const NODE_ID: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const OTHER_NODE_ID: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const PEER_NODE_ID: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+
 // A publishable wire price generation needs a committed configuration revision.
 // Opening a repository alone creates no head; use real capability admission,
 // control stage/activation and terminal finalization for every fresh fixture.
@@ -134,10 +138,7 @@ fn request(workspace: &WorkspaceId, process: &str) -> v1::SyncConfigRequest {
     v1::SyncConfigRequest {
         workspace_id: workspace.to_string(),
         instance: Some(v1::InstanceIdentity {
-            namespace: "gateway-system".into(),
-            service_account: "gateway".into(),
-            pod_name: "gateway-0".into(),
-            pod_uid: "pod-uid".into(),
+            node_id: NODE_ID.into(),
             process_epoch: process.into(),
         }),
         ..Default::default()
@@ -318,12 +319,12 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     }
     let mut req = request(&workspace, "process-1");
     req.confirmed_version = Some(version.clone());
-    let initial = store.sync_reply(&req, "pod-uid", 1500, 2000, 2).unwrap();
+    let initial = store.sync_reply(&req, NODE_ID, 1500, 2000, 2).unwrap();
     assert!(matches!(
         initial.configuration,
         Some(Configuration::FullBundle(_))
     ));
-    let unchanged = store.sync_reply(&req, "pod-uid", 2000, 2000, 2).unwrap();
+    let unchanged = store.sync_reply(&req, NODE_ID, 2000, 2000, 2).unwrap();
     assert!(matches!(
         unchanged.configuration,
         Some(Configuration::Unchanged(_))
@@ -332,12 +333,12 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     next.confirmed_version = Some(version.clone());
     assert!(matches!(
         store
-            .sync_reply(&next, "pod-uid", 2100, 2000, 2)
+            .sync_reply(&next, NODE_ID, 2100, 2000, 2)
             .unwrap()
             .configuration,
         Some(Configuration::FullBundle(_))
     ));
-    assert!(store.sync_reply(&req, "pod-uid", 2200, 2000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 2200, 2000, 2).is_err());
     for n in 1..=5 {
         let cursor = store
             .append_deletion(&epoch, &format!("session-{n}"), 1, &format!("deletion-{n}"))
@@ -352,7 +353,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
         );
     }
     let first_page = store
-        .sync_reply(&next, "pod-uid", 2300, 2000, 2)
+        .sync_reply(&next, NODE_ID, 2300, 2000, 2)
         .unwrap()
         .deletions
         .unwrap();
@@ -370,13 +371,13 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
         control_epoch: epoch.clone(),
         sequence: 5,
     });
-    assert!(store.sync_reply(&next, "pod-uid", 2400, 2000, 2).is_err());
+    assert!(store.sync_reply(&next, NODE_ID, 2400, 2000, 2).is_err());
     next.cleared_through = Some(v1::DeletionCursor {
         control_epoch: epoch.clone(),
         sequence: 2,
     });
     let second_page = store
-        .sync_reply(&next, "pod-uid", 2500, 2000, 2)
+        .sync_reply(&next, NODE_ID, 2500, 2000, 2)
         .unwrap()
         .deletions
         .unwrap();
@@ -391,7 +392,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     next.deletion_cursor = second_page.next.clone();
     next.cleared_through = second_page.next;
     let third_page = store
-        .sync_reply(&next, "pod-uid", 2600, 2000, 2)
+        .sync_reply(&next, NODE_ID, 2600, 2000, 2)
         .unwrap()
         .deletions
         .unwrap();
@@ -401,7 +402,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     next.cleared_through = third_page.next;
     assert!(
         store
-            .sync_reply(&next, "pod-uid", 2700, 2000, 2)
+            .sync_reply(&next, NODE_ID, 2700, 2000, 2)
             .unwrap()
             .deletions
             .unwrap()
@@ -420,7 +421,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     });
     next.cleared_through = None;
     let reset = store
-        .sync_reply(&next, "pod-uid", 2800, 2000, 2)
+        .sync_reply(&next, NODE_ID, 2800, 2000, 2)
         .unwrap()
         .deletions
         .unwrap();
@@ -433,7 +434,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     });
     assert!(
         store
-            .sync_reply(&next, "pod-uid", 2900, 2000, 2)
+            .sync_reply(&next, NODE_ID, 2900, 2000, 2)
             .unwrap()
             .deletions
             .unwrap()
@@ -442,7 +443,7 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     next.cleared_through = next.deletion_cursor.clone();
     assert!(
         !store
-            .sync_reply(&next, "pod-uid", 3000, 2000, 2)
+            .sync_reply(&next, NODE_ID, 3000, 2000, 2)
             .unwrap()
             .deletions
             .unwrap()
@@ -467,12 +468,12 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
         .mark_publication_active(&workspace, second.publication_revision, &second.digest)
         .unwrap();
     assert!(store.active_bundle().unwrap().is_none());
-    assert!(store.sync_reply(&next, "pod-uid", 3100, 2000, 2).is_err());
+    assert!(store.sync_reply(&next, NODE_ID, 3100, 2000, 2).is_err());
     let version2 = publish(&store, 3200);
     assert_eq!(version2.bundle_revision, 2);
     assert!(matches!(
         store
-            .sync_reply(&next, "pod-uid", 3300, 2000, 2)
+            .sync_reply(&next, NODE_ID, 3300, 2000, 2)
             .unwrap()
             .configuration,
         Some(Configuration::FullBundle(_))
@@ -480,19 +481,19 @@ fn real_pg_frozen_bundle_process_ack_paging_outage_and_corruption() {
     next.confirmed_version = Some(version2);
     assert!(matches!(
         store
-            .sync_reply(&next, "pod-uid", 3400, 2000, 2)
+            .sync_reply(&next, NODE_ID, 3400, 2000, 2)
             .unwrap()
             .configuration,
         Some(Configuration::Unchanged(_))
     ));
     fixture.control("stop");
-    assert!(store.sync_reply(&next, "pod-uid", 3500, 2000, 2).is_err());
+    assert!(store.sync_reply(&next, NODE_ID, 3500, 2000, 2).is_err());
     fixture.control("start");
     assert_eq!(store.initialize_workspace().unwrap(), epoch);
-    assert!(store.sync_reply(&next, "pod-uid", 3600, 2000, 2).is_ok());
+    assert!(store.sync_reply(&next, NODE_ID, 3600, 2000, 2).is_ok());
     fixture.operator_sql("UPDATE hiroute.gateway_bundle_versions SET ciphertext=set_byte(ciphertext,0,(get_byte(ciphertext,0)+1)%256) WHERE workspace_id='t07/repository' AND bundle_revision=2;");
     assert!(store.active_bundle().is_err());
-    assert!(store.sync_reply(&next, "pod-uid", 3700, 2000, 2).is_err());
+    assert!(store.sync_reply(&next, NODE_ID, 3700, 2000, 2).is_err());
     fixture.evidence("snapshot-repository.json",&json!({"status":"passed","scope":"real PG repository vectors; not full assembler/product acceptance","versions":[1,2],"first_process":"full","same_uid_new_process":"full","unchanged":"fresh PG only","deletion_pages":[[1,2],[3,4],[5]],"duplicate_ack":"idempotent","unoffered_ack":"refused","old_cursor":"reset","pg_outage":"no response/no TTL renewal","corruption":"preserved and refused","protection_key_replacement":"refused"}));
 }
 
@@ -576,7 +577,7 @@ fn managed_content_capture_revisions_invalidate_the_active_bundle() {
     );
     let old = publish(&store, 1_000);
     let mut req = request(&workspace, "capture-policy");
-    store.sync_reply(&req, "pod-uid", 1_100, 2_000, 2).unwrap();
+    store.sync_reply(&req, NODE_ID, 1_100, 2_000, 2).unwrap();
     req.confirmed_version = Some(old);
     let enabled = repository.set_content_capture_policy(0, true).unwrap();
     assert!(enabled.enabled);
@@ -592,10 +593,10 @@ fn managed_content_capture_revisions_invalidate_the_active_bundle() {
             .code,
         PortErrorCode::Conflict
     );
-    assert!(store.sync_reply(&req, "pod-uid", 1_200, 2_000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 1_200, 2_000, 2).is_err());
 
     let version = publish(&store, 1_300);
-    let on = store.sync_reply(&req, "pod-uid", 1_400, 2_000, 2).unwrap();
+    let on = store.sync_reply(&req, NODE_ID, 1_400, 2_000, 2).unwrap();
     let Some(Configuration::FullBundle(manifest)) = on.configuration else {
         panic!("policy change must produce a full manifest");
     };
@@ -604,9 +605,9 @@ fn managed_content_capture_revisions_invalidate_the_active_bundle() {
     let disabled = repository.set_content_capture_policy(1, false).unwrap();
     assert!(!disabled.enabled);
     assert_eq!(disabled.revision, 2);
-    assert!(store.sync_reply(&req, "pod-uid", 1_500, 2_000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 1_500, 2_000, 2).is_err());
     publish(&store, 1_600);
-    let off = store.sync_reply(&req, "pod-uid", 1_700, 2_000, 2).unwrap();
+    let off = store.sync_reply(&req, NODE_ID, 1_700, 2_000, 2).unwrap();
     let Some(Configuration::FullBundle(manifest)) = off.configuration else {
         panic!("policy change must produce a full manifest");
     };

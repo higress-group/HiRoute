@@ -1,11 +1,11 @@
 # Optional observation receiver
 
 `PgTier2Store` consumes the existing strict Gateway content, lifecycle and gap
-payloads. `Tier2Receiver` in management-rpc adds the fresh reviewed workload,
+payloads. `Tier2Receiver` in management-rpc adds the authenticated node identity,
 trusted producer assignments, bounded concurrency and one original deadline.
 `ManagementHandle::tier2_receiver` supplies its already admitted repository.
 The optional `hiroute.tier2.v1.GatewayTier2` service carries these calls on
-management's existing TLS/TokenReview listener. Its independent descriptor and
+management's existing mutual TLS listener. Its independent descriptor and
 Announce/Receive methods leave both frozen GatewayControl methods unchanged.
 Management's `tier2` deployment object and Gateway's explicit Content directory
 flag enable this path; absence preserves the previous startup behavior.
@@ -104,16 +104,16 @@ the shared byte-accounting trigger function. Run it with the migration role
 before starting Management from this revision, including when upgrading a
 restored copy, so the transaction capacity check is installed with the application.
 
-The Gateway reuses its rotating projected CA/token and existing shared connection.
+The Gateway reuses its rotating node certificate and existing shared connection.
 It binds the original pinned bundle before enqueueing, rather than substituting
 its later active head. Tier2 input is independent of usage and accounting ACKs.
 
 Production holder grants are management-owned and derived from the freshly
-TokenReview-verified workload identity for each allowed channel. The first
+certificate-bound node identity for each allowed channel. The first
 announcement binds the channel to the current confirmed process and exact
 producer stream in the same transaction as its live-session check. Sends hold
 that session, registration and grant through commit. A replacement process must
-pass fresh TokenReview and match the current process session before binding a
+pass node authorization and match the current process session before binding a
 new stream. Replaced bindings remain reserved in PostgreSQL with uncertain-tail
 coverage. Static tuple grants retain explicit, durable revocation across replicas.
 

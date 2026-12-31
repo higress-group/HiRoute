@@ -1036,15 +1036,14 @@ accounting-epoch, Pod or producer authority. Original content identity and bytes
 SHALL be verified against the exact retained bundle's historical HMAC. Current
 keys and independent query-cursor keys SHALL NOT replace that proof.
 
-The optional internal Tier 2 service SHALL share management TLS and bound-Pod
-TokenReview policy while retaining an independent versioned service/descriptor.
+The optional internal Tier 2 service SHALL share management TLS and certificate-based
+node authorization while retaining an independent versioned service/descriptor.
 GatewayControl SHALL retain SyncConfig and ReportUsageBatch. Omitting Tier 2
 configuration SHALL leave direct Tier 1 reporting available.
 
 For managed capture, Management SHALL derive each grant from the workspace,
-control epoch, authenticated namespace, service account, Pod name, Pod UID and
-channel. Stream binding SHALL check the current process session in the same
-PostgreSQL transaction. A new current process for the same Pod SHALL retire the
+control epoch, authenticated node identity and channel. Stream binding SHALL check the current process session in the same
+PostgreSQL transaction. A new current process for the same node SHALL retire the
 previous binding before taking the active slot. Retired stream coordinates SHALL
 remain reserved. A stale process or a different holder SHALL NOT replace the
 binding. Operator-provided volume registrations and static producer assignments

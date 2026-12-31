@@ -10,7 +10,6 @@ description = "Standalone HiRoute gateway process boundary"
 [features]
 default = []
 e2e-test-control = [
-    "dep:rcgen",
     "hiroute-gateway-core/e2e-test-control",
     # Match the JSON map-order feature used by the shipped daemon through ACP.
     # Listener fixtures build a separate Gateway process; outer Cargo flags
@@ -40,7 +39,9 @@ md-5 = "0.10.6"
 memchr = "2.8.3"
 parking_lot.workspace = true
 pingora-core = { git = "https://github.com/Aias00/pingora.git", rev = "050869a971214465a3f6c85a80b3beb510af0e07", features = ["rustls"] }
-rcgen = { version = "0.13.2", optional = true }
+rcgen = { version = "=0.13.2", features = ["x509-parser"] }
+fs2.workspace = true
+x509-parser = "=0.16.0"
 ring = "0.17.14"
 redis = { version = "=1.8.3", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "script"] }
 serde.workspace = true
@@ -57,6 +58,7 @@ rustls = "0.23.43"
 zeroize.workspace = true
 
 [dev-dependencies]
+time = "=0.3.55"
 hyper-util = { version = "=0.1.20", features = ["tokio"] }
 rustls-pemfile = "=2.2.0"
 tokio-rustls = "=0.26.4"

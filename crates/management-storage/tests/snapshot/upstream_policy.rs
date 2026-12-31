@@ -45,7 +45,7 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
     );
     let old = publish(&store, 1_000);
     let mut req = request(&workspace, "upstream-policy");
-    store.sync_reply(&req, "pod-uid", 1_100, 2_000, 2).unwrap();
+    store.sync_reply(&req, NODE_ID, 1_100, 2_000, 2).unwrap();
     req.confirmed_version = Some(old);
 
     let enabled = repository
@@ -67,7 +67,7 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
         PortErrorCode::Conflict
     );
     assert!(!repository.content_capture_policy().unwrap().enabled);
-    assert!(store.sync_reply(&req, "pod-uid", 1_200, 2_000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 1_200, 2_000, 2).is_err());
     // A newly stamped publication cannot reuse the old bundle's disabled policy.
     let current = store.current_context().unwrap();
     let mut stale = store.active_bundle().unwrap().unwrap().manifest;
@@ -78,7 +78,7 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
         Err(error) if error.code == PortErrorCode::Conflict
     ));
     let version = publish(&store, 1_300);
-    let on = store.sync_reply(&req, "pod-uid", 1_400, 2_000, 2).unwrap();
+    let on = store.sync_reply(&req, NODE_ID, 1_400, 2_000, 2).unwrap();
     let Some(Configuration::FullBundle(manifest)) = on.configuration else {
         panic!("upstream policy change must produce a full manifest");
     };
@@ -113,9 +113,9 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
             .code,
         PortErrorCode::Conflict
     );
-    assert!(store.sync_reply(&req, "pod-uid", 1_500, 2_000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 1_500, 2_000, 2).is_err());
     let version = publish(&store, 1_600);
-    let on = store.sync_reply(&req, "pod-uid", 1_700, 2_000, 2).unwrap();
+    let on = store.sync_reply(&req, NODE_ID, 1_700, 2_000, 2).unwrap();
     let Some(Configuration::FullBundle(manifest)) = on.configuration else {
         panic!("limit-only policy change must produce a full manifest");
     };
@@ -126,7 +126,7 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
     req.confirmed_version = Some(version);
     assert!(matches!(
         store
-            .sync_reply(&req, "pod-uid", 1_800, 2_000, 2)
+            .sync_reply(&req, NODE_ID, 1_800, 2_000, 2)
             .unwrap()
             .configuration,
         Some(Configuration::Unchanged(_))
@@ -141,11 +141,11 @@ fn upstream_capture_policy_is_independent_cas_and_invalidates_bundles() {
         disabled.limits, limits,
         "legacy toggle must preserve configured limits"
     );
-    assert!(store.sync_reply(&req, "pod-uid", 1_900, 2_000, 2).is_err());
+    assert!(store.sync_reply(&req, NODE_ID, 1_900, 2_000, 2).is_err());
     repository.set_content_capture_policy(0, true).unwrap();
     assert_eq!(repository.upstream_capture_policy().unwrap(), disabled);
     publish(&store, 2_000);
-    let off = store.sync_reply(&req, "pod-uid", 2_100, 2_000, 2).unwrap();
+    let off = store.sync_reply(&req, NODE_ID, 2_100, 2_000, 2).unwrap();
     let Some(Configuration::FullBundle(manifest)) = off.configuration else {
         panic!("upstream policy change must produce a full manifest");
     };

@@ -545,3 +545,43 @@ fn local_console_rejects_cluster_endpoints_and_workspace_header() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], "WORKSPACE_INVALID");
 }
+
+/// Real Console routing and session admission with the management PG directory.
+/// The HTTP transport uses the same local duplex fixture as the proxy tests.
+pub(crate) fn node_access_console(
+    runtime: &crate::control::enterprise::EnterpriseRuntime,
+) -> impl Fn(&str, Value) -> (u16, Value) + use<> {
+    let capture = ContentCapture::new(runtime, None, None);
+    let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(capture)));
+    let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
+    let token = fixture
+        .console
+        .server
+        .control
+        .auth
+        .lock()
+        .unwrap()
+        .create_token("node-access".into(), Some(1))
+        .unwrap();
+    let (status, session) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/session/token",
+        headers,
+        Some(json!({"token":token.token})),
+    );
+    assert_eq!(status, 200);
+    let bearer = session["bearer"].as_str().unwrap();
+    let auth = format!(
+        "{headers}Authorization: Bearer {bearer}\r\nX-HiRoute-Context: 00000000000000000000000000000000\r\n"
+    );
+    move |action, input| {
+        fixture.request(
+            PRIMARY,
+            "POST",
+            &format!("/api/console/v1/cluster/{action}"),
+            &auth,
+            Some(input),
+        )
+    }
+}

@@ -2,18 +2,15 @@ use super::*;
 use UsageStream::{ExecutionFact, NativeContinuation, RunRelation};
 use hiroute_control_protocol::v1::{InstanceIdentity, UsageRecord, UsageStream};
 use tonic::Code;
-fn pod(uid: &str) -> WorkloadIdentity {
-    WorkloadIdentity {
-        namespace: "gateway".into(),
-        service_account: "sa".into(),
-        pod_name: "gateway-0".into(),
-        pod_uid: uid.into(),
-        workspace_id: None,
-        binding_generation: 0,
+fn node(uid: &str) -> NodeIdentity {
+    NodeIdentity {
+        node_id: uid.into(),
+        workspace_id: "workspace".into(),
+        node_generation: 1,
     }
 }
 
-fn report(caller: &WorkloadIdentity) -> ReportUsageBatchRequest {
+fn report(caller: &NodeIdentity) -> ReportUsageBatchRequest {
     let records = [ExecutionFact, RunRelation, NativeContinuation]
         .map(|stream| UsageRecord {
             bundle_version: Some(BundleVersion {
@@ -39,10 +36,7 @@ fn report(caller: &WorkloadIdentity) -> ReportUsageBatchRequest {
         .into();
     ReportUsageBatchRequest {
         instance: Some(InstanceIdentity {
-            namespace: caller.namespace.clone(),
-            service_account: caller.service_account.clone(),
-            pod_name: caller.pod_name.clone(),
-            pod_uid: caller.pod_uid.clone(),
+            node_id: caller.node_id.clone(),
             process_epoch: "unrelated-new-process".into(),
         }),
         control_epoch: "accounting-epoch".into(),
@@ -53,7 +47,7 @@ fn report(caller: &WorkloadIdentity) -> ReportUsageBatchRequest {
 
 #[test]
 fn direct_admission_requires_reviewed_instance_identity_and_bounded_process_epoch() {
-    let caller = pod("direct-pod");
+    let caller = node("direct-node");
     let mut batch = report(&caller);
     authorize_direct(&caller, &batch, "workspace", "accounting-epoch").unwrap();
 
@@ -75,14 +69,14 @@ fn direct_admission_requires_reviewed_instance_identity_and_bounded_process_epoc
         .unwrap()
         .workspace_id = "workspace".into();
 
-    batch.instance.as_mut().unwrap().pod_uid = "other-pod".into();
+    batch.instance.as_mut().unwrap().node_id = "other-node".into();
     assert_eq!(
         authorize_direct(&caller, &batch, "workspace", "accounting-epoch")
             .unwrap_err()
             .code(),
         Code::PermissionDenied
     );
-    batch.instance.as_mut().unwrap().pod_uid = caller.pod_uid.clone();
+    batch.instance.as_mut().unwrap().node_id = caller.node_id.clone();
     for process_epoch in [String::new(), "x".repeat(257)] {
         batch.instance.as_mut().unwrap().process_epoch = process_epoch;
         assert_eq!(

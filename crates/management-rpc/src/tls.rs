@@ -1,4 +1,4 @@
-//! TLS-only incoming transport with Kubernetes projected-volume certificate rotation.
+//! TLS incoming transport with projected certificate rotation and node client authentication.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -55,7 +55,7 @@ impl std::fmt::Debug for ProjectedTls {
 }
 
 impl ProjectedTls {
-    /// Load `tls.crt` and `tls.key` from the same pinned `..data` directory.
+    /// Load a regular file pair or one complete projected generation.
     /// Kubernetes atomically swaps that symlink when publishing a new generation.
     pub fn load(
         directory: impl AsRef<Path>,
@@ -85,7 +85,8 @@ impl ProjectedTls {
         let _reload = self.reload_lock.lock().unwrap();
         let candidate = match (|| {
             let target = projection_target(&self.directory)?;
-            if self.generation.read().unwrap().projection == target {
+            // A native pair may be replaced in place. A projected generation is immutable.
+            if target != self.directory && self.generation.read().unwrap().projection == target {
                 return Ok(None);
             }
             read_generation(target).map(Some)
@@ -166,12 +167,42 @@ impl ProjectedTls {
         ))
     }
 
+    pub(crate) fn incoming_with_client_verifier(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        handshake_timeout: Duration,
+        max_pending: usize,
+        verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+    ) -> io::Result<TlsIncoming> {
+        if handshake_timeout.is_zero() || max_pending == 0 {
+            return Err(invalid("invalid TLS handshake limits"));
+        }
+        Ok(TlsIncoming::new(
+            listener,
+            self.server_config_with_client_verifier(Some(verifier))?,
+            handshake_timeout,
+            max_pending,
+            Arc::clone(&self.alerts),
+        ))
+    }
+
     fn server_config(self: &Arc<Self>) -> io::Result<ServerConfig> {
-        let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        self.server_config_with_client_verifier(None)
+    }
+
+    fn server_config_with_client_verifier(
+        self: &Arc<Self>,
+        verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+    ) -> io::Result<ServerConfig> {
+        let builder = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_safe_default_protocol_versions()
-            .map_err(|_| invalid("unsupported TLS protocol configuration"))?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
+            .map_err(|_| invalid("unsupported TLS protocol configuration"))?;
+        let builder = match verifier {
+            Some(verifier) => builder.with_client_cert_verifier(verifier),
+            None => builder.with_no_client_auth(),
+        };
+        let mut config =
+            builder.with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
         config.alpn_protocols = vec![b"h2".to_vec()];
         // Resumed handshakes can skip certificate resolution. Disable resumption
         // so every new connection observes both rotation and expiry checks.
@@ -211,7 +242,16 @@ impl ResolvesServerCert for ProjectedTls {
 fn projection_target(directory: &Path) -> io::Result<PathBuf> {
     // Resolve once. Reading each public file symlink separately can combine a
     // new certificate with an old private key during a projection update.
-    let target = std::fs::canonicalize(directory.join("..data"))?;
+    let projection = directory.join("..data");
+    if std::fs::symlink_metadata(&projection).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        for name in ["tls.crt", "tls.key"] {
+            if !std::fs::symlink_metadata(directory.join(name))?.is_file() {
+                return Err(invalid("expected a regular TLS file pair"));
+            }
+        }
+        return Ok(directory.to_owned());
+    }
+    let target = std::fs::canonicalize(projection)?;
     if target.parent() != Some(directory) || !target.is_dir() {
         return Err(invalid(
             "TLS projection generation must be a child directory",

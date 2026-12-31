@@ -41,12 +41,20 @@ existing login and Plan editor. The management role reports `daemon_role=managem
 stores workspace configuration and Plans in PostgreSQL, and serves Local Control
 and the configured console listener. It starts in the foreground and exits cleanly
 on SIGINT/SIGTERM on Unix, or on EOF of an optional inherited `--shutdown-fd` pipe.
-Use one management process per workspace and keep its ownership lock directory and the console owner’s credential files across restarts. The active publication and its recoverable predecessor live in PostgreSQL.
+Use one management process for the managed workspace directory and keep its ownership lock directory and the console owner’s credential files across restarts. The initial `--workspace` selects the default workspace; additional business gateways have their own workspace configuration and registered nodes. The active publication and its recoverable predecessor live in PostgreSQL.
 
 To enable the optional internal SyncConfig listener, prepare `bootstrap-gateway-sync` and add
-`--management-sync-config /absolute/path/sync.json`. Its explicit TLS, TokenReview, protected
+`--management-sync-config /absolute/path/sync.json`. Its explicit server TLS, dedicated node-signing CA, protected
 root and lease-policy inputs are described in [management Gateway synchronization](management-gateway-sync.md).
 The listener also receives Direct usage batches and acknowledges them only after PostgreSQL commits.
+Gateway nodes first enroll with a scoped, expiring join credential and then use
+individual client certificates for business RPCs on the same TLS port. No Kubernetes
+API, ServiceAccount token or Pod fields are required. A fixed host preserves its
+private key and certificate in an exclusive `--node-identity-dir`; a valid saved
+identity reconnects without consuming another registration slot. Revoked or expired
+identity requires explicit recovery and cannot silently re-enroll with the old join
+credential. See the [dedicated CA and native startup example](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca).
+
 For PostgreSQL session, cost and quality reads, provision the T95 query schema and add
 `--management-observation-key-file /absolute/path/observation-cursor.key` alongside
 `--management-sync-config`. The cursor file contains a separate nonzero 32-byte binary

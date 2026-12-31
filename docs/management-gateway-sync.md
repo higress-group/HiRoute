@@ -1,7 +1,7 @@
 # Management Gateway SyncConfig
 
 The management-only `hirouted` can serve the existing T05 SyncConfig protocol
-through T09 TLS and TokenReview. Gateway retains no PostgreSQL configuration or
+over node-authenticated mutual TLS. Gateway retains no PostgreSQL configuration or
 driver dependency. Existing management calls omit this listener; `--role all`
 and standalone Gateway file calls keep their existing entry points.
 
@@ -26,64 +26,59 @@ When the gRPC message header declares a larger size, Gateway returns
 For Kubernetes startup commands, see the [cluster deployment guide](enterprise-kubernetes.zh-CN.md).
 The [fresh-deployment acceptance reference](enterprise-deployment-acceptance.md)
 connects schema bootstrap, normal source/price/Plan authoring, employee issuance,
-authenticated workload identity and two-Gateway accounting. Fixture preparation is not
+authenticated node identity and two-Gateway accounting. Fixture preparation is not
 a deployer command.
 
 [全新部署验收参考](enterprise-deployment-acceptance.md)将空库、正常作者入口、员工授权、
 工作负载身份验证和双 Gateway 账务串联；测试写库不作为生产部署入口。
 
-Management caches only successful, fully validated TokenReview identities. Each
-entry is keyed by a length-framed SHA-256 digest of the opaque token, audience,
-allowed namespace/ServiceAccount, bound `workspace_id`, `binding_generation`, and
-declared Pod namespace, account, name and UID. Process epochs remain inputs to
-the PG admission fences. A cache hit still requires the RPC deadline to be live.
-Failures are never cached.
+## Node access
 
-In multi-workspace deployments, Management resolves `(namespace, service_account)`
-against PostgreSQL (`enterprise_workspaces` and `enterprise_workspace_workloads`,
-with the startup `workspace` and default `(gateway_namespace, gateway_service_account)`
-backfilled automatically). Each active `(namespace, service_account)` maps to at
-most one `active` workspace. Unbinding, rebinding, or archiving increments
-`binding_generation` and invalidates the local workload binding cache; because
-`binding_generation` is encoded into both TokenReview `CacheKey` and Tier 2
-`DirectGrantKey`, revocation takes effect immediately even when positive caching
-is enabled. `SyncConfig`, `ReportUsageBatch`, `Tier2`, and `UpstreamWireCapture`
-each enforce that caller requests and usage records match the bound `workspace_id`
-and refuse `archived` workspaces. Background observation retention, shared
-deletion, and retired quota cleanup iterate across all `active` workspaces with
-per-workspace error isolation.
-The fixed lifetime starts when the review begins and never slides on use;
-unverified JWT claims, including `exp`, do not participate.
+The same Management endpoint accepts nodes from hosts, containers and Kubernetes.
+The node always verifies the server name and CA. Only `NodeEnrollment.Enroll`
+allows a client without a certificate. Management checks a signed certificate
+request and resolves a join credential to one active workspace in PostgreSQL.
+An optional `--sync-workspace` assertion must match. The node identity is the
+lowercase SHA-256 digest of its public key's DER SubjectPublicKeyInfo.
 
-With the positive cache enabled, RPCs reaching the same Management authentication
-boundary can join an in-flight review for the exact same cache key. Only the
-caller performing the review holds a permit. Waiters keep their own deadlines
-and recheck the positive cache before dispatch. A rejected review or API error
-is shared only with its current waiters. Cancelling a waiter leaves the review
-running. If the reviewing caller disconnects or times out, a remaining caller
-can start a fresh review. No background request outlives its owner.
+From **Cluster management → Access management**, issue a grant for 60–86400
+seconds and 1–1000 distinct nodes. Transfer its one-time display value as a
+private file. PostgreSQL stores the token digest. Replaying the same key under
+the same valid grant does not consume another seat. A disabled or expired
+grant blocks further registration. Revoke a registered node separately. If
+a bearer credential was exposed, disable the grant too, inspect all nodes
+created with it, and rotate any credentials the affected nodes could access.
 
-Each RPC still performs its own business admission. This coordination is
-process-local and never combines different tokens or Pod UIDs. With
-`positive_ttl_ms=0`, concurrent calls also require separate reviews.
+```sh
+hirouted --role gateway --control-plane https://management.example.com:7443 \
+  --control-plane-ca-file /run/hiroute/management-ca.pem \
+  --join-token-file /run/hiroute/join.token \
+  --node-identity-dir /var/lib/hiroute/node
+```
 
-开启正向缓存后，同一管理进程中使用相同令牌、受众、服务账号和 Pod 身份的并发请求
-可以共用正在执行的 TokenReview。各请求独立计时，等待者不占用复核并发名额。
-复核失败仅通知本次等待者，后续请求重新复核。发起复核的请求超时或取消后，
-仍在等待的请求可以接手。关闭正向缓存时，每个请求仍单独复核。
+These arguments illustrate identity only. Supply the deployment's listener,
+Redis and optional capture settings separately. A fixed host can retain its
+private identity directory across restarts. Keep that directory exclusive to
+one node. Ephemeral replicas each generate a new key and consume a new seat.
+Provision enough seats for replacement and scale-out, and install a new grant
+before expiry if new replicas must join. HiRoute does not distribute grant
+files to hosts or autoscalers.
 
-With defaults, a previously verified token or bound Pod revoked in Kubernetes
-may remain usable for at most five seconds from its last review's start. Set
-`token_review_cache.positive_ttl_ms=0` when deployment policy requires a fresh
-API review for every call. Cached entries have a bounded count and identity byte
-size. Fresh reviews retain the existing concurrency and deadline bounds.
+Business calls and renewal require the issued client certificate. The server
+checks the peer and current workspace and node state on each RPC, including
+calls reusing an existing HTTP/2 connection. A node can renew with the same key
+without reusing the grant. Certificates last at most one hour and cannot outlive
+the issuer. Renewal starts between 40% and 60% of the remaining lifetime.
+Revocation stops new RPCs on the next authorization check. A disconnected
+node may still serve under its valid local configuration and identity until
+expiry. Remove the node from traffic first if immediate isolation is required.
 
-The management caller's own projected bearer is cached in zeroizing memory for
-at most one second by default. The next expired read reopens the projected path,
-so atomic token-file replacement is observed. Failed reads discard the old
-value; HTTP 401/403 clears it before the next review. These are local caches and
-are empty after Management restarts. They provide no configuration lease renewal
-when PostgreSQL is unavailable.
+For upgrades, drain old Gateway processes, back up the database and protected
+keys, apply the migration with the migration role, and issue fresh grants for
+the existing workspaces. Retained service-account records do not authorize
+nodes. Old wire fields are reserved. Roll out matched Management, Gateway and
+manifests before accepting traffic. See the [native enrollment example](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)
+and [maintenance sequence](enterprise-helm.zh-CN.md).
 
 ## Deployment inputs
 
@@ -137,14 +132,9 @@ JSON object requires every field below; all filesystem paths must be absolute:
 | `protection_key_file` | Mounted 32-byte protected root |
 | `tls_directory` | T09 projected server certificate/private-key directory |
 | `tls_reload_interval_ms` | Positive certificate polling interval |
-| `kube_api_server` | Explicit HTTPS Kubernetes API origin |
-| `kube_ca_file`, `kube_bearer_token_file` | Mounted cluster CA and management SA token |
-| `gateway_namespace`, `gateway_service_account` | Default Gateway workload scope auto-registered for the startup workspace |
-| `test_gateway_origins` | Optional map of `{workspace_id: origin}` used by Console online Gateway route tests |
-| `token_review_timeout_ms`, `token_review_concurrency` | Positive review deadline/capacity |
-| `token_review_cache.positive_ttl_ms` | API-verified positive identity lifetime, 0–60000 ms, default 15000; zero disables decision reuse |
-| `token_review_cache.capacity` | Positive identity entries, 1–65536, default 1024 |
-| `token_review_cache.bearer_refresh_ms` | Management projected-token read interval, 0–60000 ms, default 30000; zero reopens for every review |
+| `node_ca_cert_file` | Single PEM CA certificate for signing and verifying node identities |
+| `node_ca_key_file` | Matching private signing key, readable only by Management |
+| `test_gateway_origins` | Optional map of workspace IDs to origins for online route tests |
 | `policy.manifest_ttl_ms` | Positive complete-snapshot TTL |
 | `policy.credential_ttl_ms`, `policy.hmac_ttl_ms` | Positive material lease durations |
 | `policy.refresh_ahead_ms` | Less than both material durations |
@@ -154,7 +144,10 @@ JSON object requires every field below; all filesystem paths must be absolute:
 The platform certificate service owns issuance and renewal of management RPC
 certificates and keeps the CA signing key. Mount its serving certificate chain
 and matching private key into `tls_directory` as `tls.crt` and `tls.key`.
-Management reloads the projected pair. Gateways verify the management service
+Management reloads a regular file pair or a projected directory generation.
+A changed pair is used only after the certificate and key match. Rotate the
+separate node CA through a controlled restart and re-enrollment. It is loaded
+once at startup and does not support overlapping trust roots. Gateways verify the management service
 name and certificate chain using the platform-provided CA bundle.
 
 管理 RPC 的 TLS 证书由平台的专用证书服务签发和续期，CA 签名私钥由该服务保管。
@@ -163,7 +156,7 @@ Gateway 使用平台提供的 CA 信任包校验服务名和证书链。
 
 Lease and capacity values are explicit deployment inputs. The management listener
 always includes the Direct ReportUsageBatch receiver alongside SyncConfig.
-Authenticated workload identity and the confirmed live process in PostgreSQL
+Authenticated node identity and the confirmed live process in PostgreSQL
 supply admission; no operator-owned producer or volume registration is required.
 Each accepted usage batch is acknowledged only after its PG transaction commits.
 See the [management receiver contract](../crates/management-rpc/README.md).
@@ -237,12 +230,11 @@ without creating it. A recovery-in-progress workspace stays fenced. This command
 rejects migration/owner identities and requires the runtime role's schema access
 and SELECT permission on the Gateway sync tables. It needs no protection key.
 Wait for a non-null, ready epoch and confirmed full configuration on both
-Gateways before opening model traffic. Process restarts and Pod replacement need
+Gateways before opening model traffic. Process restarts and node replacement need
 fresh authenticated SyncConfig, with no producer-registration step.
 
 中文要点：`gateway-epoch` 只读，不创建工作区或解除恢复围栏。确认当前代已就绪，
-两个 Gateway 均安装并确认完整配置后再开放流量。新 Pod／进程通过原 TLS 和
-TokenReview 身份重新同步，无需登记卷或生产者。
+两个 Gateway 均安装并确认完整配置后再开放流量。新进程通过节点证书和新的进程代次重新同步，无需登记卷或生产者。
 
 ## Publication and failure behavior
 
@@ -268,9 +260,9 @@ serve, and previously sent attempts can settle against their original period.
 Each publication CAS binds all components to one bundle revision. SyncConfig reads
 fresh committed PG authority even for Unchanged. PG failure cannot renew TTL.
 The same `sync_reply` READ COMMITTED transaction takes a shared workspace row
-lock (`FOR SHARE`). Distinct Gateway Pods can synchronize concurrently while
+lock (`FOR SHARE`). Distinct Gateway nodes can synchronize concurrently while
 publication, configuration and epoch writers keep their exclusive `FOR UPDATE`
-workspace fence. A Pod-name transaction advisory lock serializes contact,
+workspace fence. A node-scoped transaction advisory lock serializes contact,
 confirmation and process replacement, including the first session insert.
 The transaction fences replaced identities and delayed confirmations, and commits the accepted
 confirmation, deletion progress and PG-selected `last_contact_at_ms` together. A
@@ -297,7 +289,7 @@ look for `stage=publish outcome=publication_reused` on publication or
 revisions or payloads, deletion cursors, identity and recovery failures.
 Gateway RPCs retain their existing status codes and generic messages.
 
-A new process always receives Full, including when its Pod UID matches
+A new process always receives Full, including when its node ID matches
 the previous process. Deletion pages are ordered within control_epoch; ACKs cannot
 advance beyond an offered prefix, old epochs cannot clear new state, and an old or
 unproven cursor requires a complete mirror reset. Rejected versions retain bounded
@@ -313,9 +305,8 @@ does not claim that enterprise administrator credential-input UI is implemented.
 ## 验收与证据边界
 
 管理端的完整快照从 PG 已提交 active 发布头和配套依赖生成，复用现有 Plan 编译、
-价格计算与 Gateway 内存安装器。`--management-sync-config` 显式开启 TLS + TokenReview
-监听；省略时沿用旧管理端入口。所有 TTL、提前刷新和并发参数由部署方明确提供，
-没有暗含的生产默认值。外部保护根固定为非零 32 字节；换根不能覆盖旧密文。
+价格计算与 Gateway 内存安装器。`--management-sync-config` 显式开启节点注册和双向 TLS
+监听；省略时沿用旧管理端入口。快照 TTL 与提前刷新时间由部署方明确提供。外部保护根固定为非零 32 字节；换根不能覆盖旧密文。
 
 真实 `sync_reply` 在同一个 READ COMMITTED 工作区事务中完成替换围栏、确认、
 删除进度和 PG 服务端联系时间；后续同步校验失败时整体回滚。清单／凭据租约
@@ -334,7 +325,7 @@ SyncConfig 仍由原事务选择响应和续租。首次或变更发布复用成
 `stage=publish outcome=refresh_reused`。可按静态 `stage`、`code`、`reason` 区分发布输入变化、
 版本或载荷冲突、删除游标、身份和恢复围栏。RPC 保持现有状态码和通用消息。
 
-新进程必须先取得完整有效快照，即使 Pod UID 不变。PG 断连、依赖缺失、
+新进程必须先取得完整有效快照，即使 节点 ID 不变。PG 断连、依赖缺失、
 凭据撤销或传输语义不一致均不能生成新可用清单。删除游标按 control_epoch 单调分页，
 只接受已下发且完成本地清理的 ACK；过旧或无法证明的游标返回整镜像重置。
 预算这里只发布真实账本已经供应的周期、代次和定义引用，不用配置金额充值或重置。
@@ -342,7 +333,7 @@ SyncConfig 仍由原事务选择响应和续租。首次或变更发布复用成
 真实 PG 仓储向量位于 `crates/management-storage/tests/snapshot.rs`，真实管理进程
 V1/V2 组装向量位于 `crates/daemon/src/management/sync_tests.rs`。用例需要显式独占
 `HIROUTE_PG_FIXTURE_MANIFEST`，执行遵循项目验证脚本与提交绑定。内部适配断言不替代
-T10/T15 凭据经 TLS 同步、真实上游和账务对账；T09 的受控 TokenReview 不替代真实集群
+T10/T15 凭据经 TLS 同步、真实上游和账务对账；本地节点证书测试 不替代真实集群
 身份、证书轮换及 Higress xDS 验收。用量 ACK 只表示对应 PostgreSQL 事务已经提交。
 
 Session erasure and optional management `deletion_redis` use the [single PG transaction and independent cleanup phases](management-session-deletion.md). A replica timeout is not a clear ACK.
@@ -353,8 +344,8 @@ Session erasure and optional management `deletion_redis` use the [single PG tran
 
 GatewayControl still exposes exactly `SyncConfig` and `ReportUsageBatch`.
 Optional content/lifecycle delivery uses the independent internal
-`hiroute.tier2.v1.GatewayTier2` service on that same TLS port. Its projected token,
-Service DNS/CA rotation, bounded-freshness Pod-bound TokenReview, inbound deadline and process
+`hiroute.tier2.v1.GatewayTier2` service on that same TLS port. Its node authentication,
+server certificate rotation, inbound deadline and process
 shutdown are shared with the existing listener. No second plaintext port or
 administrator/employee permission flow is introduced.
 
@@ -372,7 +363,7 @@ To enable it, add an explicit `tier2` object to the management sync deployment:
 
 These limits are deployment inputs, not calibrated production defaults. Omit
 `tier2` to leave its service unregistered. The receiver derives stream bindings
-from the authenticated Pod and confirmed process in the same PG transaction;
+from the authenticated node and confirmed process in the same PG transaction;
 there is no holder, claim or producer-registration input. A replacement process
 must first complete authenticated configuration sync.
 
@@ -389,7 +380,7 @@ checks and deletion barriers remain in force. An unavailable volatile tail stays
 unknown without an invented loss count. Disabling capture neither persists bodies
 nor rewrites historical capture status.
 
-管理端显式配置 `tier2.managed_capture: true` 后，发送端通过已验证的 Pod 与当前进程
+管理端显式配置 `tier2.managed_capture: true` 后，发送端通过已验证的节点与当前进程
 自动绑定，不依赖卷、holder 或生产者登记文件。Gateway 配置独立 Content 临时目录和
 超时；正文采集由默认关闭的工作区策略控制。重启或替换需要先完成完整配置同步。
 正文状态依据请求发生时的采集策略和留存证据；后续启停不会改写历史状态。

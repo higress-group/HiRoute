@@ -58,7 +58,6 @@ fn direct_usage_retries_over_tls_and_flushes_on_sigterm() {
     let authority = Authority::new();
     rotate_ca(dir, authority.certificate.pem().as_bytes());
     fs::write(dir.join("token"), "metrics-token\n").unwrap();
-    fs::write(dir.join("accepted-token"), "Bearer metrics-token").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

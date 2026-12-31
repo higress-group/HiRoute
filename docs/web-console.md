@@ -203,19 +203,17 @@ In a trusted enterprise Management Console session, the outer sidebar focuses on
 shortcuts) and **Settings**. Local `--role all` sessions retain the standard
 single-workspace sidebar unchanged.
 
-Open **Cluster management** to inspect every registered Workspace (each
-representing one isolated business gateway), its bound Kubernetes
-ServiceAccounts, active Gateway instance status and PostgreSQL pool health.
-Administrators can create a new blank Workspace, rename display names, bind or
-unbind Kubernetes `(namespace, service_account)` pairs, and archive retired
-non-default Workspaces (two-state lifecycle: `active` / `archived`).
+Open **Cluster management → New gateway**. Each gateway has one workspace
+with its own models, upstream endpoints, routing and observation data. The
+default gateway is protected from archival. **Node management** shows node
+registration, last contact and confirmed configuration separately.
 
-Select any Workspace to enter its secondary navigation (**Instances**,
-**Models**, **Smart routing**, **Sessions**, **Capture config**). Inside
-a Workspace, **Instances** compares the target version with each Gateway's last
-confirmed version, shows rejection reasons and reveals stale/replaced Pod
-sessions under **History**. Archived Workspaces stay accessible in read-only
-mode for historical Sessions and configuration review while rejecting writes.
+In **Access management**, choose an expiry and the maximum number of new nodes.
+Copy the join credential into a private file before closing the dialog. It cannot
+be displayed again. Disabling the credential prevents registration. To withdraw
+an existing node's access, drain it and confirm **Revoke node** separately.
+An archived gateway keeps read-only records. See [node startup and renewal](management-gateway-sync.md#node-access).
+
 The overview counts contacts in the last 60 seconds. A replaced Pod may still
 appear briefly. Check Kubernetes readiness before opening traffic. Expand a
 workspace to inspect its sync records. The return arrow remains available in
@@ -235,22 +233,17 @@ Owner-authenticated cluster management endpoints under `/api/console/v1/cluster/
 
 - `POST /api/console/v1/cluster/workspaces/read` (`{}`) returns
   `defaultWorkspaceId`, PostgreSQL `pool` metrics, and all `workspaces` with
-  their active workload bindings, latest target version, gateway instances and
-  whether a Gateway test origin is configured.
-- `POST /api/console/v1/cluster/workspaces/create` creates a new blank `active`
-  workspace and its optional Kubernetes ServiceAccount binding in one transaction.
-  A binding conflict leaves the workspace ID available for another attempt.
-  Control and observation initialization follows the commit and can be retried.
-- `POST /api/console/v1/cluster/workspaces/update` renames a Workspace's display
-  name.
-- `POST /api/console/v1/cluster/workspaces/archive` archives a non-default
-  Workspace, revoking its workload bindings immediately.
-- `POST /api/console/v1/cluster/workloads/bind` and
-  `/api/console/v1/cluster/workloads/unbind` manage `(namespace, service_account)`
-  bindings. Drain traffic before confirming **Unbind**. The Console sends the
-  observed `workspace_id` and `binding_generation`. If the account has been
-  reassigned or rebound, HTTP 409 `WORKLOAD_BINDING_CHANGED` leaves the
-  replacement intact. Review the refreshed binding before retrying.
+  their registered nodes, grant metadata, latest target version, observed
+  instances and availability of a Gateway test origin. No join token is returned.
+- `POST /api/console/v1/cluster/workspaces/create` accepts `workspace_id` and
+  `display_name`. The Console generates an internal ID for a new gateway.
+- `POST /api/console/v1/cluster/workspaces/update` changes the display name.
+- `POST /api/console/v1/cluster/workspaces/archive` disables enrollment and
+  node authorization for a non-default workspace.
+- `POST /api/console/v1/cluster/join-tokens/create` takes `workspace_id`,
+  `ttl_seconds` and `max_nodes`, and returns `grant` and the secret `token` once.
+- `POST /api/console/v1/cluster/join-tokens/revoke` takes `workspace_id` and `grant_id`.
+- `POST /api/console/v1/cluster/nodes/revoke` takes `workspace_id` and `node_id`.
 
 Existing `/api/console/v1/workspace/*` and `/api/console/v1/command/*` endpoints
 accept an optional `X-HiRoute-Workspace` header in Management mode (defaulting
@@ -268,7 +261,7 @@ response bodies on managed Gateways. Turning it off keeps already retained
 content, which remains subject to existing deletion and retention controls.
 
 The control requires a running management SyncConfig listener with
-`tier2.managed_capture: true` and a managed Tier 2 receiver bound to authenticated Pod/process identity.
+`tier2.managed_capture: true` and a managed Tier 2 receiver bound to authenticated node/process identity.
 Gateways need managed capture provisioning to apply the policy. Static deployments
 show dynamic switching as unavailable. After bootstrap,
 a click saves the workspace policy in PostgreSQL without restarting services or

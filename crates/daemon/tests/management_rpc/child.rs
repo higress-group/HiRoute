@@ -6,9 +6,8 @@ use hiroute_diagnostics::{
     runtime::{DiagnosticRuntime, RuntimeConfig},
 };
 use hiroute_domain::WorkspaceId;
-use hiroute_management_rpc::{
-    AllowedServiceAccount, AuthBoundary, KubeReviewConfig, KubeTokenReviewer, ProjectedTls,
-};
+use hiroute_management_rpc::{AuthBoundary, ProjectedTls};
+use hiroute_management_storage::{PgConfig, PgPool};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -17,9 +16,8 @@ use sha2::{Digest, Sha256};
 pub(super) struct Config {
     pub root: PathBuf,
     pub pg_config: PathBuf,
-    pub api_origin: String,
-    pub api_ca: PathBuf,
-    pub api_token: PathBuf,
+    pub node_ca: PathBuf,
+    pub node_key: PathBuf,
     pub tls_directory: PathBuf,
 }
 
@@ -36,12 +34,12 @@ pub(super) fn run() {
         parent_session_id: None,
         level_override: None,
     }));
-    let pg = serde_json::from_slice(&std::fs::read(config.pg_config).unwrap()).unwrap();
+    let pg: PgConfig = serde_json::from_slice(&std::fs::read(config.pg_config).unwrap()).unwrap();
     let assets = config.root.join("assets");
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "T09 lifecycle fixture").unwrap();
     let mut management = hiroute_daemon::management::start_management(
-        pg,
+        pg.clone(),
         WorkspaceId::parse("t09-process").unwrap(),
         &config.root.join("storage"),
         &config.root.join("run"),
@@ -51,19 +49,16 @@ pub(super) fn run() {
     )
     .unwrap();
     let tls = ProjectedTls::load(&config.tls_directory, Arc::new(|_| {})).unwrap();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let pool = executor.block_on(PgPool::open(pg)).unwrap();
     let auth = AuthBoundary::new(
-        KubeTokenReviewer::new(KubeReviewConfig {
-            api_server: config.api_origin,
-            ca_pem: std::fs::read(config.api_ca).unwrap(),
-            bearer_token_file: config.api_token,
-        })
-        .unwrap(),
-        AllowedServiceAccount {
-            namespace: "gateway-system".into(),
-            service_account: "gateway".into(),
-        },
-        Duration::from_millis(120),
-        1,
+        pool,
+        &std::fs::read(config.node_ca).unwrap(),
+        &std::fs::read(config.node_key).unwrap(),
     )
     .unwrap();
     // Test-only observable handlers. This does not implement T07 configuration

@@ -1,5 +1,5 @@
 //! The complete SyncConfig transaction must share a configuration fence across
-//! different Pods while preserving per-name replacement and writer exclusion.
+//! different nodes while preserving per-node replacement and writer exclusion.
 use super::*;
 use std::time::Duration;
 
@@ -58,10 +58,9 @@ fn real_pg_sync_pods_share_workspace_fence_and_keep_per_name_and_writer_exclusio
     let version = publish(&store, 1000);
     let mut a = request(&workspace, "process-a");
     let mut b = request(&workspace, "process-b");
-    b.instance.as_mut().unwrap().pod_name = "gateway-1".into();
-    b.instance.as_mut().unwrap().pod_uid = "pod-b".into();
-    store.sync_reply(&a, "pod-uid", 1100, 500, 2).unwrap();
-    store.sync_reply(&b, "pod-b", 1100, 500, 2).unwrap();
+    b.instance.as_mut().unwrap().node_id = OTHER_NODE_ID.into();
+    store.sync_reply(&a, NODE_ID, 1100, 500, 2).unwrap();
+    store.sync_reply(&b, OTHER_NODE_ID, 1100, 500, 2).unwrap();
     a.confirmed_version = Some(version.clone());
     b.confirmed_version = Some(version);
 
@@ -70,21 +69,24 @@ fn real_pg_sync_pods_share_workspace_fence_and_keep_per_name_and_writer_exclusio
         let mut client = pool.get().await.unwrap();
         let observer = pool.get().await.unwrap();
         let tx = client.transaction().await.unwrap();
+        // This lock holder deliberately remains idle across bounded observation
+        // windows. Scope its timeout to this test transaction, not the fixture.
+        tx.batch_execute("SET LOCAL idle_in_transaction_session_timeout='10s'").await.unwrap();
         tx.query_one(
             "SELECT revision FROM hiroute.workspace_revision_heads WHERE workspace_id=$1 FOR SHARE",
             &[&workspace.as_str()],
         ).await.unwrap();
-        let name = serde_json::to_string(&("hiroute", workspace.as_str(), "gateway-system", "gateway-0")).unwrap();
+        let name = serde_json::to_string(&("hiroute", workspace.as_str(), "@hiroute-node", NODE_ID)).unwrap();
         tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", &[&name]).await.unwrap();
         let owner = store.clone();
         let request_a = a.clone();
-        let mut blocked = tokio::task::spawn_blocking(move || owner.sync_reply(&request_a, "pod-uid", 1200, 500, 2));
+        let mut blocked = tokio::task::spawn_blocking(move || owner.sync_reply(&request_a, NODE_ID, 1200, 500, 2));
         let per_name_wait = wait_for_lock_waiter(&observer, "%pg_advisory_xact_lock(hashtextextended%") .await;
         let owner = store.clone();
         let request_b = b.clone();
-        let mut parallel = tokio::task::spawn_blocking(move || owner.sync_reply(&request_b, "pod-b", 1200, 500, 2));
+        let mut parallel = tokio::task::spawn_blocking(move || owner.sync_reply(&request_b, OTHER_NODE_ID, 1200, 500, 2));
         let parallel_result = tokio::time::timeout(Duration::from_secs(2), &mut parallel).await;
-        let same_pod_still_waits = !blocked.is_finished();
+        let same_node_still_waits = !blocked.is_finished();
         // Release before any assertion, including on the old exclusive-lock code.
         tx.rollback().await.unwrap();
         let a_reply = (&mut blocked).await.unwrap().unwrap();
@@ -92,22 +94,25 @@ fn real_pg_sync_pods_share_workspace_fence_and_keep_per_name_and_writer_exclusio
             Ok(result) => result.unwrap().unwrap(),
             Err(_) => {
                 let _ = parallel.await;
-                panic!("another Pod's SyncConfig waited for the shared workspace fence");
+                panic!("another node's SyncConfig waited for the shared workspace fence");
             }
         };
-        assert!(per_name_wait && same_pod_still_waits);
+        assert!(per_name_wait && same_node_still_waits);
         assert!(matches!(a_reply.configuration, Some(Configuration::Unchanged(_))));
         assert!(matches!(b_reply.configuration, Some(Configuration::Unchanged(_))));
 
         // Configuration publication and epoch writers retain FOR UPDATE. Even
         // an Unchanged lease must wait for that transaction to finish.
         let tx = client.transaction().await.unwrap();
+        // This lock holder deliberately remains idle across bounded observation
+        // windows. Scope its timeout to this test transaction, not the fixture.
+        tx.batch_execute("SET LOCAL idle_in_transaction_session_timeout='10s'").await.unwrap();
         tx.query_one(
             "SELECT revision FROM hiroute.workspace_revision_heads WHERE workspace_id=$1 FOR UPDATE",
             &[&workspace.as_str()],
         ).await.unwrap();
         let owner = store.clone();
-        let mut blocked_writer = tokio::task::spawn_blocking(move || owner.sync_reply(&b, "pod-b", 1300, 500, 2));
+        let mut blocked_writer = tokio::task::spawn_blocking(move || owner.sync_reply(&b, OTHER_NODE_ID, 1300, 500, 2));
         let writer_wait = wait_for_lock_waiter(&observer, "%workspace_revision_heads%FOR SHARE%").await;
         let writer_still_blocks = !blocked_writer.is_finished();
         tx.rollback().await.unwrap();
@@ -120,13 +125,18 @@ fn real_pg_sync_pods_share_workspace_fence_and_keep_per_name_and_writer_exclusio
         let pool = PgPool::open(fixture.config("migrate")).await.unwrap();
         let mut client = pool.get().await.unwrap();
         let tx = client.transaction().await.unwrap();
+        // This lock holder deliberately remains idle across bounded observation
+        // windows. Scope its timeout to this test transaction, not the fixture.
+        tx.batch_execute("SET LOCAL idle_in_transaction_session_timeout='10s'")
+            .await
+            .unwrap();
         tx.batch_execute("LOCK TABLE hiroute.gateway_bundle_materials IN ACCESS EXCLUSIVE MODE")
             .await
             .unwrap();
         // A warm heartbeat should complete even when the full verification
         // query would block. Release the lock before joining a timed-out call.
         let mut heartbeat =
-            tokio::task::spawn_blocking(move || store.sync_reply(&a, "pod-uid", 1400, 500, 2));
+            tokio::task::spawn_blocking(move || store.sync_reply(&a, NODE_ID, 1400, 500, 2));
         let result = tokio::time::timeout(Duration::from_secs(2), &mut heartbeat).await;
         tx.rollback().await.unwrap();
         let reply = match result {

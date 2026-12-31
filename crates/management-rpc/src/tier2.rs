@@ -1,4 +1,4 @@
-//! Tier2 business adapter for a fresh T09-reviewed caller. Its separate optional
+//! Tier2 business adapter for a fresh certificate-authenticated node. Its separate optional
 //! wire service never returns Tier1 accounting watermarks.
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,7 +13,7 @@ use hiroute_management_storage::observation_query::tier2::{
 use tokio::sync::Semaphore;
 use tonic::Status;
 
-use crate::{WorkloadIdentity, review::ProcessEpochValidation};
+use crate::{NodeIdentity, identity::ProcessEpochValidation};
 pub mod wire;
 
 /// All limits are explicit deployment inputs; no production calibration is
@@ -62,28 +62,22 @@ const MAX_CACHED_DIRECT_GRANTS: usize = 1024;
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct DirectGrantKey {
     workspace_id: String,
-    binding_generation: u64,
-    namespace: String,
-    service_account: String,
-    pod_name: String,
-    pod_uid: String,
+    node_generation: u64,
+    node_id: String,
     channel: Tier2Channel,
 }
 
 impl DirectGrantKey {
     fn from_instance(
         workspace_id: &str,
-        binding_generation: u64,
+        node_generation: u64,
         instance: &InstanceIdentity,
         channel: Tier2Channel,
     ) -> Self {
         Self {
             workspace_id: workspace_id.to_owned(),
-            binding_generation,
-            namespace: instance.namespace.clone(),
-            service_account: instance.service_account.clone(),
-            pod_name: instance.pod_name.clone(),
-            pod_uid: instance.pod_uid.clone(),
+            node_generation,
+            node_id: instance.node_id.clone(),
             channel,
         }
     }
@@ -188,24 +182,17 @@ impl Tier2Receiver {
 
     async fn resolve_backend(
         &self,
-        caller: &WorkloadIdentity,
+        caller: &NodeIdentity,
     ) -> Result<(Arc<PgTier2Store>, Authority, bool), Status> {
         match &self.backend {
             Tier2Backend::Static { store, authority } => {
-                if caller
-                    .workspace_id
-                    .as_deref()
-                    .is_some_and(|bound| bound != authority.workspace)
-                {
+                if caller.workspace_id != authority.workspace {
                     return Err(Status::permission_denied("Tier2 workspace mismatch"));
                 }
                 Ok((Arc::clone(store), (**authority).clone(), false))
             }
             Tier2Backend::Dynamic { resolver } => {
-                let bound = caller
-                    .workspace_id
-                    .as_deref()
-                    .ok_or_else(|| Status::permission_denied("missing bound workspace"))?;
+                let bound = caller.workspace_id.as_str();
                 let (store, epoch) = resolver.resolve_store(bound).await?;
                 let authority = Authority::new(bound, &epoch)
                     .map_err(|_| Status::unavailable("Tier2 workspace epoch invalid"))?;
@@ -218,13 +205,12 @@ impl Tier2Receiver {
         &self,
         store: &PgTier2Store,
         workspace_id: &str,
-        binding_generation: u64,
+        node_generation: u64,
         instance: &InstanceIdentity,
         channel: Tier2Channel,
         bypass_cache: bool,
     ) -> Result<Tier2HolderGrant, Status> {
-        let key =
-            DirectGrantKey::from_instance(workspace_id, binding_generation, instance, channel);
+        let key = DirectGrantKey::from_instance(workspace_id, node_generation, instance, channel);
         if !bypass_cache
             && let Some(cached) = self
                 .direct_grants
@@ -248,7 +234,7 @@ impl Tier2Receiver {
     fn invalidate_direct_grants(
         &self,
         workspace_id: &str,
-        binding_generation: u64,
+        node_generation: u64,
         instance: &InstanceIdentity,
         channels: &[Tier2Channel],
     ) {
@@ -259,7 +245,7 @@ impl Tier2Receiver {
         for &channel in channels {
             cache.remove(&DirectGrantKey::from_instance(
                 workspace_id,
-                binding_generation,
+                node_generation,
                 instance,
                 channel,
             ));
@@ -271,7 +257,7 @@ impl Tier2Receiver {
     /// rejects immediately instead of retaining unbounded waiting batch bodies.
     pub async fn receive_before(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         instance: InstanceIdentity,
         records: Vec<Tier2Record>,
         inbound_deadline: Instant,
@@ -333,7 +319,7 @@ impl Tier2Receiver {
                             .resolve_direct_grant(
                                 &store,
                                 &authority.workspace,
-                                caller.binding_generation,
+                                caller.node_generation,
                                 &instance,
                                 channel,
                                 false,
@@ -353,7 +339,7 @@ impl Tier2Receiver {
                     let channels: Vec<Tier2Channel> = by_channel.keys().copied().collect();
                     self.invalidate_direct_grants(
                         &authority.workspace,
-                        caller.binding_generation,
+                        caller.node_generation,
                         &instance,
                         &channels,
                     );
@@ -368,7 +354,7 @@ impl Tier2Receiver {
                                     .resolve_direct_grant(
                                         &store,
                                         &authority.workspace,
-                                        caller.binding_generation,
+                                        caller.node_generation,
                                         &instance,
                                         channel,
                                         true,
@@ -465,11 +451,9 @@ impl Authority {
         Ok(())
     }
 }
-fn check_instance(caller: &WorkloadIdentity, instance: &InstanceIdentity) -> Result<(), Status> {
+fn check_instance(caller: &NodeIdentity, instance: &InstanceIdentity) -> Result<(), Status> {
     if !caller.matches_instance(instance, ProcessEpochValidation::Portable) {
-        return Err(Status::permission_denied(
-            "Tier2 workload identity mismatch",
-        ));
+        return Err(Status::permission_denied("Tier2 node identity mismatch"));
     }
     Ok(())
 }
@@ -503,10 +487,10 @@ fn quarantined() -> Status {
 #[cfg(test)]
 mod tests;
 impl Tier2Receiver {
-    /// Bind fresh workload-authenticated channel identities to the current process.
+    /// Bind authenticated node channel identities to the current process.
     pub async fn announce_before(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         instance: InstanceIdentity,
         anchor: hiroute_control_protocol::v1::BundleVersion,
         streams: Vec<hiroute_control_protocol::tier2::v1::Tier2Stream>,
@@ -563,7 +547,7 @@ impl Tier2Receiver {
                         self.resolve_direct_grant(
                             &store,
                             &authority.workspace,
-                            caller.binding_generation,
+                            caller.node_generation,
                             &instance,
                             channel,
                             false,
@@ -593,7 +577,7 @@ impl Tier2Receiver {
                     let channel_list: Vec<Tier2Channel> = channels.iter().copied().collect();
                     self.invalidate_direct_grants(
                         &authority.workspace,
-                        caller.binding_generation,
+                        caller.node_generation,
                         &instance,
                         &channel_list,
                     );
@@ -603,7 +587,7 @@ impl Tier2Receiver {
                             self.resolve_direct_grant(
                                 &store,
                                 &authority.workspace,
-                                caller.binding_generation,
+                                caller.node_generation,
                                 &instance,
                                 notice.channel,
                                 true,

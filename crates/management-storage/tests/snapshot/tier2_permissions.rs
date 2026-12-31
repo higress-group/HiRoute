@@ -56,22 +56,15 @@ fn runtime_role_announces_and_admits_content_without_bundle_update_privilege() {
     );
     let version = publish(&snapshots, 1000);
     let mut req = request(&workspace, "tier2-process");
-    let first = snapshots
-        .sync_reply(&req, "pod-uid", 1100, 2000, 2)
-        .unwrap();
+    let first = snapshots.sync_reply(&req, NODE_ID, 1100, 2000, 2).unwrap();
     req.confirmed_version = Some(version.clone());
     req.deletion_cursor = first.deletions.as_ref().and_then(|p| p.next.clone());
     req.cleared_through = req.deletion_cursor.clone();
-    snapshots
-        .sync_reply(&req, "pod-uid", 1200, 2000, 2)
-        .unwrap();
+    snapshots.sync_reply(&req, NODE_ID, 1200, 2000, 2).unwrap();
     let instance = req.instance.unwrap();
     let grant = Tier2HolderGrant {
         authorization_id: "t35-runtime-permissions".into(),
-        namespace: instance.namespace.clone(),
-        service_account: instance.service_account.clone(),
-        pod_name: instance.pod_name.clone(),
-        pod_uid: instance.pod_uid.clone(),
+        node_id: instance.node_id.clone(),
         channels: vec![Tier2Channel::Lifecycle, Tier2Channel::ConversationContent],
     };
     let streams = [

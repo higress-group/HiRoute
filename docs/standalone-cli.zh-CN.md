@@ -33,12 +33,14 @@ hirouted --role management \
 `HIROUTE_RUNTIME_DIR=/absolute/path/management-run`。控制台复用现有登录和 Plan 编辑器。
 管理角色报告 `daemon_role=management`，将 workspace 配置和 Plan 存入 PostgreSQL，提供
 Local Control 和已配置的控制台监听。进程在前台运行，Unix 下收到 SIGINT/SIGTERM 后正常退出，
-也可通过可选的继承 `--shutdown-fd` 管道 EOF 请求退出。每个工作区运行一个管理进程，重启时保留所有权锁目录和控制台所有者的凭据文件；active 发布头及可恢复前代保存在 PostgreSQL。
+也可通过可选的继承 `--shutdown-fd` 管道 EOF 请求退出。同一管理进程管理工作区目录；初始 `--workspace` 指定默认工作区，其他业务网关各自配置并登记节点。重启时保留所有权锁目录和控制台所有者的凭据文件；active 发布头及可恢复前代保存在 PostgreSQL。
 
 如需开启内部 SyncConfig 监听，先执行 `bootstrap-gateway-sync`，再添加
-`--management-sync-config /absolute/path/sync.json`。TLS、TokenReview、外部保护根及有效期策略
+`--management-sync-config /absolute/path/sync.json`。服务端 TLS、独立节点签发 CA、外部保护根及有效期策略
 均需显式配置，详见[管理端 Gateway 同步](management-gateway-sync.md)。该监听同时接收 Direct 用量批次，
 只在 PostgreSQL 提交对应事务后返回 ACK。
+Gateway 先用限定工作区、有效期和名额的接入令牌注册，随后在同一 TLS 端口用各自的客户端证书调用业务 RPC。此流程不需要 Kubernetes API、ServiceAccount Token 或 Pod 参数。固定主机使用独占的 `--node-identity-dir` 保存私钥和证书，凭有效的已保存身份重连时不再消耗注册名额。撤销或过期后需明确重新授权，不能用旧接入令牌静默恢复。可复用[独立 CA 与原生进程启动示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)。
+
 PG 会话、费用和质量查询需先由迁移身份安装 T95 查询 schema，并在 SyncConfig 参数之外添加
 `--management-observation-key-file /absolute/path/observation-cursor.key`。该挂载是独立、非零的
 32 字节二进制部署密钥；查询副本和重启须使用同键。accounting epoch 只取受保护的 PG

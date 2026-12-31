@@ -110,7 +110,7 @@ impl PgObservationStore {
                 // superseded entries. Neither silence nor replacement proves
                 // that an old in-memory mirror has actually disappeared.
                 let rows=tx.query("SELECT DISTINCT pod_uid,process_epoch FROM gateway_sync_sessions WHERE workspace_id=$1 AND control_epoch=$2 ORDER BY pod_uid,process_epoch",&[&scope.workspace,&epoch]).await.map_err(storage)?;
-                let replicas=rows.iter().map(|row|Ok(Replica{pod_uid:row.try_get(0).map_err(storage)?,process_epoch:row.try_get(1).map_err(storage)?})).collect::<Result<Vec<_>,Error>>()?;
+                let replicas=rows.iter().map(|row|Ok(Replica{node_id:row.try_get(0).map_err(storage)?,process_epoch:row.try_get(1).map_err(storage)?})).collect::<Result<Vec<_>,Error>>()?;
                 let sequence=global_head.checked_add(1).ok_or(Error::Corrupt)?;
                 let generation:String=tx.query_one("SELECT greatest(coalesce((SELECT max(session_generation) FROM gateway_deletion_barriers WHERE workspace_id=$1 AND control_epoch=$2 AND session_id=$3),0),coalesce((SELECT max(session_generation) FROM deletion_compensation WHERE workspace=$1 AND control_epoch=$2 AND session_id=$3),0))::text",&[&scope.workspace,&epoch,&spec.session_id.as_str()]).await.map_err(storage)?.try_get(0).map_err(storage)?;
                 let generation=generation.parse::<i64>().map_err(storage)?.checked_add(1).ok_or(Error::Corrupt)?;

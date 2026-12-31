@@ -19,11 +19,13 @@ use tonic::transport::Server;
 use tonic::transport::server::{TcpConnectInfo, TlsConnectInfo};
 use tonic::{Request, Response, Status};
 
+#[derive(Clone)]
 struct Peer {
     root: PathBuf,
     records: Arc<Mutex<File>>,
     certificate: String,
     server: SocketAddr,
+    node_ca: Arc<(rcgen::Certificate, rcgen::KeyPair)>,
 }
 
 #[tonic::async_trait]
@@ -32,17 +34,8 @@ impl GatewayControl for Peer {
         &self,
         request: Request<SyncConfigRequest>,
     ) -> Result<Response<SyncConfigResponse>, Status> {
-        let token = request
-            .metadata()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok());
-        let accepted = token
-            == Some(
-                fs::read_to_string(self.root.join("accepted-token"))
-                    .unwrap()
-                    .as_str(),
-            );
-        let token_sha256 = token.map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
+        let accepted = authenticate(&request);
+        let bearer_present = request.metadata().contains_key("authorization");
         let peer = request
             .extensions()
             .get::<TlsConnectInfo<TcpConnectInfo>>()
@@ -57,11 +50,8 @@ impl GatewayControl for Peer {
             "server": self.server.to_string(),
             "certificate_sha256": self.certificate,
             "accepted": accepted,
-            "token_sha256": token_sha256,
-            "namespace": instance.namespace,
-            "service_account": instance.service_account,
-            "pod_uid": instance.pod_uid,
-            "pod_name": instance.pod_name,
+            "bearer_present": bearer_present,
+            "node_id": instance.node_id,
             "process_epoch": instance.process_epoch,
             "confirmed": request.confirmed_version.as_ref().map(|v| v.bundle_revision),
             "rejected": request.rejected_version.as_ref().map(|v| v.bundle_revision),
@@ -75,7 +65,7 @@ impl GatewayControl for Peer {
         drop(records);
         if !accepted {
             return Err(Status::unauthenticated(
-                "controlled peer rejected projected token",
+                "controlled peer requires node certificate",
             ));
         }
         let mut response = decode_sync_response(&fs::read(self.root.join("response.pb")).unwrap())
@@ -118,17 +108,8 @@ impl GatewayControl for Peer {
         &self,
         request: Request<ReportUsageBatchRequest>,
     ) -> Result<Response<ReportUsageBatchResponse>, Status> {
-        let token = request
-            .metadata()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok());
-        let accepted = token
-            == Some(
-                fs::read_to_string(self.root.join("accepted-token"))
-                    .unwrap()
-                    .as_str(),
-            );
-        let token_sha256 = token.map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
+        let accepted = authenticate(&request);
+        let bearer_present = request.metadata().contains_key("authorization");
         let peer = request
             .extensions()
             .get::<TlsConnectInfo<TcpConnectInfo>>()
@@ -142,11 +123,8 @@ impl GatewayControl for Peer {
             "server": self.server.to_string(),
             "certificate_sha256": self.certificate,
             "accepted": accepted,
-            "token_sha256": token_sha256,
-            "namespace": instance.namespace,
-            "service_account": instance.service_account,
-            "pod_uid": instance.pod_uid,
-            "pod_name": instance.pod_name,
+            "bearer_present": bearer_present,
+            "node_id": instance.node_id,
             "process_epoch": instance.process_epoch,
             "control_epoch": request.control_epoch,
             "batch_id": request.batch_id,
@@ -172,7 +150,7 @@ impl GatewayControl for Peer {
         records.sync_all().unwrap();
         if !accepted {
             return Err(Status::unauthenticated(
-                "controlled peer rejected projected token",
+                "controlled peer requires node certificate",
             ));
         }
         if fs::remove_file(self.root.join("reject-next-usage")).is_ok() {
@@ -205,6 +183,77 @@ impl GatewayControl for Peer {
     }
 }
 
+fn authenticate<T>(request: &Request<T>) -> bool {
+    !request.metadata().contains_key("authorization")
+        && request.peer_certs().is_some_and(|certs| !certs.is_empty())
+}
+
+#[tonic::async_trait]
+impl hiroute_control_protocol::v1::node_enrollment_server::NodeEnrollment for Peer {
+    async fn enroll(
+        &self,
+        request: Request<hiroute_control_protocol::v1::EnrollNodeRequest>,
+    ) -> Result<Response<hiroute_control_protocol::v1::NodeCertificate>, Status> {
+        let input = request.into_inner();
+        if input.join_token
+            != fs::read_to_string(self.root.join("token"))
+                .unwrap()
+                .trim_end()
+        {
+            return Err(Status::unauthenticated("registration rejected"));
+        }
+        if !input.expected_workspace.is_empty() && input.expected_workspace != "personal/default" {
+            return Err(Status::permission_denied("workspace mismatch"));
+        }
+        self.issue(input.csr_der).map(Response::new)
+    }
+    async fn renew(
+        &self,
+        request: Request<hiroute_control_protocol::v1::RenewNodeRequest>,
+    ) -> Result<Response<hiroute_control_protocol::v1::NodeCertificate>, Status> {
+        if !authenticate(&request) {
+            return Err(Status::unauthenticated("certificate required"));
+        }
+        self.issue(request.into_inner().csr_der).map(Response::new)
+    }
+}
+impl Peer {
+    fn issue(&self, csr: Vec<u8>) -> Result<hiroute_control_protocol::v1::NodeCertificate, Status> {
+        use x509_parser::prelude::FromDer;
+        let (_, parsed) =
+            x509_parser::certification_request::X509CertificationRequest::from_der(&csr)
+                .map_err(|_| Status::invalid_argument("CSR"))?;
+        let node_id = format!(
+            "{:x}",
+            Sha256::digest(parsed.certification_request_info.subject_pki.raw)
+        );
+        let mut request = rcgen::CertificateSigningRequestParams::from_der(&csr.into())
+            .map_err(|_| Status::invalid_argument("CSR"))?;
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+        params.not_after = time::OffsetDateTime::from_unix_timestamp(
+            time::OffsetDateTime::now_utc().unix_timestamp() + 3600,
+        )
+        .unwrap();
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.subject_alt_names = vec![rcgen::SanType::URI(
+            format!("urn:hiroute:node:{node_id}").try_into().unwrap(),
+        )];
+        let expires_at_ms = params.not_after.unix_timestamp() as u64 * 1000;
+        request.params = params;
+        let cert = request
+            .signed_by(&self.node_ca.0, &self.node_ca.1)
+            .map_err(|_| Status::internal("sign"))?;
+        Ok(hiroute_control_protocol::v1::NodeCertificate {
+            node_id,
+            workspace_id: "personal/default".into(),
+            certificate_pem: cert.pem(),
+            expires_at_ms,
+        })
+    }
+}
+
 /// Launched by the parent test as an independent management process.
 #[test]
 #[ignore = "subprocess entry invoked by sync_config_real_gateway_tls_rotation"]
@@ -219,8 +268,17 @@ fn sync_config_peer_process() {
         .unwrap();
     let certificate = fs::read(root.join("server.crt")).unwrap();
     let key = fs::read(root.join("server.key")).unwrap();
+    let node_key =
+        rcgen::KeyPair::from_pem(&fs::read_to_string(root.join("node-ca.key")).unwrap()).unwrap();
+    let node_params = rcgen::CertificateParams::from_ca_cert_pem(
+        &fs::read_to_string(root.join("node-ca.crt")).unwrap(),
+    )
+    .unwrap();
+    let node_cert = node_params.self_signed(&node_key).unwrap();
+    let node_ca = Arc::new((node_cert, node_key));
     let peer = Peer {
         root: root.clone(),
+        node_ca: node_ca.clone(),
         records: Arc::new(Mutex::new(
             OpenOptions::new()
                 .create(true)
@@ -239,12 +297,21 @@ fn sync_config_peer_process() {
         let key = rustls_pemfile::private_key(&mut key.as_slice())
             .unwrap()
             .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(node_ca.0.der().clone()).unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
         let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
-        .with_no_client_auth()
+        .with_client_cert_verifier(verifier)
         .with_single_cert(certificates, key)
         .unwrap();
         tls.alpn_protocols = vec![b"h2".to_vec()];
@@ -295,6 +362,11 @@ fn sync_config_peer_process() {
         });
         fs::write(root.join("peer.ready"), address.to_string()).unwrap();
         Server::builder()
+            .add_service(
+                hiroute_control_protocol::v1::node_enrollment_server::NodeEnrollmentServer::new(
+                    peer.clone(),
+                ),
+            )
             .add_service(GatewayControlServer::new(peer))
             .serve_with_incoming(ReceiverStream::new(receive))
             .await

@@ -1,4 +1,4 @@
-//! A workspace's last observed SyncConfig sessions, not a Kubernetes inventory.
+//! A workspace's last observed certificate-authenticated node sessions.
 use super::{PgControlRepository, sql::*};
 use hiroute_control_protocol::v1::RejectionReason;
 use hiroute_domain::PortResult;
@@ -20,7 +20,7 @@ pub struct GatewayInstances {
 #[serde(rename_all = "camelCase")]
 struct Observation {
     instance: String,
-    pod: String,
+    node_id: Option<String>,
     target: Option<Version>,
     confirmed: Option<Version>,
     rejected: Option<Version>,
@@ -63,8 +63,12 @@ fn observation(row: &Row) -> PortResult<Observation> {
         .and_then(|reason| reason.as_str_name().strip_prefix("REJECTION_REASON_"))
         .filter(|reason| *reason != "UNSPECIFIED");
     Ok(Observation {
-        instance: format!("{namespace}/{pod}"),
-        pod,
+        instance: if namespace == crate::node_identity::NODE_NAMESPACE {
+            pod.clone()
+        } else {
+            format!("{namespace}/{pod}")
+        },
+        node_id: (namespace == crate::node_identity::NODE_NAMESPACE).then_some(pod),
         last_contact_ms,
         contact: if now.saturating_sub(last_contact_ms) > CONTACT_WINDOW_MS {
             "stale"
@@ -82,7 +86,7 @@ impl PgControlRepository {
     pub fn gateway_instances(&self) -> PortResult<GatewayInstances> {
         let schema = self.schema();
         // Read the active target and all three version coordinates in one snapshot.
-        // Deployment rollouts leave old Pod names behind. Bound the response and
+        // Process restarts leave historical session rows behind. Bound the response and
         // prefer recent contacts, then stabilize display order across heartbeats.
         let query = format!(
             r#"SELECT s.namespace, s.pod_name, s.last_contact_at_ms,

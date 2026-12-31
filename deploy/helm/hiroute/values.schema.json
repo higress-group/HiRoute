@@ -84,7 +84,7 @@
     "management": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["image", "imagePullPolicy", "paused", "tlsSecret", "caConfigMap", "rootsSecret", "storage", "resources"],
+      "required": ["image", "imagePullPolicy", "paused", "tlsSecret", "caConfigMap", "rootsSecret", "nodeCaSecret", "storage", "resources"],
       "properties": {
         "image": {"$ref": "#/definitions/appImage"},
         "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
@@ -93,6 +93,7 @@
         "tlsSecret": {"$ref": "#/definitions/optionalName"},
         "caConfigMap": {"$ref": "#/definitions/optionalName"},
         "rootsSecret": {"$ref": "#/definitions/optionalName"},
+        "nodeCaSecret": {"$ref": "#/definitions/optionalName"},
         "storage": {"$ref": "#/definitions/storage"},
         "resources": {"$ref": "#/definitions/resources"}
       }
@@ -100,8 +101,9 @@
     "gateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["image", "imagePullPolicy", "resources"],
+      "required": ["image", "imagePullPolicy", "resources", "joinTokenSecret"],
       "properties": {
+        "joinTokenSecret": {"$ref": "#/definitions/optionalName"},
         "image": {"$ref": "#/definitions/appImage"},
         "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
         "replicas": {"type": "integer", "minimum": 1, "maximum": 2147483647},
@@ -113,11 +115,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "workspace"],
+        "required": ["name", "workspace", "joinTokenSecret"],
         "properties": {
           "name": {"$ref": "#/definitions/dnsLabel"},
           "workspace": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$"},
-          "serviceAccount": {"$ref": "#/definitions/optionalName"},
+          "joinTokenSecret": {"$ref": "#/definitions/optionalName"},
           "image": {"$ref": "#/definitions/appImage"},
           "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
           "replicas": {"type": "integer", "minimum": 1, "maximum": 2147483647},

@@ -11,7 +11,7 @@
 ---
 {{- end }}
 {{- $resName := ternary (printf "hiroute-gateway-%s" $entry.name) "hiroute-gateway" $multi -}}
-{{- $saName := ternary ($entry.serviceAccount | default $resName) "hiroute-gateway" $multi -}}
+{{- $joinSecret := ternary $entry.joinTokenSecret $.Values.gateway.joinTokenSecret $multi -}}
 {{- $image := $entry.image | default $.Values.gateway.image -}}
 {{- $pullPolicy := $entry.imagePullPolicy | default $.Values.gateway.imagePullPolicy -}}
 {{- $replicas := $entry.replicas | default ($.Values.gateway.replicas | default 2) -}}
@@ -21,13 +21,6 @@
 {{- $redisSecret := $entryRedis.existingSecret | default $.Values.redis.existingSecret -}}
 {{- $defaultTraffic := ternary "accepted" "closed" (eq $phase "serving") -}}
 {{- $traffic := $entry.traffic | default $defaultTraffic -}}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $saName }}
-  namespace: {{ $.Release.Namespace | quote }}
-automountServiceAccountToken: false
----
 apiVersion: v1
 kind: Service
 metadata:
@@ -71,7 +64,6 @@ spec:
         hiroute.io/traffic: accepted
         {{- end }}
     spec:
-      serviceAccountName: {{ $saName }}
       automountServiceAccountToken: false
       securityContext:
         {{- include "hiroute.appPodSecurity" $ | nindent 8 }}
@@ -105,16 +97,8 @@ spec:
             - {{ printf "https://management.%s.svc:7443" $.Release.Namespace | quote }}
             - --control-plane-ca-file
             - /var/run/hiroute/control/ca.pem
-            - --control-plane-token-file
-            - /var/run/hiroute/control/token
-            - --pod-namespace
-            - $(POD_NAMESPACE)
-            - --service-account
-            - $(SERVICE_ACCOUNT)
-            - --pod-name
-            - $(POD_NAME)
-            - --pod-uid
-            - $(POD_UID)
+            - --join-token-file
+            - /var/run/hiroute/join/join.token
             - --sync-workspace
             - {{ $entry.workspace | quote }}
             - --tier2-managed-content
@@ -138,14 +122,6 @@ spec:
             - {{ $.Values.redis.prefix | quote }}
           env:
             - {name: HIROUTE_REPLAY_ROOT, value: /var/run/hiroute-replay/requests}
-            - name: POD_NAMESPACE
-              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: SERVICE_ACCOUNT
-              valueFrom: {fieldRef: {fieldPath: spec.serviceAccountName}}
-            - name: POD_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
-            - name: POD_UID
-              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
           ports:
             - {name: http, containerPort: 8317}
             - {name: usage-metrics, containerPort: 9317}
@@ -173,7 +149,8 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: replay, mountPath: /var/run/hiroute-replay}
             - {name: content, mountPath: /run/hiroute-content}
-            - {name: control-identity, mountPath: /var/run/hiroute/control, readOnly: true}
+            - {name: control-ca, mountPath: /var/run/hiroute/control, readOnly: true}
+            - {name: join-credential, mountPath: /var/run/hiroute/join, readOnly: true}
             {{- if $contentSecret }}
             - {name: redis-content-key, mountPath: /var/run/hiroute/redis-content, readOnly: true}
             {{- end }}
@@ -185,17 +162,15 @@ spec:
           emptyDir: {sizeLimit: 512Mi}
         - name: content
           emptyDir: {sizeLimit: 512Mi}
-        - name: control-identity
-          projected:
+        - name: control-ca
+          configMap:
+            name: {{ $.Values.management.caConfigMap | quote }}
+            items: [{key: ca.pem, path: ca.pem}]
+        - name: join-credential
+          secret:
+            secretName: {{ $joinSecret | quote }}
             defaultMode: 0440
-            sources:
-              - configMap:
-                  name: {{ $.Values.management.caConfigMap | quote }}
-                  items: [{key: ca.pem, path: ca.pem}]
-              - serviceAccountToken:
-                  audience: hiroute-control-v1
-                  expirationSeconds: 3600
-                  path: token
+            items: [{key: join.token, path: join.token}]
         {{- if $contentSecret }}
         - name: redis-content-key
           secret:

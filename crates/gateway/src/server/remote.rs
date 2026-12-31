@@ -286,10 +286,7 @@ mod tests {
                 .unwrap(),
                 workspace: Default::default(),
                 instance: InstanceIdentity {
-                    namespace: "ns".into(),
-                    service_account: "gateway".into(),
-                    pod_name: "gateway-1".into(),
-                    pod_uid: "uid".into(),
+                    node_id: "a".repeat(64),
                     ..Default::default()
                 },
                 interval: Duration::from_secs(1),

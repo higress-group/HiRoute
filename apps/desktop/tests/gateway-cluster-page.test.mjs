@@ -9,7 +9,10 @@ import {
   readClusterOverview,
   readClusterView,
   rejectionLabel,
-  validKubeIdentifier,
+  validJoinLimits,
+  grantState,
+  readJoinCredential,
+  nodeIdentity,
   validWorkspaceId,
 } from '../src/features/gateway-cluster.ts';
 import {
@@ -113,19 +116,11 @@ test('the console accepts complete observations and rejects malformed versions o
   }
 });
 
-test('workspace IDs and Kubernetes identifiers reject invalid syntax', () => {
-  for (const id of ['enterprise/main', 'dev', 'team_a/prod-1', 'a.b/c_d']) {
-    assert.equal(validWorkspaceId(id), true);
-  }
-  for (const bad of ['', ' ', '/leading', 'trailing/', 'double//slash', 'bad space', 'a'.repeat(129)]) {
-    assert.equal(validWorkspaceId(bad), false);
-  }
-  for (const id of ['hiroute', 'hiroute-gateway-dev', 'ns-1', 'a', 'sa.prod']) {
-    assert.equal(validKubeIdentifier(id), true);
-  }
-  for (const bad of ['', 'UpperCase', '-leading', 'trailing-', 'under_score', 'trailing.', 'a'.repeat(254)]) {
-    assert.equal(validKubeIdentifier(bad), false);
-  }
+test('gateway IDs and join limits reject invalid syntax and fractional or excessive limits', () => {
+  for (const id of ['enterprise/main', 'dev', 'team_a/prod-1', 'a.b/c_d']) assert.equal(validWorkspaceId(id), true);
+  for (const bad of ['', ' ', '/leading', 'trailing/', 'double//slash', 'bad space', 'a'.repeat(129)]) assert.equal(validWorkspaceId(bad), false);
+  for (const pair of [[60, 1], [86400, 1000], [3600, 5]]) assert.equal(validJoinLimits(...pair), true);
+  for (const pair of [[59, 1], [86401, 1], [60, 0], [60, 1001], [60.5, 1], [60, 1.1], [NaN, 1]]) assert.equal(validJoinLimits(...pair), false);
 });
 
 test('cluster overview parsing and summary aggregate active, archived and instance health', () => {
@@ -139,16 +134,8 @@ test('cluster overview parsing and summary aggregate active, archived and instan
         isDefault: true,
         createdAtMs: 1000,
         updatedAtMs: 2000,
-        workloads: [
-          {
-            namespace: 'hiroute',
-            serviceAccount: 'hiroute-gateway',
-            workspaceId: 'enterprise/main',
-            bindingGeneration: 1,
-            active: true,
-            updatedAtMs: 1500,
-          },
-        ],
+        nodes: [{ nodeId: 'node-a', grantId: 'grant-a', createdAtMs: 1500, revoked: false }],
+        grants: [{ grantId: 'grant-a', createdAtMs: 1000, expiresAtMs: 61000, maxNodes: 2, usedNodes: 1, revoked: false }],
         target: instances[0].target,
         instances,
         truncated: false,
@@ -161,7 +148,8 @@ test('cluster overview parsing and summary aggregate active, archived and instan
         isDefault: false,
         createdAtMs: 500,
         updatedAtMs: 1800,
-        workloads: [],
+        nodes: [],
+        grants: [],
         target: null,
         instances: [],
         truncated: false,
@@ -177,7 +165,7 @@ test('cluster overview parsing and summary aggregate active, archived and instan
     archivedWorkspaces: 1,
     recentInstances: 1,
     staleInstances: 1,
-    activeWorkloads: 1,
+    registeredNodes: 1,
   });
 
   for (const bad of [
@@ -187,8 +175,18 @@ test('cluster overview parsing and summary aggregate active, archived and instan
     { ...raw, workspaces: [raw.workspaces[0], raw.workspaces[0]] },
     { ...raw, workspaces: [{ ...raw.workspaces[0], testGatewayOriginConfigured: 'false' }] },
     { ...raw, workspaces: [{ ...raw.workspaces[0], isDefault: false }] },
-    { ...raw, workspaces: [{ ...raw.workspaces[0], workloads: [{ ...raw.workspaces[0].workloads[0], workspaceId: 'other' }] }] },
-    { ...raw, workspaces: [{ ...raw.workspaces[0], workloads: [{ ...raw.workspaces[0].workloads[0], bindingGeneration: 0 }] }] },
+    ...[
+      { nodes: [{ ...raw.workspaces[0].nodes[0], nodeId: 123 }] },
+      { nodes: [{ ...raw.workspaces[0].nodes[0], revoked: 'false' }] },
+      { nodes: [{ ...raw.workspaces[0].nodes[0], createdAtMs: Number.MAX_SAFE_INTEGER }] },
+      { createdAtMs: '1000' },
+      { nodes: [raw.workspaces[0].nodes[0], raw.workspaces[0].nodes[0]] },
+      { grants: [{ ...raw.workspaces[0].grants[0], usedNodes: 3 }] },
+      { grants: [{ ...raw.workspaces[0].grants[0], expiresAtMs: 1 }] },
+      { grants: [{ ...raw.workspaces[0].grants[0], grantId: 9 }] },
+      { grants: [raw.workspaces[0].grants[0], raw.workspaces[0].grants[0]] },
+      { nodes: undefined }, { grants: undefined },
+    ].map(change => ({ ...raw, workspaces: [{ ...raw.workspaces[0], ...change }] })),
     { defaultWorkspaceId: 'enterprise/main', workspaces: [{ ...raw.workspaces[0], status: 'draining' }] },
     { defaultWorkspaceId: 'enterprise/main', workspaces: [{ ...raw.workspaces[0], truncated: 'false' }] },
   ]) {
@@ -198,8 +196,8 @@ test('cluster overview parsing and summary aggregate active, archived and instan
 
 test('cluster error mapping localizes known codes and falls back safely', () => {
   assert.match(clusterErrorMessage('WORKSPACE_ALREADY_EXISTS', 'zh'), /已存在/);
-  assert.match(clusterErrorMessage('WORKSPACE_DEFAULT_PROTECTED', 'en'), /startup default workspace/);
-  assert.match(clusterErrorMessage('WORKLOAD_ALREADY_BOUND', 'zh'), /绑定/);
+  assert.match(clusterErrorMessage('WORKSPACE_DEFAULT_PROTECTED', 'en'), /startup default gateway/);
+  assert.match(clusterErrorMessage('NODE_REVOKED', 'zh'), /撤销/);
   assert.match(clusterErrorMessage('UNKNOWN_INTERNAL_DETAIL', 'zh'), /操作失败/);
   assert.match(clusterErrorMessage('UNKNOWN_INTERNAL_DETAIL', 'en'), /Operation failed/);
 });
@@ -242,5 +240,60 @@ test('console transport injects X-HiRoute-Workspace only on workspace-scoped pat
     globalThis.fetch = prevFetch;
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
+  }
+});
+
+test('registered nodes remain distinct from recent contacts, and new node IDs support legacy observations', () => {
+  const [legacy] = instances;
+  const native = { ...legacy, nodeId: 'node-new' }; delete native.pod;
+  assert.equal(nodeIdentity(native), 'node-new');
+  assert.equal(nodeIdentity(legacy), legacy.pod);
+  const historical = { ...native, instance: 'ns/gateway-0', nodeId: null, contact: 'stale' };
+  assert.equal(nodeIdentity(historical), '');
+  assert.equal(readClusterView({ instances: [native, historical], truncated: false }).state, 'ready');
+  assert.equal(readClusterView({ instances: [native], truncated: false }).state, 'ready');
+  assert.throws(() => readClusterView({ instances: [{ ...native, nodeId: 4 }], truncated: false }), /RESPONSE_DATA_INVALID/);
+});
+
+test('join credential results validate secret data and show expiry, exhaustion and disablement separately', () => {
+  const grant = { grantId: 'grant-a', createdAtMs: 1000, expiresAtMs: 61000, maxNodes: 2, usedNodes: 1, revoked: false };
+  assert.equal(grantState(grant, 2000), 'available');
+  assert.equal(grantState(grant, 61000), 'expired');
+  assert.equal(grantState({ ...grant, usedNodes: 2 }, 2000), 'exhausted');
+  assert.equal(grantState({ ...grant, revoked: true }, 2000), 'revoked');
+  assert.deepEqual(readJoinCredential({ grant, token: 'fixture-secret' }), { grant, token: 'fixture-secret' });
+  for (const value of [{ grant, token: '' }, { grant, token: 'token\nsecret' }, { grant: { ...grant, maxNodes: 0 }, token: 'fixture' }]) {
+    assert.throws(() => readJoinCredential(value), /RESPONSE_DATA_INVALID/);
+  }
+});
+
+test('console join and node administration uses cluster endpoints with explicit gateway scope', async t => {
+  const store = new Map([['hiroute.console.session', 'a'.repeat(64)]]);
+  const previous = globalThis.window;
+  const calls = [];
+  globalThis.window = Object.assign(new EventTarget(), { sessionStorage: {
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
+  } });
+  t.after(() => { clearConsoleSession(); if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+    return Response.json({ ok: true });
+  });
+  setActiveConsoleWorkspace('other/gateway');
+  const grant = { workspace_id: 'team/qa', grant_id: 'grant-9' };
+  const node = { workspace_id: 'team/qa', node_id: 'node-9' };
+  const create = { workspace_id: 'team/qa', ttl_seconds: 60, max_nodes: 1 };
+  await consoleTransport.call('cluster_join_token_create', create);
+  await consoleTransport.call('cluster_join_token_revoke', grant);
+  await consoleTransport.call('cluster_node_revoke', node);
+  assert.deepEqual(calls.map(call => [call.url, call.body]), [
+    ['/api/console/v1/cluster/join-tokens/create', create],
+    ['/api/console/v1/cluster/join-tokens/revoke', grant],
+    ['/api/console/v1/cluster/nodes/revoke', node],
+  ]);
+  for (const call of calls) {
+    assert.equal(call.method, 'POST');
+    assert.equal(call.headers.get('X-HiRoute-Workspace'), null);
+    assert.equal(call.headers.get('Authorization'), 'Bearer ' + 'a'.repeat(64));
   }
 });

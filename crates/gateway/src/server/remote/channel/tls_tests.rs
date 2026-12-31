@@ -1,604 +1,343 @@
-//! Real TLS and HTTP/2 over memory streams for sandbox-safe transport checks.
+//! Real TLS enrollment, shared business traffic, renewal and saved-identity recovery.
 use super::*;
-
-use std::future::{Ready, ready};
-use std::io;
-use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use hiroute_control_protocol::v1::gateway_control_server::{GatewayControl, GatewayControlServer};
 use hiroute_control_protocol::v1::{
-    BundleVersion, DurableWatermark, InstanceIdentity, ReportUsageBatchRequest,
-    ReportUsageBatchResponse, SyncConfigRequest, SyncConfigResponse, UsageRecord, UsageStream,
-    sync_config_response,
+    ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest, SyncConfigResponse,
+    gateway_control_server::{GatewayControl, GatewayControlServer},
+    node_enrollment_server::{NodeEnrollment, NodeEnrollmentServer},
 };
-use hyper_util::rt::TokioIo;
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, Certificate as RcgenCertificate, CertificateParams,
+    CertificateSigningRequestParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+};
 use sha2::{Digest, Sha256};
-use tokio::io::DuplexStream;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
-use tonic::codegen::Service;
-use tonic::transport::{Identity, Server, ServerTlsConfig};
-use tonic::{Response, Status};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize},
+    },
+};
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::{
+    Response, Status,
+    transport::{Server, ServerTlsConfig},
+};
 
-use crate::server::core_runtime::observation::direct_usage::DirectUsageReportPort;
-use crate::server::remote::bundle::{BundleInstaller, SystemBundleClock, fixture};
-
-struct CertificateAuthority {
-    certificate: rcgen::Certificate,
+struct Authority {
+    cert: RcgenCertificate,
     key: KeyPair,
 }
-
-impl CertificateAuthority {
+impl Authority {
     fn new() -> Self {
-        // Tonic's test server uses rustls's process default. The client endpoint
-        // selects its provider explicitly when no process default is installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut parameters = CertificateParams::new(Vec::<String>::new()).unwrap();
-        parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        p.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
         let key = KeyPair::generate().unwrap();
-        let certificate = parameters.self_signed(&key).unwrap();
-        Self { certificate, key }
+        let cert = p.self_signed(&key).unwrap();
+        Self { cert, key }
     }
-
-    fn leaf(&self, dns: &str) -> (String, String) {
-        let parameters = CertificateParams::new(vec![dns.to_owned()]).unwrap();
+    fn server(&self) -> (String, String) {
         let key = KeyPair::generate().unwrap();
-        let certificate = parameters
-            .signed_by(&key, &self.certificate, &self.key)
-            .unwrap();
-        (certificate.pem(), key.serialize_pem())
+        let mut p = CertificateParams::new(vec!["localhost".into()]).unwrap();
+        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let cert = p.signed_by(&key, &self.cert, &self.key).unwrap();
+        (cert.pem(), key.serialize_pem())
     }
-
-    fn pem(&self) -> Vec<u8> {
-        self.certificate.pem().into_bytes()
+    fn node(&self, csr: Vec<u8>, workspace: &str) -> Result<NodeCertificate, Status> {
+        use x509_parser::prelude::FromDer;
+        let (_, parsed) =
+            x509_parser::certification_request::X509CertificationRequest::from_der(&csr)
+                .map_err(|_| Status::invalid_argument("bad CSR"))?;
+        let id = Sha256::digest(parsed.certification_request_info.subject_pki.raw)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut request = CertificateSigningRequestParams::from_der(&csr.into())
+            .map_err(|_| Status::invalid_argument("bad CSR"))?;
+        let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+        p.not_after = time::OffsetDateTime::from_unix_timestamp(
+            time::OffsetDateTime::now_utc().unix_timestamp() + 3600,
+        )
+        .unwrap();
+        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        p.subject_alt_names = vec![rcgen::SanType::URI(
+            format!("urn:hiroute:node:{id}").try_into().unwrap(),
+        )];
+        let expiry = p.not_after.unix_timestamp() as u64 * 1000;
+        request.params = p;
+        let cert = request
+            .signed_by(&self.cert, &self.key)
+            .map_err(|_| Status::internal("sign failed"))?;
+        Ok(NodeCertificate {
+            node_id: id,
+            workspace_id: workspace.into(),
+            certificate_pem: cert.pem(),
+            expires_at_ms: expiry,
+        })
     }
 }
-
 #[derive(Clone)]
 struct Peer {
-    response: SyncConfigResponse,
-    expected_token: Arc<StdMutex<Option<String>>>,
-    token_receipts: Arc<StdMutex<Vec<(String, bool)>>>,
-    rpcs: Arc<AtomicUsize>,
-    reports: Arc<StdMutex<Vec<ReportUsageBatchRequest>>>,
-    sync_requests: Arc<StdMutex<Vec<SyncConfigRequest>>>,
+    ca: Arc<Authority>,
+    enrolls: Arc<AtomicUsize>,
+    renewals: Arc<AtomicUsize>,
+    business: Arc<AtomicUsize>,
+    denied: Arc<AtomicBool>,
+    fail_first: Arc<AtomicBool>,
+    enrolled_keys: Arc<Mutex<Vec<String>>>,
+    workspace: String,
+    response: Arc<Mutex<SyncConfigResponse>>,
+    sync_requests: Arc<Mutex<Vec<SyncConfigRequest>>>,
 }
-
 impl Peer {
-    fn authenticate<T>(&self, request: &Request<T>) -> Result<(), Status> {
-        self.rpcs.fetch_add(1, Ordering::SeqCst);
-        if let Some(expected) = self.expected_token.lock().unwrap().as_ref() {
-            let authorization = request
-                .metadata()
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default();
-            let accepted = authorization == expected;
-            self.token_receipts.lock().unwrap().push((
-                format!("{:x}", Sha256::digest(authorization.as_bytes())),
-                accepted,
-            ));
-            if !accepted {
-                return Err(Status::unauthenticated("current projected token required"));
-            }
+    fn authenticated<T>(&self, req: &Request<T>) -> Result<(), Status> {
+        assert!(!req.metadata().contains_key("authorization"));
+        if self.denied.load(Ordering::Relaxed) {
+            return Err(Status::permission_denied("revoked"));
+        }
+        if req.peer_certs().is_none_or(|certs| certs.is_empty()) {
+            return Err(Status::unauthenticated("client certificate required"));
         }
         Ok(())
     }
 }
-
+#[tonic::async_trait]
+impl NodeEnrollment for Peer {
+    async fn enroll(
+        &self,
+        request: Request<EnrollNodeRequest>,
+    ) -> Result<Response<NodeCertificate>, Status> {
+        assert!(!request.metadata().contains_key("authorization"));
+        self.enrolls.fetch_add(1, Ordering::Relaxed);
+        let input = request.into_inner();
+        if input.join_token != "join-secret" {
+            return Err(Status::unauthenticated("invalid registration"));
+        }
+        if !input.expected_workspace.is_empty() && input.expected_workspace != self.workspace {
+            return Err(Status::permission_denied("workspace mismatch"));
+        }
+        let certificate = self.ca.node(input.csr_der, &self.workspace)?;
+        self.enrolled_keys
+            .lock()
+            .unwrap()
+            .push(certificate.node_id.clone());
+        if self.fail_first.swap(false, Ordering::Relaxed) {
+            return Err(Status::unavailable("registration response lost"));
+        }
+        Ok(Response::new(certificate))
+    }
+    async fn renew(
+        &self,
+        request: Request<RenewNodeRequest>,
+    ) -> Result<Response<NodeCertificate>, Status> {
+        self.authenticated(&request)?;
+        self.renewals.fetch_add(1, Ordering::Relaxed);
+        self.ca
+            .node(request.into_inner().csr_der, &self.workspace)
+            .map(Response::new)
+    }
+}
 #[tonic::async_trait]
 impl GatewayControl for Peer {
     async fn sync_config(
         &self,
         request: Request<SyncConfigRequest>,
     ) -> Result<Response<SyncConfigResponse>, Status> {
-        self.authenticate(&request)?;
+        self.authenticated(&request)?;
+        self.business.fetch_add(1, Ordering::Relaxed);
         self.sync_requests
             .lock()
             .unwrap()
             .push(request.into_inner());
-        Ok(Response::new(self.response.clone()))
+        Ok(Response::new(self.response.lock().unwrap().clone()))
     }
-
     async fn report_usage_batch(
         &self,
         request: Request<ReportUsageBatchRequest>,
     ) -> Result<Response<ReportUsageBatchResponse>, Status> {
-        self.authenticate(&request)?;
-        let request = request.into_inner();
-        let mut prefixes = std::collections::BTreeMap::new();
-        for record in &request.records {
-            let prefix = prefixes
-                .entry((record.producer_epoch.clone(), record.stream))
-                .or_insert(0);
-            *prefix = (*prefix).max(record.sequence);
-        }
-        let response = ReportUsageBatchResponse {
-            control_epoch: request.control_epoch.clone(),
-            batch_id: request.batch_id.clone(),
-            committed: prefixes
-                .into_iter()
-                .map(
-                    |((producer_epoch, stream), through_sequence)| DurableWatermark {
-                        producer_epoch,
-                        stream,
-                        through_sequence,
-                    },
-                )
-                .collect(),
-        };
-        self.reports.lock().unwrap().push(request);
-        Ok(Response::new(response))
+        self.authenticated(&request)?;
+        self.business.fetch_add(1, Ordering::Relaxed);
+        Ok(Response::new(ReportUsageBatchResponse::default()))
     }
 }
-
-struct MemoryConnector {
-    stream: Option<DuplexStream>,
-    connections: Arc<AtomicUsize>,
+struct Fixture {
+    root: PathBuf,
+    peer: Peer,
+    address: SocketAddr,
+    task: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 }
-
-impl Service<http::Uri> for MemoryConnector {
-    type Response = TokioIo<DuplexStream>;
-    type Error = io::Error;
-    type Future = Ready<Result<Self::Response, Self::Error>>;
-
-    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+impl Fixture {
+    async fn start() -> Self {
+        Self::start_response(None).await
     }
-
-    fn call(&mut self, _: http::Uri) -> Self::Future {
-        self.connections.fetch_add(1, Ordering::SeqCst);
-        ready(
-            self.stream
-                .take()
-                .map(TokioIo::new)
-                .ok_or_else(|| io::Error::other("memory connection already used")),
-        )
-    }
-}
-
-struct TestConnection {
-    client: GatewayControlClient<Channel>,
-    channel: Channel,
-    connections: Arc<AtomicUsize>,
-    rpcs: Arc<AtomicUsize>,
-    expected_token: Arc<StdMutex<Option<String>>>,
-    token_receipts: Arc<StdMutex<Vec<(String, bool)>>>,
-    reports: Arc<StdMutex<Vec<ReportUsageBatchRequest>>>,
-    sync_requests: Arc<StdMutex<Vec<SyncConfigRequest>>>,
-    server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
-    _incoming: mpsc::Sender<Result<DuplexStream, io::Error>>,
-}
-
-impl Drop for TestConnection {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
-
-async fn connect(
-    trust: &[u8],
-    leaf: &(String, String),
-    response: SyncConfigResponse,
-) -> Result<TestConnection, tonic::transport::Error> {
-    let management = ManagementChannel::new(
-        "https://management.ns.svc".parse().unwrap(),
-        "unused-ca".into(),
-        "unused-token".into(),
-        Duration::from_secs(5),
-    )
-    .unwrap();
-    // Use the exact endpoint construction used by prepare, including its roots,
-    // Service DNS, ALPN and handshake timeout. Only the socket is substituted.
-    let endpoint = management.endpoint(trust).unwrap();
-    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
-    let (incoming, streams) = mpsc::channel(1);
-    incoming.send(Ok(server_stream)).await.unwrap();
-    let expected_token = Arc::new(StdMutex::new(None));
-    let token_receipts = Arc::new(StdMutex::new(Vec::new()));
-    let rpcs = Arc::new(AtomicUsize::new(0));
-    let reports = Arc::new(StdMutex::new(Vec::new()));
-    let sync_requests = Arc::new(StdMutex::new(Vec::new()));
-    let peer = Peer {
-        response,
-        expected_token: expected_token.clone(),
-        token_receipts: token_receipts.clone(),
-        rpcs: rpcs.clone(),
-        reports: reports.clone(),
-        sync_requests: sync_requests.clone(),
-    };
-    let server = tokio::spawn(
-        Server::builder()
-            .tls_config(ServerTlsConfig::new().identity(Identity::from_pem(&leaf.0, &leaf.1)))
-            .unwrap()
-            .add_service(GatewayControlServer::new(peer))
-            .serve_with_incoming(ReceiverStream::new(streams)),
-    );
-    let connections = Arc::new(AtomicUsize::new(0));
-    let channel = endpoint
-        .connect_with_connector(MemoryConnector {
-            stream: Some(client_stream),
-            connections: connections.clone(),
-        })
-        .await;
-    match channel {
-        Ok(channel) => Ok(TestConnection {
-            client: control_client(channel.clone()),
-            channel,
-            connections,
-            rpcs,
-            expected_token,
-            token_receipts,
-            reports,
-            sync_requests,
-            server,
-            _incoming: incoming,
-        }),
-        Err(error) => {
-            server.abort();
-            assert_eq!(connections.load(Ordering::SeqCst), 1);
-            Err(error)
-        }
-    }
-}
-
-fn receipt(label: &str, trust: &[u8], leaf: &(String, String), accepted: bool, rpcs: usize) {
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "memory_tls_http2",
-            "label": label,
-            "trust_bundle_sha256": format!("{:x}", Sha256::digest(trust)),
-            "certificate_sha256": format!("{:x}", Sha256::digest(leaf.0.as_bytes())),
-            "tls_accepted": accepted,
-            "connections": 1,
-            "rpcs": rpcs,
-        })
-    );
-}
-
-async fn accepted(label: &str, trust: &[u8], leaf: &(String, String)) {
-    let mut connection = connect(trust, leaf, SyncConfigResponse::default())
-        .await
-        .unwrap();
-    for _ in 0..2 {
-        connection
-            .client
-            .sync_config(SyncConfigRequest::default())
-            .await
-            .unwrap();
-    }
-    assert_eq!(connection.connections.load(Ordering::SeqCst), 1);
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 2);
-    receipt(label, trust, leaf, true, 2);
-}
-
-async fn rejected(label: &str, trust: &[u8], leaf: &(String, String)) {
-    assert!(
-        connect(trust, leaf, SyncConfigResponse::default())
-            .await
-            .is_err()
-    );
-    receipt(label, trust, leaf, false, 0);
-}
-
-#[tokio::test]
-async fn fresh_tls_handshakes_cover_dual_trust_leaf_rotation_and_root_retirement() {
-    let root_a = CertificateAuthority::new();
-    let root_b = CertificateAuthority::new();
-    let leaf_a = root_a.leaf("management.ns.svc");
-    let leaf_b = root_b.leaf("management.ns.svc");
-    let mut dual_trust = root_a.pem();
-    dual_trust.extend(root_b.pem());
-
-    accepted("A-trust-A-leaf", &root_a.pem(), &leaf_a).await;
-    accepted("dual-trust-A-leaf", &dual_trust, &leaf_a).await;
-    accepted("dual-trust-B-leaf", &dual_trust, &leaf_b).await;
-    accepted("B-trust-B-leaf", &root_b.pem(), &leaf_b).await;
-    rejected("old-root-only-rejects-B-leaf", &root_a.pem(), &leaf_b).await;
-    rejected("retired-root-A-rejected", &root_b.pem(), &leaf_a).await;
-    rejected(
-        "service-DNS-mismatch-rejected",
-        &root_b.pem(),
-        &root_b.leaf("different.ns.svc"),
-    )
-    .await;
-}
-
-struct CredentialDirectory(PathBuf);
-
-impl CredentialDirectory {
-    fn new() -> Self {
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).unwrap();
-        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "hiroute-memory-tls-{}-{:x}",
+    async fn start_response(response: Option<SyncConfigResponse>) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!(
+            "hiroute-node-tls-{}-{}",
             std::process::id(),
-            Sha256::digest(nonce),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn replace(&self, filename: &str, bytes: &[u8]) {
-        let pending = self.0.join(format!("{filename}.next"));
-        std::fs::write(&pending, bytes).unwrap();
-        std::fs::rename(pending, self.0.join(filename)).unwrap();
-    }
-}
-
-impl Drop for CredentialDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[tokio::test]
-async fn cached_channel_reopens_atomic_credentials_and_accepts_rotated_token() {
-    let root = CertificateAuthority::new();
-    let leaf = root.leaf("management.ns.svc");
-    let connection = connect(&root.pem(), &leaf, SyncConfigResponse::default())
-        .await
-        .unwrap();
-    let directory = CredentialDirectory::new();
-    directory.replace("ca.pem", &root.pem());
-    directory.replace("token", b"projected-v1\n");
-    let management = ManagementChannel::new(
-        "https://management.ns.svc".parse().unwrap(),
-        directory.0.join("ca.pem"),
-        directory.0.join("token"),
-        Duration::from_secs(5),
-    )
-    .unwrap();
-    // Seed the real established TLS Channel. All subsequent credential loading,
-    // cache reuse, metadata and invalid-update handling use production prepare.
-    *management.inner.connection.write().await = Some(TrustedConnection {
-        ca_bundle: root.pem(),
-        channel: connection.channel.clone(),
-        ca_stamp: None,
-        token: None,
-    });
-    *connection.expected_token.lock().unwrap() = Some("Bearer projected-v1".into());
-    let (mut client, request) = management
-        .prepare(SyncConfigRequest::default())
-        .await
-        .unwrap();
-    client.sync_config(request).await.unwrap();
-
-    // Replace both path entries atomically while retaining identical CA bytes.
-    directory.replace("ca.pem", &root.pem());
-    directory.replace("token", b"projected-v2\n");
-    *connection.expected_token.lock().unwrap() = Some("Bearer projected-v2".into());
-    let (mut client, request) = management
-        .prepare(SyncConfigRequest::default())
-        .await
-        .unwrap();
-    client.sync_config(request).await.unwrap();
-    assert_eq!(connection.connections.load(Ordering::SeqCst), 1);
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 2);
-    {
-        let tokens = connection.token_receipts.lock().unwrap();
-        assert_eq!(tokens.len(), 2);
-        assert!(tokens.iter().all(|(_, accepted)| *accepted));
-        assert_ne!(tokens[0].0, tokens[1].0);
-        println!(
-            "{}",
-            serde_json::json!({
-                "event": "memory_tls_projected_credentials",
-                "certificate_sha256": format!("{:x}", Sha256::digest(leaf.0.as_bytes())),
-                "connections": 1,
-                "rpcs": 2,
-                "accepted_token_sha256": tokens.iter().map(|(hash, _)| hash).collect::<Vec<_>>(),
-            })
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let ca = Arc::new(Authority::new());
+        let leaf = ca.server();
+        std::fs::write(root.join("ca.pem"), ca.cert.pem()).unwrap();
+        std::fs::write(root.join("join.token"), "join-secret\n").unwrap();
+        let peer = Peer {
+            ca: ca.clone(),
+            enrolls: Arc::default(),
+            renewals: Arc::default(),
+            business: Arc::default(),
+            denied: Arc::default(),
+            fail_first: Arc::default(),
+            enrolled_keys: Arc::default(),
+            workspace: response
+                .as_ref()
+                .and_then(|r| r.target_version.as_ref())
+                .map(|v| v.workspace_id.clone())
+                .unwrap_or_else(|| "enterprise/test".into()),
+            response: Arc::new(Mutex::new(response.unwrap_or_default())),
+            sync_requests: Arc::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(
+            Server::builder()
+                .tls_config(
+                    ServerTlsConfig::new()
+                        .identity(Identity::from_pem(leaf.0, leaf.1))
+                        .client_ca_root(Certificate::from_pem(ca.cert.pem()))
+                        .client_auth_optional(true),
+                )
+                .unwrap()
+                .add_service(NodeEnrollmentServer::new(peer.clone()))
+                .add_service(GatewayControlServer::new(peer.clone()))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
         );
+        Self {
+            root,
+            peer,
+            address,
+            task,
+        }
     }
+    fn channel(&self) -> ManagementChannel {
+        ManagementChannel::new(
+            format!("https://localhost:{}", self.address.port())
+                .parse()
+                .unwrap(),
+            self.root.join("ca.pem"),
+            self.root.join("join.token"),
+            Duration::from_secs(3),
+        )
+        .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
 
-    directory.replace("ca.pem", b"broken replacement trust bundle");
+#[tokio::test]
+async fn enrollment_retries_same_key_and_business_uses_client_certificate_without_bearer() {
+    let fixture = Fixture::start().await;
+    fixture.peer.fail_first.store(true, Ordering::Relaxed);
+    let channel = fixture.channel();
+    let (node, workspace) = channel.initialize(None).await.unwrap();
+    assert_eq!(workspace.as_str(), "enterprise/test");
+    let keys = fixture.peer.enrolled_keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[0], node);
+    let copy = channel.clone();
+    let (mut control, request) = copy.prepare(SyncConfigRequest::default()).await.unwrap();
+    assert!(!request.metadata().contains_key("authorization"));
+    control.sync_config(request).await.unwrap();
+    let (mut control, request) = channel
+        .prepare(ReportUsageBatchRequest::default())
+        .await
+        .unwrap();
+    control.report_usage_batch(request).await.unwrap();
+    assert_eq!(fixture.peer.business.load(Ordering::Relaxed), 2);
+    assert!(channel.readiness(&node, workspace.as_str()).valid());
+    channel
+        .inner
+        .state
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .renew_at_ms = 0;
+    channel.prepare_rpc(()).await.unwrap();
+    assert_eq!(fixture.peer.renewals.load(Ordering::Relaxed), 1);
+    fixture.peer.denied.store(true, Ordering::Relaxed);
+    channel
+        .inner
+        .state
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .renew_at_ms = 0;
     assert!(matches!(
-        management.prepare(SyncConfigRequest::default()).await,
-        Err(ManagementChannelError::TrustBundleInvalid)
+        channel.prepare_rpc(()).await,
+        Err(ManagementChannelError::Revoked)
     ));
-    assert!(management.inner.connection.read().await.is_none());
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 2);
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "memory_tls_invalid_trust_update",
-            "cached_channel_retired": true,
-            "rpcs_after_invalid_update": connection.rpcs.load(Ordering::SeqCst),
-        })
-    );
+    assert!(!channel.readiness(&node, workspace.as_str()).valid());
+    assert!(matches!(
+        channel.prepare_rpc(()).await,
+        Err(ManagementChannelError::Revoked)
+    ));
+    assert_eq!(fixture.peer.enrolls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
-async fn valid_manifest_larger_than_tonic_default_is_received_and_installed() {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let mut response = fixture::full_response(1, now_ms, 120_000, None);
-    let Some(sync_config_response::Configuration::FullBundle(manifest)) =
-        response.configuration.as_mut()
-    else {
-        unreachable!();
-    };
-    let publication = manifest.publication.as_mut().unwrap();
-    // Trailing JSON whitespace preserves the published snapshot's meaning.
-    publication.payload.resize(5 * 1024 * 1024, b' ');
-    publication.sha256 = Sha256::digest(&publication.payload).to_vec();
-    fixture::seal(manifest);
-    response.target_version = manifest.version.clone();
-    let root = CertificateAuthority::new();
-    let mut connection = connect(&root.pem(), &root.leaf("management.ns.svc"), response)
-        .await
+async fn persisted_node_restarts_without_registration_credential_and_wrong_workspace_fails_closed()
+{
+    let fixture = Fixture::start().await;
+    let identity = fixture.root.join("private");
+    let channel = fixture
+        .channel()
+        .with_identity_directory(identity.clone())
         .unwrap();
-    let received = connection
-        .client
-        .sync_config(SyncConfigRequest::default())
-        .await
-        .unwrap()
-        .into_inner();
-    let installer = BundleInstaller::new(
-        hiroute_domain::WorkspaceId::default(),
-        Arc::new(SystemBundleClock),
-        hiroute_domain::NativeProxyEnvironmentV1::from_variables("large-sync-test".into(), []),
-    )
-    .unwrap();
-    installer.apply_verified_response(&received).unwrap();
-    assert_eq!(installer.confirmed_version().unwrap().bundle_revision, 1);
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "memory_tls_large_manifest_installed",
-            "publication_bytes": 5 * 1024 * 1024,
-            "confirmed_revision": 1,
-            "connections": connection.connections.load(Ordering::SeqCst),
-            "rpcs": connection.rpcs.load(Ordering::SeqCst),
-        })
-    );
+    let (node, ws) = channel.initialize(Some("enterprise/test")).await.unwrap();
+    drop(channel);
+    std::fs::remove_file(fixture.root.join("join.token")).unwrap();
+    let channel = fixture.channel().with_identity_directory(identity).unwrap();
+    let (same, workspace) = channel.initialize(None).await.unwrap();
+    assert_eq!(same, node);
+    assert_eq!(workspace, ws);
+    assert_eq!(fixture.peer.enrolls.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        channel.initialize(Some("other/workspace")).await,
+        Err(ManagementChannelError::Workspace)
+    ));
 }
 
 #[tokio::test]
-async fn shared_usage_adapter_preserves_wire_records_and_rotates_credentials() {
-    let root = CertificateAuthority::new();
-    let connection = connect(
-        &root.pem(),
-        &root.leaf("management.ns.svc"),
-        SyncConfigResponse::default(),
-    )
-    .await
-    .unwrap();
-    let directory = CredentialDirectory::new();
-    directory.replace("ca.pem", &root.pem());
-    directory.replace("token", b"projected-v1\n");
-    let management = ManagementChannel::new(
-        "https://management.ns.svc".parse().unwrap(),
-        directory.0.join("ca.pem"),
-        directory.0.join("token"),
-        Duration::from_secs(5),
-    )
-    .unwrap();
-    *management.inner.connection.write().await = Some(TrustedConnection {
-        ca_bundle: root.pem(),
-        channel: connection.channel.clone(),
-        ca_stamp: None,
-        token: None,
-    });
-    let reporting = management.clone();
-    *connection.expected_token.lock().unwrap() = Some("Bearer projected-v1".into());
-    let (mut client, sync) = management
-        .prepare(SyncConfigRequest::default())
-        .await
-        .unwrap();
-    client.sync_config(sync).await.unwrap();
-
-    let envelope = b"original usage envelope\0\xff".to_vec();
-    let request = ReportUsageBatchRequest {
-        instance: Some(InstanceIdentity {
-            namespace: "default".into(),
-            service_account: "gateway".into(),
-            pod_name: "gateway-0".into(),
-            pod_uid: "pod-uid".into(),
-            process_epoch: "process-epoch".into(),
-        }),
-        control_epoch: "control-epoch".into(),
-        batch_id: "stable-batch-id".into(),
-        records: vec![UsageRecord {
-            producer_epoch: "original-producer".into(),
-            stream: UsageStream::ExecutionFact as i32,
-            sequence: 7,
-            event_id: "original-event-id".into(),
-            request_id: "original-request-id".into(),
-            bundle_version: Some(BundleVersion {
-                workspace_id: "personal/default".into(),
-                control_epoch: "control-epoch".into(),
-                bundle_revision: 12,
-                bundle_sha256: vec![9; 32],
-            }),
-            envelope_schema: "original.schema.v1".into(),
-            envelope_sha256: Sha256::digest(&envelope).to_vec(),
-            envelope,
-        }],
-    };
-    let expected = ReportUsageBatchResponse {
-        control_epoch: request.control_epoch.clone(),
-        batch_id: request.batch_id.clone(),
-        committed: vec![DurableWatermark {
-            producer_epoch: "original-producer".into(),
-            stream: UsageStream::ExecutionFact as i32,
-            through_sequence: 7,
-        }],
-    };
-    assert!(
-        reporting
-            .report_direct_usage_batch(request.clone())
-            .await
-            .unwrap()
-            == expected
-    );
-    directory.replace("token", b"projected-v2\n");
-    *connection.expected_token.lock().unwrap() = Some("Bearer projected-v2".into());
-    assert!(
-        reporting
-            .report_direct_usage_batch(request.clone())
-            .await
-            .unwrap()
-            == expected
-    );
-    assert!(*connection.reports.lock().unwrap() == vec![request.clone(), request.clone()]);
-    assert_eq!(connection.connections.load(Ordering::SeqCst), 1);
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 3);
-    {
-        let tokens = connection.token_receipts.lock().unwrap();
-        assert_eq!(tokens.len(), 3);
-        assert!(tokens.iter().all(|(_, accepted)| *accepted));
-        assert_eq!(tokens[0].0, tokens[1].0);
-        assert_ne!(tokens[1].0, tokens[2].0);
-    }
-
-    directory.replace("token", b"projected-v1");
-    assert!(
-        reporting
-            .report_direct_usage_batch(request.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 4);
-    assert_eq!(connection.reports.lock().unwrap().len(), 2);
-    assert!(!connection.token_receipts.lock().unwrap().last().unwrap().1);
-    directory.replace("token", b"invalid token");
-    assert!(
-        reporting
-            .report_direct_usage_batch(request.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 4);
-    directory.replace("token", b"projected-v2");
-    directory.replace("ca.pem", b"invalid replacement CA");
-    assert!(reporting.report_direct_usage_batch(request).await.is_err());
-    assert!(management.inner.connection.read().await.is_none());
-    assert_eq!(connection.rpcs.load(Ordering::SeqCst), 4);
-    assert_eq!(connection.connections.load(Ordering::SeqCst), 1);
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "memory_tls_shared_usage_adapter",
-            "connections": 1,
-            "sync_rpcs": 1,
-            "accepted_report_rpcs": 2,
-            "rejected_report_rpcs": 1,
-            "original_wire_record_preserved": true,
-            "rotated_token_same_connection": true,
-            "invalid_credentials_prevented_rpc": true,
-            "cached_channel_retired": true,
-        })
-    );
+async fn incorrect_registration_credential_or_server_trust_never_reaches_business() {
+    let fixture = Fixture::start().await;
+    std::fs::write(fixture.root.join("join.token"), "wrong").unwrap();
+    assert!(matches!(
+        fixture.channel().initialize(None).await,
+        Err(ManagementChannelError::Enrollment(
+            tonic::Code::Unauthenticated
+        ))
+    ));
+    std::fs::write(fixture.root.join("ca.pem"), Authority::new().cert.pem()).unwrap();
+    assert!(matches!(
+        fixture.channel().initialize(None).await,
+        Err(ManagementChannelError::Connect)
+    ));
+    assert_eq!(fixture.peer.business.load(Ordering::Relaxed), 0);
 }
 
-#[path = "tls_tests/tier2_lifecycle.rs"]
 mod tier2_lifecycle;

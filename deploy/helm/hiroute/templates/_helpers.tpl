@@ -43,6 +43,7 @@
 {{- if $management -}}
   {{- $secrets = append $secrets (required "set management.tlsSecret" .Values.management.tlsSecret) -}}
   {{- $secrets = append $secrets (required "set management.rootsSecret" .Values.management.rootsSecret) -}}
+  {{- $secrets = append $secrets (required "set management.nodeCaSecret for node enrollment" .Values.management.nodeCaSecret) -}}
   {{- if and .Values.management.storage.existingClaim .Values.management.storage.storageClassName -}}
     {{- fail "set storageClassName only when creating a Management PVC" -}}
   {{- end -}}
@@ -51,16 +52,16 @@
 {{- $gateways := .Values.gateways | default list -}}
 {{- $gwNames := list -}}
 {{- $gwWorkspaces := list -}}
-{{- $gwAccounts := list -}}
+{{- $gwJoinSecrets := list -}}
 {{- $gwRedisSecrets := list -}}
 {{- range $entry := $gateways -}}
   {{- $gwNames = append $gwNames $entry.name -}}
   {{- $gwWorkspaces = append $gwWorkspaces $entry.workspace -}}
-  {{- $sa := $entry.serviceAccount | default (printf "hiroute-gateway-%s" $entry.name) -}}
-  {{- if eq $sa "hiroute-management" -}}
-    {{- fail "Gateway serviceAccount must differ from the Management identity" -}}
+  {{- if $gateway -}}
+    {{- $join := required "set gateways[].joinTokenSecret for every gateway group" $entry.joinTokenSecret -}}
+    {{- $gwJoinSecrets = append $gwJoinSecrets $join -}}
+    {{- $secrets = append $secrets $join -}}
   {{- end -}}
-  {{- $gwAccounts = append $gwAccounts $sa -}}
   {{- if and (eq ($entry.traffic | default "") "accepted") (ne $phase "serving") -}}
     {{- fail "gateway traffic may be accepted only in serving phase" -}}
   {{- end -}}
@@ -80,8 +81,8 @@
 {{- if ne (len $gwWorkspaces) (len (uniq $gwWorkspaces)) -}}
   {{- fail "gateway workspaces must be unique" -}}
 {{- end -}}
-{{- if ne (len $gwAccounts) (len (uniq $gwAccounts)) -}}
-  {{- fail "gateway serviceAccounts must be unique" -}}
+{{- if ne (len $gwJoinSecrets) (len (uniq $gwJoinSecrets)) -}}
+  {{- fail "use a separate enrollment Secret for each gateway workspace" -}}
 {{- end -}}
 {{- if or $deletion.username $deletion.existingSecret -}}
   {{- $_ := required "set redis.deletion.username for Management shared deletion" $deletion.username -}}
@@ -119,6 +120,7 @@
       {{- $secrets = append $secrets $sec -}}
     {{- end -}}
   {{- else -}}
+    {{- $secrets = append $secrets (required "set gateway.joinTokenSecret for node enrollment" .Values.gateway.joinTokenSecret) -}}
     {{- $_ := required "set gateway.image to the qualified gateway build" .Values.gateway.image -}}
     {{- $_ := required "set redis.username" .Values.redis.username -}}
     {{- $secrets = append $secrets (required "set redis.existingSecret" .Values.redis.existingSecret) -}}

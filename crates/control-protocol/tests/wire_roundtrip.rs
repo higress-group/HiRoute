@@ -14,10 +14,7 @@ use tonic::{Request, Response, Status};
 
 fn instance(process_epoch: &str) -> InstanceIdentity {
     InstanceIdentity {
-        namespace: "hiroute".into(),
-        service_account: "hiroute-gateway".into(),
-        pod_name: "gateway-0".into(),
-        pod_uid: "sample-pod-uid".into(),
+        node_id: "a".repeat(64),
         process_epoch: process_epoch.into(),
     }
 }
@@ -262,4 +259,17 @@ async fn generated_client_and_server_exchange_both_rpc_messages() {
     assert!(report == report_response());
     shutdown.send(()).unwrap();
     server.await.unwrap();
+}
+
+#[test]
+fn retired_identity_tags_cannot_claim_a_node() {
+    // Legacy fields 1–4 are never interpreted as a node identifier.
+    let legacy = [
+        10, 1, b'n', 18, 1, b's', 26, 1, b'p', 34, 1, b'u', 42, 1, b'e',
+    ];
+    let decoded = InstanceIdentity::decode(&legacy[..]).unwrap();
+    assert!(decoded.node_id.is_empty());
+    assert_eq!(decoded.process_epoch, "e");
+    let node = instance("fresh");
+    assert!(InstanceIdentity::decode(node.encode_to_vec().as_slice()).unwrap() == node);
 }

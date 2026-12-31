@@ -10,6 +10,7 @@ pub mod backup_gate;
 pub mod compensation;
 mod config;
 mod migration;
+mod node_identity;
 mod observation_projection;
 pub mod observation_query;
 mod pool;

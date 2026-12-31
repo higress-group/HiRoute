@@ -20,11 +20,11 @@ enum TestError {
 fn replicas() -> Vec<Replica> {
     vec![
         Replica {
-            pod_uid: "pod-a".into(),
+            node_id: "pod-a".into(),
             process_epoch: "process-a".into(),
         },
         Replica {
-            pod_uid: "pod-b".into(),
+            node_id: "pod-b".into(),
             process_epoch: "process-b".into(),
         },
     ]
@@ -392,7 +392,7 @@ async fn transaction_replay_epoch_and_replica_obligations() {
     for (replica, ack_cursor) in [
         (
             Replica {
-                pod_uid: b.pod_uid.clone(),
+                node_id: b.node_id.clone(),
                 process_epoch: "old-process".into(),
             },
             cursor(active.control_epoch, job.sequence),
@@ -401,7 +401,7 @@ async fn transaction_replay_epoch_and_replica_obligations() {
         (b.clone(), cursor(active.control_epoch, job.sequence - 1)),
         (
             Replica {
-                pod_uid: "unregistered".into(),
+                node_id: "unregistered".into(),
                 process_epoch: "unknown".into(),
             },
             cursor(active.control_epoch, job.sequence),

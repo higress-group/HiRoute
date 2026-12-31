@@ -10,7 +10,6 @@ use super::runtime::{
 };
 use crate::management::{
     ManagementProbeConfig, ManagementStartOptions, budget::ManagementBudgetReader,
-    workload_auth::WorkloadBindingCache,
 };
 use hiroute_application::{
     ApplicationService,
@@ -66,7 +65,6 @@ pub(crate) struct EnterpriseWorkspaceRegistry {
     fallback_observation_query: Arc<dyn ObservationQueryPort>,
     value_scope: Arc<dyn ValueScopePort>,
     protection_key: OnceLock<SnapshotProtectionKey>,
-    workload_auth_cache: OnceLock<Arc<WorkloadBindingCache>>,
 }
 
 impl EnterpriseWorkspaceRegistry {
@@ -88,22 +86,6 @@ impl EnterpriseWorkspaceRegistry {
 
     pub(crate) fn set_protection_key(&self, key: SnapshotProtectionKey) {
         let _ = self.protection_key.set(key);
-    }
-
-    pub(crate) fn attach_workload_cache(&self, cache: Arc<WorkloadBindingCache>) {
-        let _ = self.workload_auth_cache.set(cache);
-    }
-
-    pub(crate) fn invalidate_workload_pair(&self, namespace: &str, service_account: &str) {
-        if let Some(cache) = self.workload_auth_cache.get() {
-            cache.invalidate_pair(namespace, service_account);
-        }
-    }
-
-    pub(crate) fn invalidate_workload_all(&self) {
-        if let Some(cache) = self.workload_auth_cache.get() {
-            cache.invalidate_all();
-        }
     }
 
     pub(crate) fn workspace_context(
@@ -408,7 +390,6 @@ impl EnterpriseRuntime {
             fallback_observation_query: observation.query,
             value_scope: observation.value_scope,
             protection_key,
-            workload_auth_cache: OnceLock::new(),
         });
 
         Ok(Self {
@@ -425,10 +406,6 @@ impl EnterpriseRuntime {
 
     pub(crate) fn set_protection_key(&self, key: SnapshotProtectionKey) {
         self.registry.set_protection_key(key);
-    }
-
-    pub(crate) fn attach_workload_cache(&self, cache: Arc<WorkloadBindingCache>) {
-        self.registry.attach_workload_cache(cache);
     }
 
     pub(crate) fn backup_freeze_requested(&self) -> bool {

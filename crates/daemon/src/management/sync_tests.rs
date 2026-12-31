@@ -8,7 +8,7 @@ use hiroute_control_protocol::{
 };
 use hiroute_domain::*;
 use hiroute_gateway::server::remote::bundle::{BundleClock, BundleInstaller, ClockSample};
-use hiroute_management_rpc::WorkloadIdentity;
+use hiroute_management_rpc::NodeIdentity;
 use hiroute_management_storage::{
     PgPool, repository::PgControlRepository, snapshot::PgGatewaySnapshots, test_support as common,
 };
@@ -62,23 +62,17 @@ fn request(workspace: &WorkspaceId, process: &str) -> v1::SyncConfigRequest {
     v1::SyncConfigRequest {
         workspace_id: workspace.to_string(),
         instance: Some(v1::InstanceIdentity {
-            namespace: "gateway-system".into(),
-            service_account: "gateway".into(),
-            pod_name: "gateway-0".into(),
-            pod_uid: "pod-t07".into(),
+            node_id: "a".repeat(64),
             process_epoch: process.into(),
         }),
         ..Default::default()
     }
 }
-fn caller() -> WorkloadIdentity {
-    WorkloadIdentity {
-        namespace: "gateway-system".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-0".into(),
-        pod_uid: "pod-t07".into(),
-        workspace_id: None,
-        binding_generation: 0,
+fn caller(workspace: &WorkspaceId) -> NodeIdentity {
+    NodeIdentity {
+        node_id: "a".repeat(64),
+        workspace_id: workspace.to_string(),
+        node_generation: 1,
     }
 }
 fn full(response: &v1::SyncConfigResponse) -> &v1::BundleManifest {
@@ -166,7 +160,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     let mut req = request(&workspace, "process-1");
     let runtime = pg.runtime();
     let first = runtime
-        .block_on(service.sync_config(caller(), req.clone()))
+        .block_on(service.sync_config(caller(&workspace), req.clone()))
         .unwrap();
     let v1 = full(&first);
     assert_period(v1, &period, &source.source_id, 1);
@@ -191,7 +185,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     req.confirmed_version = first.target_version.clone();
     clock.set_time(10_100);
     let same = runtime
-        .block_on(service.sync_config(caller(), req.clone()))
+        .block_on(service.sync_config(caller(&workspace), req.clone()))
         .unwrap();
     assert!(matches!(
         same.configuration,
@@ -205,7 +199,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
         .publish_current()
         .expect("V2 complete bundle must match committed active authority");
     let second = runtime
-        .block_on(service.sync_config(caller(), req.clone()))
+        .block_on(service.sync_config(caller(&workspace), req.clone()))
         .unwrap();
     let v2 = full(&second);
     assert_period(v2, &period, &source.source_id, 2);
@@ -231,7 +225,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     let mut restarted = request(&workspace, "process-2");
     restarted.confirmed_version = second.target_version.clone();
     let restart = runtime
-        .block_on(service.sync_config(caller(), restarted.clone()))
+        .block_on(service.sync_config(caller(&workspace), restarted.clone()))
         .unwrap();
     assert!(matches!(
         restart.configuration,
@@ -239,7 +233,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     ));
     assert!(
         runtime
-            .block_on(service.sync_config(caller(), req.clone()))
+            .block_on(service.sync_config(caller(&workspace), req.clone()))
             .is_err()
     );
     req = restarted;
@@ -248,12 +242,12 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     clock.set_time(10_200);
     assert!(
         runtime
-            .block_on(service.sync_config(caller(), req.clone()))
+            .block_on(service.sync_config(caller(&workspace), req.clone()))
             .is_err()
     );
     pg.control("start");
     let recovered = runtime
-        .block_on(service.sync_config(caller(), req.clone()))
+        .block_on(service.sync_config(caller(&workspace), req.clone()))
         .unwrap();
     assert!(matches!(
         recovered.configuration,
@@ -262,7 +256,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     req.confirmed_version = recovered.target_version.clone();
     clock.set_time(20_000);
     let renewed = runtime
-        .block_on(service.sync_config(caller(), req.clone()))
+        .block_on(service.sync_config(caller(&workspace), req.clone()))
         .expect("expired spending periods must not block credential lease renewal");
     let renewed_bundle = full(&renewed);
     assert_period(renewed_bundle, &period, &source.source_id, 2);
@@ -292,7 +286,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
     store.revoke_credential("key-t07", 2).unwrap();
     assert!(
         runtime
-            .block_on(service.sync_config(caller(), req.clone()))
+            .block_on(service.sync_config(caller(&workspace), req.clone()))
             .is_err()
     );
     management.shutdown();
@@ -302,7 +296,7 @@ fn real_management_v1_v2_complete_snapshot_and_pg_failure() {
         Err("management backup process drain unconfirmed".into())
     );
     diagnostics.shutdown();
-    pg.evidence("t07-management-v1-v2",&json!({"status":"passed","pid":std::process::id(),"workspace":workspace,"v1":bundle_evidence(v1),"v2":bundle_evidence(v2),"credential_generations":[1,2],"input_rates_micros_per_million":[1_000_000,3_000_000],"unchanged":true,"same_pod_process_restart":"full","pg_outage":"refused","management_shutdown":"backup_drain_unconfirmed_after_pg_outage","revoked_material":"refused","publication":"actual management ApplicationService, PG terminal publication","grant":"trusted internal provisioning adapter","expired_spending_period":{"cold_assembly":true,"changed_publication":true,"credential_lease_renewal":true,"binding_and_original_period_preserved":true},"tls":"separate T09/T10 evidence","accounting":"not assessed"}));
+    pg.evidence("t07-management-v1-v2",&json!({"status":"passed","pid":std::process::id(),"workspace":workspace,"v1":bundle_evidence(v1),"v2":bundle_evidence(v2),"credential_generations":[1,2],"input_rates_micros_per_million":[1_000_000,3_000_000],"unchanged":true,"same_node_process_restart":"full","pg_outage":"refused","management_shutdown":"backup_drain_unconfirmed_after_pg_outage","revoked_material":"refused","publication":"actual management ApplicationService, PG terminal publication","grant":"trusted internal provisioning adapter","expired_spending_period":{"cold_assembly":true,"changed_publication":true,"credential_lease_renewal":true,"binding_and_original_period_preserved":true},"tls":"separate T09/T10 evidence","accounting":"not assessed"}));
 }
 
 fn assert_period(
@@ -351,13 +345,8 @@ fn deployment_config() -> Value {
         "protection_key_file": "/run/key",
         "tls_directory": "/run/tls",
         "tls_reload_interval_ms": 1_000,
-        "kube_api_server": "https://kubernetes.default.svc",
-        "kube_ca_file": "/run/ca",
-        "kube_bearer_token_file": "/run/token",
-        "gateway_namespace": "gateway-system",
-        "gateway_service_account": "gateway",
-        "token_review_timeout_ms": 1_000,
-        "token_review_concurrency": 1,
+        "node_ca_cert_file": "/run/node-ca/ca.pem",
+        "node_ca_key_file": "/run/node-ca/ca.key",
         "policy": {
             "manifest_ttl_ms": 1_000,
             "credential_ttl_ms": 1_000,
@@ -395,21 +384,23 @@ fn managed_tier2_rejects_static_authority_configuration() {
 }
 
 #[test]
-fn token_review_cache_defaults_and_explicit_bounds() {
-    let config: GatewaySyncDeployment = serde_json::from_value(deployment_config()).unwrap();
-    assert_eq!(config.token_review_cache.positive_ttl_ms, 15_000);
-    assert_eq!(config.token_review_cache.capacity, 1_024);
-    assert_eq!(config.token_review_cache.bearer_refresh_ms, 30_000);
-    config.token_review_cache.validate().unwrap();
-    for (key, value) in [
-        ("positive_ttl_ms", 60_001),
-        ("capacity", 0),
-        ("capacity", 65_537),
-        ("bearer_refresh_ms", 60_001),
+fn node_authority_is_required_and_legacy_authentication_is_rejected() {
+    for key in ["node_ca_cert_file", "node_ca_key_file"] {
+        let mut cfg = deployment_config();
+        cfg.as_object_mut().unwrap().remove(key);
+        assert!(serde_json::from_value::<GatewaySyncDeployment>(cfg).is_err());
+    }
+    for field in [
+        "kube_api_server",
+        "gateway_service_account",
+        "token_review_cache",
     ] {
-        let mut input = deployment_config();
-        input["token_review_cache"] = json!({ key: value });
-        let config: GatewaySyncDeployment = serde_json::from_value(input).unwrap();
-        assert!(config.token_review_cache.validate().is_err());
+        let mut cfg = deployment_config();
+        cfg[field] = json!("obsolete");
+        assert!(serde_json::from_value::<GatewaySyncDeployment>(cfg).is_err());
     }
 }
+
+#[cfg(unix)]
+#[path = "sync_tests/node_enrollment.rs"]
+mod node_enrollment;

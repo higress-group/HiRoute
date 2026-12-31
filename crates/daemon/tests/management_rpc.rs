@@ -1,5 +1,5 @@
-//! Real management process lifetime with the production T09 transport and a
-//! controlled HTTPS TokenReview peer. Business handlers remain explicit fixtures.
+//! Management process lifetime with the production node enrollment client and
+//! real PostgreSQL/mTLS. Business handlers count authenticated dispatches.
 #![cfg(unix)]
 
 #[path = "management_rpc/child.rs"]
@@ -11,6 +11,8 @@ mod support;
 use std::{path::Path, process::Stdio, time::Duration};
 
 use hiroute_control_protocol::v1::gateway_control_client::GatewayControlClient;
+use hiroute_domain::WorkspaceId;
+use hiroute_gateway::server::remote::channel::ManagementChannel;
 use hiroute_management_storage::{PgConfig, PgPool};
 use rcgen::{Certificate, CertificateParams, KeyPair};
 use serde_json::{Value, json};
@@ -143,7 +145,7 @@ async fn real_management_process_auth_rotation_and_shutdown() {
     .unwrap();
     let pool = PgPool::open(migration_config).await.unwrap();
     pool.bootstrap("hiroute_runtime").await.unwrap();
-    pool.bootstrap_control_repository("hiroute_runtime")
+    pool.bootstrap_gateway_sync("hiroute_runtime")
         .await
         .unwrap();
     let client = pool.get().await.unwrap();
@@ -161,15 +163,16 @@ async fn real_management_process_auth_rotation_and_shutdown() {
     let tls_root = root_path.join("tls");
     std::fs::create_dir(&tls_root).unwrap();
     let first = publish(&tls_root, "first", 111, 300, false);
-    let api = support::ApiFixture::start().await;
-    let api_ca = root_path.join("api-ca.pem");
-    std::fs::write(&api_ca, &api.ca_pem).unwrap();
+    let (ca, signer) = support::authority();
+    let node_ca = root_path.join("node-ca.pem");
+    let node_key = root_path.join("node-ca.key");
+    std::fs::write(&node_ca, ca.pem()).unwrap();
+    std::fs::write(&node_key, signer.serialize_pem()).unwrap();
     let config = child::Config {
         root: root_path.clone(),
         pg_config: manifest["configs"]["runtime"].as_str().unwrap().into(),
-        api_origin: api.url.clone(),
-        api_ca,
-        api_token: api.token_file.clone(),
+        node_ca,
+        node_key,
         tls_directory: tls_root.clone(),
     };
     let config_path = root_path.join("child.json");
@@ -212,148 +215,102 @@ async fn real_management_process_auth_rotation_and_shutdown() {
         u64::from(std::process::id())
     );
     let address = ready["address"].as_str().unwrap();
-    let mut grpc = connect(address, &[&first]).await.unwrap();
+    let mut anonymous = connect(address, &[&first]).await.unwrap();
     let initial_state = process.command("status").await;
     let initial = effect_counts(&initial_state);
-    let mut cases = Vec::new();
-
+    let ws = WorkspaceId::parse("t09-process").unwrap();
+    let directory = support::directory(ws.as_str());
+    directory
+        .ensure_default_workspace(&ws, "process", 1)
+        .unwrap();
+    let (grant, token) = directory.create_join_token(&ws, 600, 1).unwrap();
+    let roots = root_path.join("server.pem");
+    let credential = root_path.join("join.token");
+    std::fs::write(&roots, first.pem()).unwrap();
+    std::fs::write(&credential, token).unwrap();
+    let new_channel = || {
+        ManagementChannel::new(
+            format!("https://localhost:{}", address.rsplit(':').next().unwrap())
+                .parse()
+                .unwrap(),
+            roots.clone(),
+            credential.clone(),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_identity_directory(root_path.join("node"))
+        .unwrap()
+    };
+    let node = new_channel();
+    let (id, assigned) = node.initialize(None).await.unwrap();
+    assert_eq!(assigned, ws);
+    let mut instance = support::instance();
+    instance.node_id = id.clone();
     for report in [false, true] {
-        for (token, expected) in [
-            ("invalid-issuer", Code::Unauthenticated),
-            ("expired", Code::Unauthenticated),
-            ("invalid-audience", Code::Unauthenticated),
-            ("wrong-returned-audience", Code::Unauthenticated),
-            ("wrong-sa", Code::PermissionDenied),
-            ("missing-uid", Code::Unauthenticated),
-            ("wrong-uid", Code::PermissionDenied),
-            ("wrong-pod", Code::PermissionDenied),
-            ("api-error", Code::Unavailable),
-        ] {
-            let status = support::call(&mut grpc, report, token, Some(support::instance()), None)
+        let denied = support::call(&mut anonymous, report, Some(instance.clone()), ws.as_str())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code(), Code::Unauthenticated);
+    }
+    assert_eq!(effect_counts(&process.command("status").await), initial);
+    let (mut grpc, _) = node.prepare(()).await.unwrap();
+    for report in [false, true] {
+        let mut forged = instance.clone();
+        forged.node_id = "a".repeat(64);
+        assert_eq!(
+            support::call(&mut grpc, report, Some(forged), ws.as_str())
                 .await
-                .unwrap_err();
-            assert_eq!(status.code(), expected);
-            let state = process.command("status").await;
-            assert_eq!(effect_counts(&state), initial);
-            assert_eq!(state["in_flight"], 0);
-            cases.push(json!({"report":report,"case":token,"code":format!("{:?}",status.code()),"effects":effect_counts(&state),"in_flight":state["in_flight"]}));
-        }
-    }
-    for report in [false, true] {
-        support::call(&mut grpc, report, "valid", Some(support::instance()), None)
-            .await
-            .unwrap();
-        let baseline = effect_counts(&process.command("status").await);
-        let started = std::time::Instant::now();
-        let status = support::call(
-            &mut grpc,
-            report,
-            "slow-configured",
-            Some(support::instance()),
-            None,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(status.code(), Code::DeadlineExceeded);
-        assert!(started.elapsed() < support::SLOW_DELAY);
-        let configured_wait_ms = started.elapsed().as_millis();
-        support::wait_for(|| api.count("slow-configured").cancelled > usize::from(report)).await;
-        assert_eq!(effect_counts(&process.command("status").await), baseline);
-        let deadline_started = std::time::Instant::now();
-        let status = support::call(
-            &mut grpc,
-            report,
-            "slow-deadline",
-            Some(support::instance()),
-            Some(Duration::from_millis(50)),
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(
-            status.code(),
-            Code::Cancelled | Code::DeadlineExceeded
-        ));
-        support::wait_for(|| api.count("slow-deadline").cancelled > usize::from(report)).await;
-        let deadline_wait_ms = deadline_started.elapsed().as_millis();
-        assert_eq!(effect_counts(&process.command("status").await), baseline);
-        let previous = api.count("slow-cancel").entered;
-        let mut pending_client = grpc.clone();
-        let pending = tokio::spawn(async move {
-            support::call(
-                &mut pending_client,
-                report,
-                "slow-cancel",
-                Some(support::instance()),
-                None,
-            )
-            .await
-        });
-        support::wait_for(|| api.count("slow-cancel").entered > previous).await;
-        let cancel_started = std::time::Instant::now();
-        pending.abort();
-        assert!(pending.await.unwrap_err().is_cancelled());
-        support::wait_for(|| api.count("slow-cancel").cancelled > usize::from(report)).await;
-        let cancel_wait_ms = cancel_started.elapsed().as_millis();
-        assert!(cancel_started.elapsed() < support::SLOW_DELAY);
-        tokio::time::sleep(support::SLOW_DELAY).await;
-        let state = process.command("status").await;
-        assert_eq!(effect_counts(&state), baseline);
-        assert_eq!(state["in_flight"], 0);
-        cases.push(json!({"report":report,"case":"timeout-deadline-cancel","configured_limit_ms":120,"inbound_limit_ms":50,"configured_wait_ms":configured_wait_ms,"deadline_wait_ms":deadline_wait_ms,"cancel_drain_ms":cancel_wait_ms,"effects":effect_counts(&state),"in_flight":state["in_flight"],"late_effects":0}));
-        support::call(&mut grpc, report, "valid", Some(support::instance()), None)
+                .unwrap_err()
+                .code(),
+            Code::PermissionDenied
+        );
+        support::call(&mut grpc, report, Some(instance.clone()), ws.as_str())
             .await
             .unwrap();
     }
-    let baseline = effect_counts(&process.command("status").await);
-    let status = support::call(
-        &mut grpc,
-        false,
-        "slow-late",
-        Some(support::instance()),
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(status.code(), Code::DeadlineExceeded);
-    support::wait_for(|| api.count("slow-late").finished == 1).await;
-    assert_eq!(effect_counts(&process.command("status").await), baseline);
-    cases.push(json!({"report":false,"case":"late-successful-review","code":"DeadlineExceeded","late_grants":api.count("slow-late").finished,"late_effects":0}));
+    assert_eq!(
+        effect_counts(&process.command("status").await),
+        json!([1, 2, 1])
+    );
     assert_eq!(
         process.command("duplicate").await["duplicate_rejected"],
         true
     );
-    let second = publish(&tls_root, "second", 222, 3, false);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    directory.revoke_join_token(&ws, &grant.grant_id).unwrap();
+    std::fs::remove_file(&credential).unwrap();
+    drop(grpc);
+    drop(node);
+    let second = publish(&tls_root, "second", 222, 8, false);
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let state = process.command("status").await;
     assert_eq!(state["pid"], ready["pid"]);
     assert_ne!(state["serial"], initial_state["serial"]);
-    let mut rotated = connect(address, &[&second]).await.unwrap();
-    support::call(
-        &mut rotated,
-        false,
-        "valid",
-        Some(support::instance()),
-        None,
-    )
-    .await
-    .unwrap();
-    publish(&tls_root, "bad", 333, 300, true);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(connect(address, &[&second]).await.is_ok());
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    assert!(connect(address, &[&first, &second]).await.is_err());
-    let prior = api.count("slow-cancel").entered;
-    let pending = tokio::spawn(async move {
-        support::call(
-            &mut grpc,
-            false,
-            "slow-cancel",
-            Some(support::instance()),
-            None,
-        )
+    std::fs::write(&roots, second.pem()).unwrap();
+    let restarted = new_channel();
+    let (same_id, same_ws) = restarted.initialize(Some(ws.as_str())).await.unwrap();
+    assert_eq!((same_id, same_ws), (id.clone(), ws.clone()));
+    instance.process_epoch = "restarted".into();
+    let (mut rotated, _) = restarted.prepare(()).await.unwrap();
+    support::call(&mut rotated, false, Some(instance.clone()), ws.as_str())
         .await
-    });
-    support::wait_for(|| api.count("slow-cancel").entered > prior).await;
+        .unwrap();
+    publish(&tls_root, "bad", 333, 300, true);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(connect(address, &[&second]).await.is_ok());
+    directory.revoke_node(&ws, &id).unwrap();
+    let baseline = effect_counts(&process.command("status").await);
+    for report in [false, true] {
+        assert_eq!(
+            support::call(&mut rotated, report, Some(instance.clone()), ws.as_str())
+                .await
+                .unwrap_err()
+                .code(),
+            Code::PermissionDenied
+        );
+    }
+    assert_eq!(effect_counts(&process.command("status").await), baseline);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert!(connect(address, &[&first, &second]).await.is_err());
     let stopped = process.command("stop").await;
     assert_eq!(stopped["in_flight"], 0);
     assert_eq!(stopped["stopped_attach_rejected"], true);
@@ -364,7 +321,6 @@ async fn real_management_process_auth_rotation_and_shutdown() {
             .unwrap()
             .success()
     );
-    assert!(pending.await.unwrap().is_err());
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
     let after: i64 = client.query_one(&query, &[]).await.unwrap().get(0);
     assert_eq!(before, after);
@@ -373,14 +329,14 @@ async fn real_management_process_auth_rotation_and_shutdown() {
         .unwrap_or_else(|| "artifacts/t09-management".into());
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("management-process.json"),serde_json::to_vec_pretty(&json!({
-        "status":"passed","ready":ready,"cases":cases,"stopped":stopped,
+        "status":"passed","ready":ready,"cases":["enrollment","missing-cert","forged-id","stable-identity-restart","revocation-on-open-channel"],"stopped":stopped,
         "tls":{"first_serial":initial_state["serial"],"rotated_serial":state["serial"],"same_pid":true,"wrong_key":"retained","expired_fresh_connection":"rejected"},
         "pg_business_rows":{"before":before,"after":after},
         "handlers":"controlled fixtures, not T07 configuration installation or T12 durable ACK",
-        "tokenreview":"controlled HTTPS surrogate, not real Kubernetes token or RBAC evidence"
+        "authentication":"node enrollment and mutual TLS"
     })).unwrap()).unwrap();
     println!(
-        "receipt real-management pid={} both_rpcs=reviewed denial_effects=0 slow_deadline_cancel=drained rotation=live expired=fresh-handshake-denied shutdown=joined pg_business_rows=unchanged handlers=controlled-fixtures",
+        "receipt real-management pid={} both_rpcs=mutual_tls denial_effects=0 revoked=denied rotation=live expired=fresh-handshake-denied shutdown=joined pg_business_rows=unchanged handlers=controlled-fixtures",
         ready["pid"]
     );
 }

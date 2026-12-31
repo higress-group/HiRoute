@@ -8,7 +8,7 @@ use hiroute_control_protocol::v1::{self, SyncConfigRequest, SyncConfigResponse};
 use hiroute_domain::{PortError, PortErrorCode, PortResult, WorkspaceId};
 use hiroute_gateway::server::remote::bundle::{BundleClock, SystemBundleClock};
 use hiroute_integrations::TrustedReleaseCatalog;
-use hiroute_management_rpc::WorkloadIdentity;
+use hiroute_management_rpc::NodeIdentity;
 use hiroute_management_storage::{
     repository::PgControlRepository,
     snapshot::{
@@ -191,53 +191,36 @@ impl ManagementSync {
             })
     }
 
-    /// This input is the T09-reviewed identity, not unverified JWT/request claims.
+    /// The RPC boundary binds the TLS peer to its authorized workspace.
     /// T12 can compose this exact async method with UsageReceiver::with_sync_config.
     pub async fn sync_config(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: SyncConfigRequest,
     ) -> Result<SyncConfigResponse, Status> {
         let instance = request.instance.as_ref().ok_or_else(|| {
             report_sync_failure("identity", &invalid("snapshot.instance.missing"));
             Status::invalid_argument("missing process identity")
         })?;
-        let target = if let Some(bound_workspace) = &caller.workspace_id {
-            if caller.namespace != instance.namespace
-                || caller.service_account != instance.service_account
-                || caller.pod_name != instance.pod_name
-                || caller.pod_uid != instance.pod_uid
-                || request.workspace_id != *bound_workspace
-            {
-                report_sync_failure(
-                    "identity",
-                    &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
-                );
-                return Err(Status::permission_denied("workload/workspace mismatch"));
-            }
-            if bound_workspace == self.store.workspace().as_str() {
-                self.clone()
-            } else {
-                let workspace = WorkspaceId::parse(bound_workspace.clone()).map_err(|_| {
-                    report_sync_failure("identity", &invalid("snapshot.workspace.invalid"));
-                    Status::invalid_argument("invalid workspace_id")
-                })?;
-                self.for_workspace(workspace)
-            }
-        } else {
-            if caller.namespace != instance.namespace
-                || caller.service_account != instance.service_account
-                || caller.pod_name != instance.pod_name
-                || caller.pod_uid != instance.pod_uid
-                || request.workspace_id != self.store.workspace().as_str()
-            {
-                report_sync_failure(
-                    "identity",
-                    &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
-                );
-                return Err(Status::permission_denied("workload/workspace mismatch"));
-            }
+        let bound_workspace = caller.workspace_id.as_str();
+        if caller.node_id.is_empty()
+            || caller.node_id != instance.node_id
+            || request.workspace_id != bound_workspace
+        {
+            report_sync_failure(
+                "identity",
+                &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
+            );
+            return Err(Status::permission_denied("node/workspace mismatch"));
+        }
+        let target = if bound_workspace == self.store.workspace().as_str() {
             self.clone()
+        } else {
+            let workspace = WorkspaceId::parse(bound_workspace).map_err(|_| {
+                report_sync_failure("identity", &invalid("snapshot.workspace.invalid"));
+                Status::invalid_argument("invalid workspace_id")
+            })?;
+            self.for_workspace(workspace)
         };
         // Leave headroom in the Gateway's five-second RPC timeout. Never hold a
         // blocking worker or a database transaction across the backoff.
@@ -248,12 +231,12 @@ impl ManagementSync {
         loop {
             let service = target.clone();
             let request = request.clone();
-            let pod_uid = caller.pod_uid.clone();
+            let node_id = caller.node_id.clone();
             let result = tokio::task::spawn_blocking(move || {
                 service
                     .ensure_workspace_initialized()
                     .map_err(|error| ("initialize", error))?;
-                let result = service.sync_attempt(&request, &pod_uid);
+                let result = service.sync_attempt(&request, &node_id);
                 #[cfg(test)]
                 if matches!(&result, Err((_, error)) if writer_pending(error)) {
                     service.at_refresh_checkpoint(RefreshCheckpoint::WriterPending);
@@ -296,7 +279,7 @@ impl ManagementSync {
     fn sync_attempt(
         &self,
         request: &SyncConfigRequest,
-        pod_uid: &str,
+        node_id: &str,
     ) -> Result<SyncConfigResponse, (&'static str, PortError)> {
         let use_fast_path = {
             #[cfg(test)]
@@ -319,7 +302,7 @@ impl ManagementSync {
                 .store
                 .try_sync_reply_if_fresh(
                     request,
-                    pod_uid,
+                    node_id,
                     now,
                     self.policy.manifest_ttl_ms,
                     self.policy.deletion_page_size,
@@ -336,7 +319,7 @@ impl ManagementSync {
         self.store
             .sync_reply(
                 request,
-                pod_uid,
+                node_id,
                 self.clock.sample().unix_ms,
                 self.policy.manifest_ttl_ms,
                 self.policy.deletion_page_size,

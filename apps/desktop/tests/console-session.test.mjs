@@ -135,3 +135,65 @@ test('workspace changes discard old scoped responses even on return, without can
   assert.deepEqual(await cluster, { current: true });
   assert.deepEqual(events, []);
 });
+
+
+test('repeated gateway switches ignore old authorization failures and retain the current session', async t => {
+  const { events } = setup(t);
+  const { setActiveConsoleWorkspace, getActiveConsoleWorkspace } = await import('../src/host/console.ts');
+  const pending = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const entry = { ...deferred(), workspace: init.headers.get('X-HiRoute-Workspace'), signal: init.signal };
+    pending.push(entry); return entry.promise;
+  });
+  for (let i = 0; i < 12; i++) {
+    const previousWorkspace = 'team/' + (i % 2 ? 'main' : 'qa');
+    setActiveConsoleWorkspace(previousWorkspace);
+    const old = consoleTransport.call('desktop_snapshot');
+    const rejected = assert.rejects(old, { code: 'WORKSPACE_CHANGED' });
+    const entry = pending.at(-1);
+    assert.equal(entry.workspace, previousWorkspace);
+    setActiveConsoleWorkspace('team/current');
+    assert.equal(entry.signal.aborted, true);
+    entry.resolve(Response.json({ code: 'CONSOLE_AUTH_REQUIRED' }, { status: 401 }));
+    await rejected;
+    assert.equal(getActiveConsoleWorkspace(), 'team/current');
+    assert.equal(sessionBearer(), 'a'.repeat(64));
+  }
+  assert.deepEqual(events, []);
+});
+
+for (const [status, code] of [[403, 'WORKSPACE_ARCHIVED'], [404, 'WORKSPACE_NOT_FOUND']]) {
+  test(`a current gateway ${status} failure preserves login and remains a scoped failure`, async t => {
+    const { events } = setup(t);
+    const { setActiveConsoleWorkspace, getActiveConsoleWorkspace } = await import('../src/host/console.ts');
+    setActiveConsoleWorkspace('team/missing-or-archived');
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ code }, { status }));
+    await assert.rejects(consoleTransport.call('desktop_snapshot'), { code });
+    assert.equal(getActiveConsoleWorkspace(), 'team/missing-or-archived');
+    assert.equal(sessionBearer(), 'a'.repeat(64));
+    assert.deepEqual(events, []);
+  });
+}
+
+test('revoking the current console session stops pending calls and prevents further gateway reads', async t => {
+  const { events } = setup(t);
+  const { setActiveConsoleWorkspace } = await import('../src/host/console.ts');
+  setActiveConsoleWorkspace('team/qa');
+  const pending = deferred();
+  let calls = 0, oldSignal;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    calls++;
+    if (calls === 1) { oldSignal = init.signal; return pending.promise; }
+    return Response.json({ code: 'CONSOLE_AUTH_REQUIRED' }, { status: 401 });
+  });
+  const first = consoleTransport.call('desktop_snapshot');
+  const rejected = assert.rejects(first, { code: 'CONSOLE_AUTH_REQUIRED' });
+  await assert.rejects(consoleTransport.call('workspace_gateway_instances_read'), { code: 'CONSOLE_AUTH_REQUIRED' });
+  assert.equal(oldSignal.aborted, true);
+  pending.resolve(Response.json({ old: true }));
+  await rejected;
+  await assert.rejects(consoleTransport.call('desktop_snapshot'), { code: 'CONSOLE_AUTH_REQUIRED' });
+  assert.equal(calls, 2);
+  assert.equal(sessionBearer(), null);
+  assert.deepEqual(events, [CONSOLE_EXPIRED_EVENT]);
+});

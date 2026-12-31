@@ -217,6 +217,8 @@ class ChartTest(unittest.TestCase):
                 self.assertEqual(first["Job", "hiroute-bootstrap-r1"]["spec"]["activeDeadlineSeconds"], 600)
                 self.assert_hardened(spec, 10001)
                 self.assertFalse(spec["automountServiceAccountToken"])
+                self.assertNotIn("hiroute-node-ca", json.dumps(spec))
+                self.assertNotIn("ca.key", json.dumps(spec))
                 self.assertNotIn(("Deployment", "hiroute-management"), first)
                 steps = spec["containers"][0]["command"][-1]
                 self.assertLess(steps.index("bootstrap-control"), steps.index("bootstrap-observation"))
@@ -499,23 +501,42 @@ class ChartTest(unittest.TestCase):
         self.assertNotIn("postgres", json.dumps(gateway))
         self.assertNotIn("hiroute-pg-", json.dumps(gateway))
         self.assertEqual({v["secret"]["secretName"] for v in gateway["volumes"] if "secret" in v},
-                         {"hiroute-redis-gateway"})
+                         {"hiroute-redis-gateway", "hiroute-gateway-enrollment"})
         self.assertNotIn("--redis-content-key-file", gateway["containers"][0]["args"])
         self.assertNotIn("redis-content-key", by_name(gateway["containers"][0]["volumeMounts"]))
         volumes = by_name(gateway["volumes"])
         self.assertEqual(volumes["replay"]["emptyDir"]["sizeLimit"], "512Mi")
         self.assertEqual(volumes["content"]["emptyDir"]["sizeLimit"], "512Mi")
         self.assertFalse(any("persistentVolumeClaim" in volume for volume in gateway["volumes"]))
-        token = volumes["control-identity"]["projected"]["sources"][1]["serviceAccountToken"]
-        self.assertEqual(token["audience"], "hiroute-control-v1")
+        self.assertEqual(volumes["control-ca"]["configMap"], {
+            "name": "hiroute-management-ca", "items": [{"key": "ca.pem", "path": "ca.pem"}]})
+        self.assertEqual(volumes["join-credential"]["secret"], {
+            "secretName": "hiroute-gateway-enrollment", "defaultMode": 0o440,
+            "items": [{"key": "join.token", "path": "join.token"}]})
         self.assertIn(f"https://management.{NAMESPACE}.svc:7443", gateway["containers"][0]["args"])
         self.assertEqual(gateway["containers"][0]["readinessProbe"]["httpGet"]["path"], "/_hiroute/ready")
-        subjects = serving["ClusterRoleBinding", f"{NAMESPACE}-hiroute-tokenreview"]["subjects"]
-        self.assertEqual(subjects, [{"kind": "ServiceAccount", "name": "hiroute-management",
-                                     "namespace": NAMESPACE}])
-        self.assertEqual(serving["ClusterRole", f"{NAMESPACE}-hiroute-tokenreview"]["rules"],
-                         [{"apiGroups": ["authentication.k8s.io"], "resources": ["tokenreviews"],
-                           "verbs": ["create"]}])
+        for objects in [management, stage, serving]:
+            self.assertFalse(any(kind in {"ServiceAccount", "ClusterRole", "ClusterRoleBinding"} for kind, _ in objects))
+            config = json.loads(objects[cfg]["data"]["sync.json"])
+            self.assertEqual(config["node_ca_cert_file"], "/run/node-ca/ca.pem")
+            self.assertEqual(config["node_ca_key_file"], "/run/node-ca/ca.key")
+            self.assertFalse(any(key.startswith(("kube_", "token_review_", "gateway_namespace", "gateway_service_account")) for key in config))
+            management_spec = pod(objects[deployment])
+            self.assertFalse(management_spec["automountServiceAccountToken"])
+            self.assertNotIn("serviceAccountName", management_spec)
+        node_ca = by_name(pod(serving[deployment])["volumes"])["node-ca"]["secret"]
+        self.assertEqual(node_ca, {"secretName": "hiroute-node-ca", "defaultMode": 0o440,
+            "items": [{"key": "ca.pem", "path": "ca.pem"}, {"key": "ca.key", "path": "ca.key"}]})
+        self.assertNotIn("hiroute-node-ca", json.dumps(gateway))
+        self.assertNotIn("ca.key", json.dumps(gateway))
+        self.assertNotIn("serviceAccountName", gateway)
+        self.assertFalse(any("projected" in v for v in gateway["volumes"]))
+        self.assertEqual(gateway["containers"][0]["env"], [
+            {"name": "HIROUTE_REPLAY_ROOT", "value": "/var/run/hiroute-replay/requests"}])
+        for retired in ["--control-plane-token-file", "--pod-namespace", "--pod-name", "--pod-uid", "--service-account"]:
+            self.assertNotIn(retired, gateway["containers"][0]["args"])
+        self.assertEqual(gateway["containers"][0]["args"][gateway["containers"][0]["args"].index("--join-token-file") + 1],
+                         "/var/run/hiroute/join/join.token")
 
     def test_internal_runtime_settings_are_owned_by_the_binaries(self):
         base = self.values("external", "workloads") + list(IMAGES) + [
@@ -660,7 +681,7 @@ class ChartTest(unittest.TestCase):
                                           ("hiroute-management", "state", "held-management")]:
                 volumes = by_name(pod(stage["Deployment", deploy])["volumes"])
                 self.assertEqual(volumes[volume]["persistentVolumeClaim"]["claimName"], claim)
-            self.assertIn(("ClusterRole", "other-namespace-hiroute-tokenreview"), stage)
+            self.assertFalse(any(kind in {"ServiceAccount", "ClusterRole", "ClusterRoleBinding"} for kind, _ in stage))
         for stage in (closed, paused, restored):
             self.assertNotIn(job, stage)
 
@@ -715,6 +736,10 @@ class ChartTest(unittest.TestCase):
              "redis.contentEncryption.enabled"),
             ("string security switch", base + ["--set-string", "securityContext.runAsNonRoot=false"],
              "securityContext.runAsNonRoot"),
+            ("missing node signer", base + ["--set", "phase=management,management.nodeCaSecret="], "management.nodeCaSecret"),
+            ("reused node signer", base + ["--set", "phase=serving,management.nodeCaSecret=hiroute-management-roots"], "separate Secret objects"),
+            ("missing enrollment", base + ["--set", "phase=gateway,gateway.joinTokenSecret="], "gateway.joinTokenSecret"),
+            ("node signer on gateway", base + ["--set", "phase=gateway,gateway.joinTokenSecret=hiroute-node-ca"], "separate Secret objects"),
             ("missing Gateway image", self.values("external", "workloads") + list(IMAGES[:2]) +
              ["--set", "phase=gateway"], "set gateway.image"),
             ("plaintext Redis", base + ["--set", "phase=gateway,redis.url=redis://redis.example.internal:6379/0"],
@@ -745,7 +770,7 @@ class ChartTest(unittest.TestCase):
     def test_multi_workspace_gateways_render_isolated_workloads_and_test_origins(self):
         gateways = json.dumps([
             {
-                "name": "main",
+                "name": "main", "joinTokenSecret": "join-main",
                 "workspace": "enterprise/main",
                 "replicas": 2,
                 "redis": {
@@ -754,7 +779,7 @@ class ChartTest(unittest.TestCase):
                 },
             },
             {
-                "name": "support",
+                "name": "support", "joinTokenSecret": "join-support",
                 "workspace": "enterprise/support",
                 "replicas": 3,
                 "traffic": "closed",
@@ -764,9 +789,8 @@ class ChartTest(unittest.TestCase):
                 },
             },
             {
-                "name": "canary",
+                "name": "canary", "joinTokenSecret": "join-canary",
                 "workspace": "enterprise/canary",
-                "serviceAccount": "custom-canary-sa",
                 "testGatewayOrigin": "",
             },
         ])
@@ -780,15 +804,15 @@ class ChartTest(unittest.TestCase):
         self.assertNotIn(("Service", "hiroute-gateway"), objects)
         self.assertNotIn(("ServiceAccount", "hiroute-gateway"), objects)
 
-        for name, sa, ws, replicas, traffic, redis_user, redis_secret in [
-            ("hiroute-gateway-main", "hiroute-gateway-main", "enterprise/main", 2, "accepted",
+        for name, join_secret, ws, replicas, traffic, redis_user, redis_secret in [
+            ("hiroute-gateway-main", "join-main", "enterprise/main", 2, "accepted",
              "hiroute-gw-main", "hiroute-redis-main"),
-            ("hiroute-gateway-support", "hiroute-gateway-support", "enterprise/support", 3, "closed",
+            ("hiroute-gateway-support", "join-support", "enterprise/support", 3, "closed",
              "hiroute-gw-support", "hiroute-redis-support"),
-            ("hiroute-gateway-canary", "custom-canary-sa", "enterprise/canary", 2, "accepted",
+            ("hiroute-gateway-canary", "join-canary", "enterprise/canary", 2, "accepted",
              "hiroute-gateway", "hiroute-redis-gateway"),
         ]:
-            self.assertIn(("ServiceAccount", sa), objects)
+            self.assertFalse(any(kind == "ServiceAccount" for kind, _ in objects))
             svc = objects[("Service", name)]
             self.assertEqual(svc["spec"]["selector"], {
                 "app.kubernetes.io/name": "hiroute-gateway",
@@ -810,7 +834,10 @@ class ChartTest(unittest.TestCase):
             else:
                 self.assertNotIn("hiroute.io/traffic", labels)
             spec = pod(deploy)
-            self.assertEqual(spec["serviceAccountName"], sa)
+            self.assertNotIn("serviceAccountName", spec)
+            self.assertFalse(spec["automountServiceAccountToken"])
+            self.assertEqual(by_name(spec["volumes"])["join-credential"]["secret"]["secretName"], join_secret)
+            self.assertNotIn("ca.key", json.dumps(spec))
             args = spec["containers"][0]["args"]
             self.assertEqual(args[args.index("--sync-workspace") + 1], ws)
             self.assertEqual(args[args.index("--redis-username") + 1], redis_user)
@@ -823,7 +850,7 @@ class ChartTest(unittest.TestCase):
             })
 
         sync = json.loads(objects[("ConfigMap", "hiroute-management-config")]["data"]["sync.json"])
-        self.assertEqual(sync["gateway_service_account"], "hiroute-gateway-main")
+        self.assertNotIn("gateway_service_account", sync)
         self.assertEqual(sync["test_gateway_origins"], {
             "enterprise/main": f"http://hiroute-gateway-main.{NAMESPACE}.svc:8317",
             "enterprise/support": f"http://hiroute-gateway-support.{NAMESPACE}.svc:8317",
@@ -834,8 +861,8 @@ class ChartTest(unittest.TestCase):
 
     def test_multi_workspace_maintenance_pauses_every_gateway_during_schema_upgrade(self):
         entries = [
-            {"name": "main", "workspace": "enterprise/main", "replicas": 2},
-            {"name": "support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
+            {"name": "main", "joinTokenSecret": "join-main", "workspace": "enterprise/main", "replicas": 2},
+            {"name": "support", "joinTokenSecret": "join-support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
         ]
         base = self.values("external", "workloads") + list(IMAGES) + [
             "--is-upgrade", "--set", "phase=gateway,management.paused=true,management.gatewayDrained=true",
@@ -862,25 +889,31 @@ class ChartTest(unittest.TestCase):
         base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
         cases = [
             ("duplicate name", "phase=serving", [
-                {"name": "dev", "workspace": "enterprise/dev"},
-                {"name": "dev", "workspace": "enterprise/ops"},
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev"},
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/ops"},
             ], "gateway names must be unique"),
             ("duplicate workspace", "phase=serving", [
-                {"name": "dev", "workspace": "enterprise/dev"},
-                {"name": "ops", "workspace": "enterprise/dev"},
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev"},
+                {"name": "ops", "joinTokenSecret": "join-ops", "workspace": "enterprise/dev"},
             ], "gateway workspaces must be unique"),
-            ("duplicate serviceAccount", "phase=serving", [
-                {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "shared-sa"},
-                {"name": "ops", "workspace": "enterprise/ops", "serviceAccount": "shared-sa"},
-            ], "gateway serviceAccounts must be unique"),
-            ("Management serviceAccount", "phase=serving", [
-                {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "hiroute-management"},
-            ], "must differ from the Management identity"),
+            ("retired serviceAccount", "phase=serving", [
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev", "serviceAccount": "old-sa"},
+            ], "Additional property serviceAccount"),
+            ("shared enrollment", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev", "joinTokenSecret": "shared-join"},
+                {"name": "ops", "workspace": "enterprise/ops", "joinTokenSecret": "shared-join"},
+            ], "separate enrollment Secret"),
+            ("missing enrollment", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev", "joinTokenSecret": ""},
+            ], "gateways[].joinTokenSecret"),
+            ("signing key leaked as enrollment", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev", "joinTokenSecret": "hiroute-node-ca"},
+            ], "separate Secret objects"),
             ("accepted traffic in gateway phase", "phase=gateway", [
-                {"name": "dev", "workspace": "enterprise/dev", "traffic": "accepted"},
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev", "traffic": "accepted"},
             ], "only in serving phase"),
             ("shared secret with pg runtime", "phase=serving", [
-                {"name": "dev", "workspace": "enterprise/dev",
+                {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev",
                  "redis": {"username": "gw-dev", "existingSecret": "hiroute-pg-runtime"}},
             ], "separate Secret objects"),
         ]

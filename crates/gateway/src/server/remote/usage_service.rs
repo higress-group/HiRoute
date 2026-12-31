@@ -28,7 +28,10 @@ impl ManagementChannel {
             .report_usage_batch(request)
             .await
             .map(tonic::Response::into_inner)
-            .map_err(|status| report_error_kind(status.code()))
+            .map_err(|status| {
+                self.observe_status(&status);
+                report_error_kind(status.code())
+            })
     }
 }
 

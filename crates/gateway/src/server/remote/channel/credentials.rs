@@ -1,13 +1,4 @@
-use std::io;
-use std::path::Path;
-use std::time::SystemTime;
-
-use tonic::metadata::{Ascii, MetadataValue};
-
-pub(super) struct CachedToken {
-    pub stamp: CredentialStamp,
-    pub authorization: MetadataValue<Ascii>,
-}
+use std::{io, path::Path, time::SystemTime};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CredentialStamp {
@@ -18,7 +9,6 @@ pub(super) struct CredentialStamp {
     #[cfg(unix)]
     changed: (i64, i64),
 }
-
 impl CredentialStamp {
     pub async fn read(path: &Path) -> io::Result<Self> {
         let metadata = tokio::fs::metadata(path).await?;

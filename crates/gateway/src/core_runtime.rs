@@ -95,6 +95,7 @@ pub struct ProductionGatewayRuntime {
     replay: Arc<OnceLock<Option<ReplayManager>>>,
     mirror_gate: Option<Arc<local_mirrors::MirrorGate>>,
     readiness_requires_publication: bool,
+    node_readiness: Option<crate::server::remote::channel::NodeReadiness>,
     executable_sha256: Option<Arc<str>>,
     capture_observation_content: bool,
 }
@@ -225,9 +226,17 @@ impl ProductionGatewayRuntime {
             replay: Arc::new(replay),
             mirror_gate: None,
             readiness_requires_publication,
+            node_readiness: None,
             executable_sha256: None,
             capture_observation_content: true,
         }
+    }
+
+    pub(crate) fn set_node_readiness(
+        &mut self,
+        identity: crate::server::remote::channel::NodeReadiness,
+    ) {
+        self.node_readiness = Some(identity);
     }
 
     pub fn with_executable_sha256(mut self, digest: impl Into<Arc<str>>) -> Self {
@@ -330,14 +339,17 @@ impl ProductionGatewayRuntime {
         let publication_digest = publication
             .as_ref()
             .map(|publication| publication.payload_digest());
-        let ready =
-            !admission_closed && (!self.readiness_requires_publication || publication.is_some());
+        let ready = !admission_closed
+            && (!self.readiness_requires_publication || publication.is_some())
+            && self.node_readiness.as_ref().is_none_or(|node| node.valid());
         let body = serialize_body(serde_json::json!({
             "schema_version": "hiroute.gateway.ready/v2",
             "status": if ready { "ready" } else { "not_ready" },
             "publication_revision": revision,
             "publication_digest": publication_digest,
             "executable_sha256": self.executable_sha256.as_deref(),
+            "node_id": self.node_readiness.as_ref().map(|node| node.node_id.as_str()),
+            "workspace_id": self.node_readiness.as_ref().map(|node| node.workspace_id.as_str()),
         }))?;
         let status = if ready {
             StatusCode::OK
@@ -390,6 +402,18 @@ impl ProductionGatewayRuntime {
         }
         if request.method == Method::GET && path == "/_hiroute/ready" {
             return self.write_readiness(session, false).await;
+        }
+        if self
+            .node_readiness
+            .as_ref()
+            .is_some_and(|node| !node.valid())
+        {
+            return write_typed_error(
+                session,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "NODE_IDENTITY_EXPIRED",
+            )
+            .await;
         }
         let authorization = inbound_authorization(path, &request.headers);
         let native_network = match self

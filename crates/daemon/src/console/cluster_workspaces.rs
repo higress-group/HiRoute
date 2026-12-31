@@ -6,7 +6,6 @@ use super::{
     server::Server,
 };
 use hiroute_domain::{PortError, PortErrorCode, WorkspaceId};
-use hiroute_management_storage::workspace_directory::valid_kube_identifier;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,8 +22,9 @@ pub(super) enum Command {
     CreateWorkspace,
     UpdateWorkspace,
     ArchiveWorkspace,
-    BindWorkload,
-    UnbindWorkload,
+    IssueJoinToken,
+    RevokeJoinToken,
+    RevokeNode,
 }
 
 #[derive(Deserialize)]
@@ -33,18 +33,9 @@ struct EmptyInput {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InitialWorkloadInput {
-    namespace: String,
-    service_account: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CreateWorkspaceInput {
     workspace_id: String,
     display_name: String,
-    #[serde(default)]
-    initial_workload: Option<InitialWorkloadInput>,
 }
 
 #[derive(Deserialize)]
@@ -62,21 +53,24 @@ struct ArchiveWorkspaceInput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BindWorkloadInput {
+struct IssueJoinTokenInput {
     workspace_id: String,
-    namespace: String,
-    service_account: String,
+    ttl_seconds: u32,
+    max_nodes: u32,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UnbindWorkloadInput {
-    namespace: String,
-    service_account: String,
-    #[serde(default)]
-    workspace_id: Option<String>,
-    #[serde(default)]
-    binding_generation: Option<u64>,
+struct RevokeJoinTokenInput {
+    workspace_id: String,
+    grant_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeNodeInput {
+    workspace_id: String,
+    node_id: String,
 }
 
 impl Command {
@@ -86,8 +80,9 @@ impl Command {
             "/cluster/workspaces/create" => Some(Self::CreateWorkspace),
             "/cluster/workspaces/update" => Some(Self::UpdateWorkspace),
             "/cluster/workspaces/archive" => Some(Self::ArchiveWorkspace),
-            "/cluster/workloads/bind" => Some(Self::BindWorkload),
-            "/cluster/workloads/unbind" => Some(Self::UnbindWorkload),
+            "/cluster/join-tokens/create" => Some(Self::IssueJoinToken),
+            "/cluster/join-tokens/revoke" => Some(Self::RevokeJoinToken),
+            "/cluster/nodes/revoke" => Some(Self::RevokeNode),
             _ => None,
         }
     }
@@ -116,8 +111,9 @@ impl Command {
                 Self::CreateWorkspace => Some("cluster_workspace_create"),
                 Self::UpdateWorkspace => Some("cluster_workspace_update"),
                 Self::ArchiveWorkspace => Some("cluster_workspace_archive"),
-                Self::BindWorkload => Some("cluster_workload_bind"),
-                Self::UnbindWorkload => Some("cluster_workload_unbind"),
+                Self::IssueJoinToken => Some("cluster_join_token_create"),
+                Self::RevokeJoinToken => Some("cluster_join_token_revoke"),
+                Self::RevokeNode => Some("cluster_node_revoke"),
             };
             verify_active_session(
                 &server,
@@ -137,12 +133,9 @@ impl Command {
                     let default_ws = registry.default_workspace();
                     // Ensure the startup default workspace row exists even before
                     // SyncConfig is attached or if a cluster was upgraded in place.
-                    let _ = directory.ensure_default_workspace_and_workload(
-                        default_ws,
-                        default_ws.as_str(),
-                        None,
-                        now_ms,
-                    );
+                    directory
+                        .ensure_default_workspace(default_ws, default_ws.as_str(), now_ms)
+                        .map_err(map_error)?;
                     let entries = directory.list_cluster_overview().map_err(map_error)?;
                     let pool = registry.repository().pool_metrics();
                     let origins = capture.test_gateway_origins_snapshot();
@@ -162,7 +155,8 @@ impl Command {
                                 "createdAtMs": entry.created_at_ms,
                                 "updatedAtMs": entry.updated_at_ms,
                                 "isDefault": is_default,
-                                "workloads": entry.workloads,
+                                "nodes": entry.nodes,
+                                "grants": entry.grants,
                                 "target": entry.target,
                                 "instances": instances_json["instances"],
                                 "truncated": instances_json["truncated"],
@@ -179,31 +173,9 @@ impl Command {
                 Self::CreateWorkspace => {
                     let input: CreateWorkspaceInput = parse_json_object(&body)?;
                     let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
-                    if let Some(workload) = &input.initial_workload
-                        && (!valid_kube_identifier(&workload.namespace)
-                            || !valid_kube_identifier(&workload.service_account))
-                    {
-                        return Err(INVALID);
-                    }
-                    let (workspace, initial_workload) = directory
-                        .create_workspace_with_workload(
-                            &ws,
-                            &input.display_name,
-                            input.initial_workload.as_ref().map(|workload| {
-                                (
-                                    workload.namespace.as_str(),
-                                    workload.service_account.as_str(),
-                                )
-                            }),
-                            now_ms,
-                        )
+                    let workspace = directory
+                        .create_workspace(&ws, &input.display_name, now_ms)
                         .map_err(map_error)?;
-                    if let Some(workload) = &initial_workload {
-                        registry.invalidate_workload_pair(
-                            &workload.namespace,
-                            &workload.service_account,
-                        );
-                    }
                     if let Err(error) = registry.initialize_new_workspace(&ws) {
                         eprintln!(
                             "management workspace initialization deferred workspace={}: {error}",
@@ -212,7 +184,6 @@ impl Command {
                     }
                     Ok(json!({
                         "workspace": workspace,
-                        "workload": initial_workload,
                     }))
                 }
                 Self::UpdateWorkspace => {
@@ -232,36 +203,31 @@ impl Command {
                     let workspace = directory
                         .archive_workspace(&ws, now_ms)
                         .map_err(map_error)?;
-                    registry.invalidate_workload_all();
                     Ok(json!({ "workspace": workspace }))
                 }
-                Self::BindWorkload => {
-                    let input: BindWorkloadInput = parse_json_object(&body)?;
+                Self::IssueJoinToken => {
+                    let input: IssueJoinTokenInput = parse_json_object(&body)?;
                     let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
-                    let binding = directory
-                        .bind_workload(&ws, &input.namespace, &input.service_account, now_ms)
+                    let (grant, token) = directory
+                        .create_join_token(&ws, input.ttl_seconds, input.max_nodes)
                         .map_err(map_error)?;
-                    registry.invalidate_workload_pair(&input.namespace, &input.service_account);
-                    Ok(json!({ "workload": binding }))
+                    Ok(json!({"grant":grant,"token":token}))
                 }
-                Self::UnbindWorkload => {
-                    let input: UnbindWorkloadInput = parse_json_object(&body)?;
-                    let ws = input
-                        .workspace_id
-                        .map(WorkspaceId::parse)
-                        .transpose()
-                        .map_err(|_| INVALID)?;
-                    let binding = directory
-                        .unbind_workload(
-                            &input.namespace,
-                            &input.service_account,
-                            ws.as_ref(),
-                            input.binding_generation,
-                            now_ms,
-                        )
+                Self::RevokeJoinToken => {
+                    let input: RevokeJoinTokenInput = parse_json_object(&body)?;
+                    let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
+                    directory
+                        .revoke_join_token(&ws, &input.grant_id)
                         .map_err(map_error)?;
-                    registry.invalidate_workload_pair(&input.namespace, &input.service_account);
-                    Ok(json!({ "workload": binding }))
+                    Ok(json!({"ok":true}))
+                }
+                Self::RevokeNode => {
+                    let input: RevokeNodeInput = parse_json_object(&body)?;
+                    let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
+                    directory
+                        .revoke_node(&ws, &input.node_id)
+                        .map_err(map_error)?;
+                    Ok(json!({"ok":true}))
                 }
             }
         })
@@ -276,8 +242,8 @@ fn map_error(error: PortError) -> Failure {
         (PortErrorCode::NotFound, "workspace_directory.missing") => {
             (StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND")
         }
-        (PortErrorCode::NotFound, "workspace_directory.workload.missing") => {
-            (StatusCode::NOT_FOUND, "WORKLOAD_NOT_FOUND")
+        (PortErrorCode::NotFound, "workspace_directory.grant.missing") => {
+            (StatusCode::NOT_FOUND, "JOIN_GRANT_NOT_FOUND")
         }
         (PortErrorCode::Conflict, "workspace_directory.exists") => {
             (StatusCode::CONFLICT, "WORKSPACE_ALREADY_EXISTS")
@@ -286,14 +252,9 @@ fn map_error(error: PortError) -> Failure {
         | (PortErrorCode::Conflict, "workspace_directory.already_archived") => {
             (StatusCode::CONFLICT, "WORKSPACE_ARCHIVED")
         }
-        (PortErrorCode::Conflict, "workspace_directory.workload.already_bound") => {
-            (StatusCode::CONFLICT, "WORKLOAD_ALREADY_BOUND")
+        (PortErrorCode::NotFound, "workspace_directory.node.missing") => {
+            (StatusCode::NOT_FOUND, "NODE_NOT_FOUND")
         }
-        (
-            PortErrorCode::Conflict,
-            "workspace_directory.workload.generation_mismatch"
-            | "workspace_directory.workload.workspace_mismatch",
-        ) => (StatusCode::CONFLICT, "WORKLOAD_BINDING_CHANGED"),
         (PortErrorCode::Conflict, _) => (StatusCode::CONFLICT, "CLUSTER_WORKSPACES_CONFLICT"),
         (PortErrorCode::PermissionDenied, _) => {
             (StatusCode::FORBIDDEN, "CLUSTER_WORKSPACES_DENIED")
@@ -312,8 +273,23 @@ mod tests {
         assert!(Command::from_path("/cluster/workspaces/create").is_some());
         assert!(Command::from_path("/cluster/workspaces/update").is_some());
         assert!(Command::from_path("/cluster/workspaces/archive").is_some());
-        assert!(Command::from_path("/cluster/workloads/bind").is_some());
-        assert!(Command::from_path("/cluster/workloads/unbind").is_some());
+        assert!(Command::from_path("/cluster/workloads/bind").is_none());
+        assert!(Command::from_path("/cluster/join-tokens/create").is_some());
+        assert!(Command::from_path("/cluster/join-tokens/revoke").is_some());
+        assert!(Command::from_path("/cluster/nodes/revoke").is_some());
+        assert!(
+            parse_json_object::<IssueJoinTokenInput>(
+                br#"{"workspace_id":"ws-a","ttl_seconds":600,"max_nodes":3}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_json_object::<RevokeNodeInput>(
+                br#"{"workspace_id":"ws-a","node_id":"id","force":true}"#
+            )
+            .is_err()
+        );
+        assert!(Command::from_path("/cluster/workloads/unbind").is_none());
         assert!(Command::from_path("/cluster/workspaces/drain").is_none());
 
         assert!(
@@ -325,7 +301,7 @@ mod tests {
         assert!(parse_json_object::<CreateWorkspaceInput>(
             br#"{"workspace_id":"ws-a","display_name":"Alpha","initial_workload":{"namespace":"ns","service_account":"sa"}}"#
         )
-        .is_ok());
+        .is_err());
         assert!(
             parse_json_object::<ArchiveWorkspaceInput>(br#"{"workspace_id":"ws-a","force":true}"#)
                 .is_err()

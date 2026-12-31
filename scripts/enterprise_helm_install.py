@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Install fresh HiRoute workspaces. Preserve the publication and acceptance gates."""
 import argparse
+from http.client import HTTPConnection, HTTPException
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import time
 
 CHART = Path(__file__).resolve().parents[1] / "deploy/helm/hiroute"
@@ -16,6 +19,48 @@ TRAFFIC = "hiroute.io/traffic"
 def version():
     return next(line.split()[1] for line in (CHART / "Chart.yaml").read_text().splitlines()
                 if line.startswith("version:"))
+
+
+def node_readiness(kube, pod_name):
+    """Read a Pod's authenticated-ready state through a short-lived loopback forward."""
+    with tempfile.TemporaryDirectory(prefix="hiroute-node-check-") as directory:
+        log_path = Path(directory) / "forward.log"
+        with log_path.open("w") as log:
+            process = subprocess.Popen(kube + ["port-forward", "pod/" + pod_name,
+                "--address", "127.0.0.1", ":8317"], stdout=log, stderr=log)
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    match = re.search(r"Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> 8317",
+                                      log_path.read_text())
+                    if match:
+                        port = int(match.group(1))
+                        break
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        raise SystemExit(f"Could not forward readiness for Gateway Pod {pod_name}")
+                    time.sleep(0.1)
+                try:
+                    connection = HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        connection.request("GET", "/_hiroute/ready")
+                        response = connection.getresponse()
+                        if response.status != 200:
+                            raise ValueError("node is not ready")
+                        body = response.read(65537)
+                    finally:
+                        connection.close()
+                    if len(body) > 65536:
+                        raise ValueError("oversized readiness response")
+                    return json.loads(body)
+                except (OSError, HTTPException, ValueError):
+                    raise SystemExit(f"Could not verify node readiness for Gateway Pod {pod_name}") from None
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
 
 
 def main(argv=None):
@@ -58,7 +103,7 @@ def main(argv=None):
                 "traffic": None,
                 "multi": False,
                 "workspace": config["workspace"],
-                "account": GATEWAY,
+                "join_secret": base["joinTokenSecret"],
             }]
         return [{
             "name": f"{GATEWAY}-{entry['name']}",
@@ -67,7 +112,7 @@ def main(argv=None):
             "traffic": entry.get("traffic"),
             "multi": True,
             "workspace": entry["workspace"],
-            "account": entry.get("serviceAccount") or f"{GATEWAY}-{entry['name']}",
+            "join_secret": entry["joinTokenSecret"],
         } for entry in entries]
 
     def rollout_deployment(name):
@@ -127,16 +172,31 @@ def main(argv=None):
         return labels
 
     def gateway_identity_matches(pod_spec, spec_cfg):
-        if pod_spec.get("serviceAccountName") != spec_cfg["account"]:
+        if pod_spec.get("automountServiceAccountToken") is not False:
             return False
         gateways = [c for c in pod_spec["containers"] if c["name"] == "gateway"]
         if len(gateways) != 1 or gateways[0]["image"] != spec_cfg["image"]:
             return False
         flags = gateways[0].get("args", [])
-        if flags.count("--sync-workspace") != 1:
+        for flag, value in [("--sync-workspace", spec_cfg["workspace"]),
+                            ("--join-token-file", "/var/run/hiroute/join/join.token")]:
+            if flags.count(flag) != 1:
+                return False
+            index = flags.index(flag)
+            if flags[index + 1:index + 2] != [value]:
+                return False
+        if any(flag in flags for flag in ["--control-plane-token-file", "--pod-namespace",
+                                          "--pod-name", "--pod-uid", "--service-account"]):
             return False
-        index = flags.index("--sync-workspace")
-        return flags[index + 1:index + 2] == [spec_cfg["workspace"]]
+        mounts = [m for m in gateways[0].get("volumeMounts", [])
+                  if m.get("name") == "join-credential"]
+        if mounts != [{"name": "join-credential", "mountPath": "/var/run/hiroute/join", "readOnly": True}]:
+            return False
+        volumes = [v for v in pod_spec.get("volumes", []) if v.get("name") == "join-credential"]
+        return volumes == [{"name": "join-credential", "secret": {
+            "secretName": spec_cfg["join_secret"], "defaultMode": 0o440,
+            "items": [{"key": "join.token", "path": "join.token"}],
+        }}]
 
     def check_gateway_deployment(spec_cfg, traffic=(), optional=False):
         name = spec_cfg["name"]
@@ -152,7 +212,7 @@ def main(argv=None):
                 or spec.get("selector") != {"matchLabels": gateway_selector(spec_cfg)}
                 or any(template["metadata"]["labels"].get(k) != v
                        for k, v in gateway_selector(spec_cfg).items())):
-            raise SystemExit(f"Expected {name} workspace, ServiceAccount, selector, image and active replicas to match release values")
+            raise SystemExit(f"Expected {name} workspace, enrollment Secret, selector, image and active replicas to match release values")
         if traffic and template["metadata"]["labels"].get(TRAFFIC) not in traffic:
             raise SystemExit(f"Unexpected traffic label on {name} Pod template")
         return replicas
@@ -180,7 +240,18 @@ def main(argv=None):
                  and any(c.get("type") == "Ready" and c.get("status") == "True"
                          for c in p.get("status", {}).get("conditions", []))}
         if len(pods) != spec_cfg["replicas"] or len(ready) != spec_cfg["replicas"]:
-            raise SystemExit(f"Expected {spec_cfg['replicas']} Ready Pods owned by {name} with its configured workspace and ServiceAccount")
+            raise SystemExit(f"Expected {spec_cfg['replicas']} Ready Pods owned by {name} with its configured workspace and enrollment Secret")
+        node_ids = set()
+        for pod in pods:
+            proof = node_readiness(kube, pod["metadata"]["name"])
+            node = proof.get("node_id") if isinstance(proof, dict) else None
+            revision = str(proof.get("publication_revision", "")) if isinstance(proof, dict) else ""
+            if (not isinstance(node, str) or not node.strip() or node in node_ids
+                    or proof.get("workspace_id") != spec_cfg["workspace"]
+                    or proof.get("status") != "ready"
+                    or not revision.isascii() or not revision.isdecimal() or not revision.lstrip("0")):
+                raise SystemExit(f"Expected {name} distinct authenticated nodes with installed configuration for its workspace")
+            node_ids.add(node)
         return ready
 
     def check_workload(component, config, traffic=(), optional=False):
@@ -313,7 +384,7 @@ def main(argv=None):
         advance("database", bootstrap=True)
         advance("management")
         rollout("management")
-        print("Management ready. Publish a plan and provision employee access before gateway.")
+        print("Management ready. Publish a plan, provision employee access and issue scoped join credentials before gateway.")
         return
 
     serving = args.action == "serve"

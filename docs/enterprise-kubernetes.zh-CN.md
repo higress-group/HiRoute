@@ -6,7 +6,7 @@
 
 ## 准备环境
 
-在有支持 `wait --for=create` 的 `kubectl`、Bash、OpenSSL 和 Python 3 的终端，从**包含本页和部署清单的提交**运行。准备以下输入：
+在有 Helm、支持 `wait --for=create` 的 `kubectl`、Bash、OpenSSL 和 Python 3 的终端，从**包含本页和部署清单的提交**运行。准备以下输入：
 
 - 一个可用的 Kubernetes 集群和默认动态 StorageClass，支持 `ReadWriteOnce` 及 `fsGroup: 10001` 卷权限设置。示例仅为管理状态申请 1 GiB PVC；Gateway 使用无状态 Deployment，不申请持久卷。若没有默认类，在管理 PVC 填入实际 `storageClassName`。双副本验收需要两个可调度 worker，并核对实际分布。
 - 可从集群访问的 PostgreSQL 16（16.16 或已支持的更高补丁版本），启用 TLS。示例数据库为 `hiroute_enterprise`，schema 为 `hiroute`，迁移身份为 `hiroute_migration`，运行身份为 `hiroute_runtime`。DBA 先创建专库、schema 和角色，按 [PG 权限说明](management-postgres.md#roles-and-schema-bootstrap)授予权限。
@@ -14,7 +14,7 @@
 - Linux 管理镜像和 Gateway 镜像，架构匹配节点。管理镜像提供 `/usr/local/bin/hirouted`（来自 `hiroute-daemon`）、`hiroute`、`hiroute-management-db` 和 `/opt/hiroute/console`；Gateway 镜像里的同名程序来自 `hiroute-gateway`。使用可拉取的内部镜像，或先把本地镜像加载到 kind 的所有节点。[构建、核验与加载命令](enterprise-container-images.zh-CN.md)
 - 平台证书服务提供管理端服务证书链和配套私钥，SAN 包含 `management.hiroute-system.svc`。准备管理 RPC、PG、Redis 各自使用的 CA 信任包。证书服务签发并续期，将配套的证书链和私钥更新到 Secret。管理端热加载投射的证书对，Gateway 按 CA 和服务名验证。[TLS 挂载契约](management-gateway-sync.md#deployment-inputs)
 
-以下命令用于**首次安装**，namespace 为 `hiroute-system`，工作区为 `enterprise/main`。修改 namespace 时同步更新各资源的 namespace、集群级 RBAC 名称与绑定、服务 DNS、TokenReview 允许范围和证书 SAN；修改工作区时要同步修改管理端和 Gateway 参数。
+以下命令用于**首次安装**，namespace 为 `hiroute-system`，工作区为 `enterprise/main`。修改 namespace 时同步更新各资源的 namespace、服务 DNS 和证书 SAN；修改工作区时要同步修改管理端和 Gateway 参数。
 
 ```bash
 set -euo pipefail
@@ -35,7 +35,9 @@ kubectl --context "$KUBE_CONTEXT" create namespace "$NS"
 | 本地文件 | 来源与用途 |
 | --- | --- |
 | `pg-ca.pem`、`pg-migration.password`、`pg-runtime.password` | PG 管理员。迁移密码仅供初始化 Job 使用 |
-| `rpc-ca.pem`、`tls.crt`、`tls.key` | 平台证书服务。Gateway 挂载 CA，管理端挂载服务证书链与叶证书私钥 |
+| `rpc-ca.pem`、`tls.crt`、`tls.key` | 平台证书服务。Gateway 挂载服务端 CA，管理端挂载服务证书链与叶证书私钥 |
+| `node-ca.pem`、`node-ca.key` | 独立节点签发 CA，证书具有 CA 约束及 `keyCertSign`，只挂载给 Management；[准备示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca) |
+| `gateway-join.token` | Management 就绪后从该网关的「接入管理」签发，具有有效期和注册名额；只作为该网关的注册凭据 |
 | `redis-ca.pem`、`redis-gateway.password` | Redis 管理员。Gateway 验证 Redis 主机名并使用指定 ACL 用户 |
 | `protection.key`、`cursor.key` | 两份独立、非零的 32 字节原始二进制密钥；分别保护管理端材料和观测游标，随管理备份保管 |
 | `redis-content.key` | 独立的 32 字节 AES-256-GCM 密钥，编码为 64 个十六进制字符，可带一个末尾换行；所有 Gateway 使用相同文件，保护 Redis 共享 AgentHistory 内容 |
@@ -68,13 +70,15 @@ k create secret generic hiroute-pg-migration --from-file="password=$INPUTS/pg-mi
 k create secret generic hiroute-pg-runtime --from-file="password=$INPUTS/pg-runtime.password"
 k create secret generic hiroute-management-roots \
   --from-file="protection.key=$INPUTS/protection.key" --from-file="cursor.key=$INPUTS/cursor.key"
+k create secret generic hiroute-node-ca \
+  --from-file="ca.pem=$INPUTS/node-ca.pem" --from-file="ca.key=$INPUTS/node-ca.key"
 k create secret generic hiroute-redis-gateway \
   --from-file="password=$INPUTS/redis-gateway.password" --from-file="ca.pem=$INPUTS/redis-ca.pem"
 k create secret generic hiroute-redis-content-key --from-file="content.key=$INPUTS/redis-content.key"
 ```
 
-Gateway 将独立的 `hiroute-redis-content-key` Secret 挂载到 `/var/run/hiroute/redis-content`，
-通过 `--redis-content-key-file /var/run/hiroute/redis-content/content.key` 默认启用共享历史加密。
+Chart 默认关闭共享历史内容加密。本例显式启用后，Gateway 将独立的 `hiroute-redis-content-key` Secret 挂载到 `/var/run/hiroute/redis-content`，
+通过 `--redis-content-key-file /var/run/hiroute/redis-content/content.key` 读取共享历史密钥。
 两个副本必须使用同一密钥。已有明文缓存启用加密或更换密钥时，旧历史将无法复用，仍按原有效期过期或显式删除；
 升级前按[Redis 内容加密契约](gateway-redis.md)安排接续与密钥保管。
 
@@ -86,7 +90,7 @@ k create secret tls hiroute-management-tls --cert="$INPUTS/tls.crt" --key="$INPU
 
 ## 首次启动顺序
 
-先通过 `helm template` 将 [Helm Chart](../deploy/helm/hiroute/) 渲染到独立部署目录（使用 `deploy/helm/hiroute/examples/external.yaml` 或自定义 values 文件替换镜像与服务端点，完整参数见 [Helm 部署指南](enterprise-helm.zh-CN.md)）。
+先通过 `helm template` 将 [Helm Chart](../deploy/helm/hiroute/) 渲染到独立部署目录。以下示例适用于由 `kubectl apply` 管理的全新环境。需要 Helm 管理 release 时，请使用 [Helm 分阶段安装](enterprise-helm.zh-CN.md#一安装并初始化)，不要交叉使用两套命令。
 
 ```bash
 export MANAGEMENT_IMAGE='registry.example.com/hiroute/management:替换为已构建版本'
@@ -97,16 +101,18 @@ export MANIFEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hiroute-deploy.XXXXXX")"
 COMMON_ARGS=(
   -n "$NS"
   -f deploy/helm/hiroute/examples/external.yaml
-  --set "images.management.repository=${MANAGEMENT_IMAGE%:*}"
-  --set "images.management.tag=${MANAGEMENT_IMAGE##*:}"
-  --set "images.gateway.repository=${GATEWAY_IMAGE%:*}"
-  --set "images.gateway.tag=${GATEWAY_IMAGE##*:}"
-  --set "postgres.external.host=$PG_HOST"
-  --set "redis.url=rediss://$REDIS_HOST:6379/0"
+  -f deploy/helm/hiroute/examples/workloads.yaml
+  --set-string "workspace=$WORKSPACE"
+  --set-string "management.image=$MANAGEMENT_IMAGE"
+  --set-string "gateway.image=$GATEWAY_IMAGE"
+  --set-string "postgresql.external.host=$PG_HOST"
+  --set-string "redis.url=rediss://$REDIS_HOST:6379/0"
+  --set redis.contentEncryption.enabled=true
+  --set-string redis.contentEncryption.existingSecret=hiroute-redis-content-key
 )
 helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" --set phase=database,bootstrap.enabled=true > "$MANIFEST_DIR/bootstrap.yaml"
 helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" --set phase=management > "$MANIFEST_DIR/management.yaml"
-helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" --set phase=serving > "$MANIFEST_DIR/serving.yaml"
+helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" --set phase=gateway > "$MANIFEST_DIR/gateway.yaml"
 
 k apply -f "$MANIFEST_DIR/bootstrap.yaml"
 k wait --for=condition=complete job/hiroute-bootstrap-r1 --timeout=5m
@@ -117,16 +123,12 @@ k rollout status deployment/hiroute-management --timeout=3m
 
 初始化 Job 依次执行 `bootstrap-control`、`bootstrap-observation` 和运行角色的 `probe`。
 `bootstrap-observation` 包含 Gateway Sync schema 初始化，为默认关闭的采集策略准备字段。
-升级已有数据库时，在旧管理端停机后，用匹配的新构建和现有迁移角色完成同一 schema
-准备，再启动新管理端。已有恢复操作须在 schema 升级前完成。
-Job 使用 `backoffLimit: 3`，完成或最终失败后 300 秒由 TTL 控制器清理，先保存日志和结果。
-同名已完成 Job 再次 apply 不会重新执行，且 Pod 模板不可变。升级需要重跑时，先确认该 Job 已终止，
-保存结果后删除该 Job，再应用更新后的 bootstrap 清单并等待成功；运行中的 Job 应先等待终止。
-TTL 清理后重新 apply 会创建新 Job，重复执行相同 schema 的 bootstrap 使用已有数据库状态，仍须核对最终 `probe`。
+Job 使用 `backoffLimit: 3`。保存日志与结果，同名已完成 Job 再次 apply 不会重新执行。
+本例不处理存量库升级。先在独立副本验证兼容性和恢复路径，再按[升级说明](enterprise-helm.zh-CN.md#升级回滚与凭据轮换)安排维护。
 管理容器首次运行 `hiroute console init --mode loopback --port 5838`，随后以前台进程 `hirouted --role management` 启动。完整命令见 [bootstrap.yaml](../deploy/helm/hiroute/templates/bootstrap.yaml) 和 [management.yaml](../deploy/helm/hiroute/templates/management.yaml)。
 
 三个工作负载均使用 UID/GID `10001:10001`、`fsGroup: 10001`、RuntimeDefault seccomp、只读根文件系统，
-禁用权限提升并移除全部 Linux capabilities。`/tmp` 使用单独的可写 `emptyDir`，Secret 和 Gateway 投射身份卷的模式为 `0440`。
+禁用权限提升并移除全部 Linux capabilities。`/tmp` 使用单独的可写 `emptyDir`，Secret 文件的模式为 `0440`。Management 与 Gateway 均关闭 API 令牌自动挂载，不创建节点认证用的 ServiceAccount 或 TokenReview 权限。
 管理进程在 `/state` 下创建并保护自己的私有子目录，PVC 挂载根由存储驱动通过 fsGroup 提供组写权限。
 管理状态 PVC 使用 `fsGroupChangePolicy: OnRootMismatch`，卷根权限满足要求时，kubelet 跳过递归改权限，
 使应用创建的私有文件在重挂载后保持原模式。若由 CSI 驱动直接设置挂载组，请核对该驱动在重挂载时保留私有权限。
@@ -175,18 +177,20 @@ k exec deployment/hiroute-management -c management -- sh -ec \
 
 收据列出获授权的模型别名。员工密钥保存在管理卷的私有文件中，通过组织的凭据交付渠道提供给获授权调用者。首次签发结果不确定时，保留同一文件、授权 ID 及原版本参数再核对结果。
 
-然后启动 Gateway。每个 Pod 通过 downward API 取得自己的 Pod UID，通过投射的短期 ServiceAccount Token 连接管理服务。两个副本使用 Deployment，配置快照和待投递用量驻内存。完整参数见 [gateway.yaml](../deploy/helm/hiroute/templates/gateway.yaml)。
+在该网关的「接入管理」签发短期接入令牌，通过私有文件保存为 `$INPUTS/gateway-join.token`。注册名额须覆盖当前副本、后续 `serving` 标签滚动和预留重建次数。先创建 Secret，再以 `gateway` 阶段启动 Gateway。此时 Service 选择器保持关闭，先确认没有业务端点。每个新 Pod 独立生成私钥并用挂载的 `--join-token-file` 注册；`--sync-workspace` 只校验返回归属。两个副本使用 Deployment，配置快照和待投递用量驻内存。完整参数见 [gateway.yaml](../deploy/helm/hiroute/templates/gateway.yaml)。
 
 ```bash
-k apply -f "$MANIFEST_DIR/serving.yaml"
+k create secret generic hiroute-gateway-enrollment --from-file="join.token=$INPUTS/gateway-join.token"
+k apply -f "$MANIFEST_DIR/gateway.yaml"
 k rollout status deployment/hiroute-gateway --timeout=5m
 k get pods -l app.kubernetes.io/name=hiroute-gateway -o wide
+k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
 k get pvc
 ```
 
 Gateway 清单使用匹配构建的 `--tier2-managed-content`、`--tier2-content-directory`
 和 `--tier2-timeout-ms`，在独立 Content `emptyDir` 上准备发送端。新工作区正文采集
-默认为 OFF，首次部署无需变更工作区采集策略。管理端通过已验证的 Pod／进程派生
+默认为 OFF，首次部署无需变更工作区采集策略。管理端通过已验证的节点证书、工作区归属与进程代次派生
 用量与可选采集准入，不需要卷登记、额外授权文件或重启接收器。
 
 开放业务前，核对两个 Gateway 的实际发布版本和管理端确认记录，再分别直连两台
@@ -196,11 +200,22 @@ Gateway 清单使用匹配构建的 `--tier2-managed-content`、`--tier2-content
 
 使用受限供应商 Key 时，另需准备独立的额度签发工具并完成[预算开账](management-postgres.md#provision-a-limited-key-ledger)，并为企业预算查询挂载独立的[只读 Redis 账户](management-gateway-sync.md#deployment-inputs)。这些操作与签发员工凭据各自独立。
 
+确认所有副本均已验收后，再在同一终端渲染并应用 `serving` 阶段。
+`--is-upgrade` 仅告诉 Helm 按升级阶段渲染，不能验证前面的检查是否通过。
+核对 EndpointSlice 中就绪的 Pod UID 与已验收的副本一致，再开放外部入口。
+
+```bash
+helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" --is-upgrade \
+  --set phase=serving > "$MANIFEST_DIR/serving.yaml"
+k apply -f "$MANIFEST_DIR/serving.yaml"
+k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
+```
+
 ## 接通 Redis 共享删除
 
 默认 `management.yaml` 保持既有的本地擦除行为，Management Pod 注解为 `hiroute.io/shared-deletion: not-configured`。共享清理仍处于待办状态。完整删除还需要 Management 的独立 Redis 消费者，不能用本地擦除成功或 Gateway 的清除 ACK 代替 Redis 回执。
 
-请 Redis 管理员按 [Management 删除身份](enterprise-helm.zh-CN.md#management-的-redis-共享删除消费者)准备只覆盖当前租户 `session:*` 的专用 ACL 用户和独立密码。Management 不需要解密 Gateway 历史内容的密钥，也不应获得 `quota:*`、`runtime:*` 或整库管理权限。
+请 Redis 管理员按 [Management 删除身份](enterprise-helm.zh-CN.md#management-的-redis-共享删除消费者)准备只覆盖当前租户 `session:*` 的专用 ACL 用户和独立密码。共享删除消费者不需要解密 Gateway 历史内容的密钥，其专用账户也不应获得 `quota:*`、`runtime:*` 或整库管理权限。
 
 ```bash
 k create secret generic hiroute-redis-deletion \
@@ -232,7 +247,7 @@ Gateway 随认证控制面自动启用用量上报，队列固定为 32 MiB、40
 
 ```bash
 helm template hiroute deploy/helm/hiroute "${COMMON_ARGS[@]}" \
-  --set phase=serving,monitoring.enabled=true,monitoring.namespace=monitoring,monitoring.serviceAccount=prometheus \
+  --is-upgrade --set phase=serving,monitoring.enabled=true,monitoring.namespace=monitoring,monitoring.serviceAccount=prometheus \
   -s templates/usage-monitoring.yaml > "$MANIFEST_DIR/usage-monitoring.yaml"
 k apply -f "$MANIFEST_DIR/usage-monitoring.yaml"
 ```
@@ -253,7 +268,7 @@ for pod in $(k get pods -l app.kubernetes.io/name=hiroute-gateway -o jsonpath='{
 done
 ```
 
-预期管理端 `1/1`、Gateway `2/2`，两个 readiness 响应均为 HTTP 200，发布版本与摘要与管理员实际发布相符，Redis 状态为 `healthy`。新进程取得首份有效快照前返回 503。若长时间没有就绪，先查 `k logs job/hiroute-management-bootstrap`、`k logs deployment/hiroute-management -c management` 和 `k logs deployment/hiroute-gateway -c gateway`，对照 PG 证书名、RPC CA、SA/audience、Plan 发布和当前 Pod／进程身份。
+预期管理端 `1/1`、Gateway `2/2`，两个 readiness 响应均为 HTTP 200，发布版本与摘要与管理员实际发布相符，Redis 状态为 `healthy`。新进程取得首份有效快照前返回 503。若长时间没有就绪，先查 `k get jobs` 和对应的引导日志（本例为 `k logs job/hiroute-bootstrap-r1`）、`k logs deployment/hiroute-management -c management` 和 `k logs deployment/hiroute-gateway -c gateway`，对照 PG 证书名、RPC 服务端 CA、节点签发 CA、注册令牌的剩余名额及有效期、节点撤销状态、Plan 发布和当前节点／进程身份。
 
 需要从本机访问模型接口时，可转发 Gateway Service：
 
@@ -272,7 +287,7 @@ k rollout restart deployment/hiroute-management
 k rollout status deployment/hiroute-management --timeout=3m
 ```
 
-Gateway 使用 Deployment 滚动更新。先确认另一副本可用及待投递缓冲已排空，再更新匹配镜像并等待 rollout 完成。终止过程会拒绝新请求、排尽已接收请求并在有限窗口内提交用量；超时尾部会丢弃并计数。新 Pod 通过投射身份取得完整配置后才就绪，无需手动登记。
+Gateway 使用 Deployment 滚动更新。先确认另一副本可用及待投递缓冲已排空，再更新匹配镜像并等待 rollout 完成。终止过程会拒绝新请求、排尽已接收请求并在有限窗口内提交用量；超时尾部会丢弃并计数。滚动前确认接入 Secret 中的令牌仍有效且名额充足。新 Pod 使用接入令牌注册，凭各自客户端证书安装完整配置后才就绪。只更新同名 Secret 不主动重建 Pod；轮换及按组重建见 [接入令牌容量与轮换](enterprise-helm.zh-CN.md#接入令牌容量与轮换)。
 
 ### 本机 kind 启动命令
 
@@ -303,4 +318,4 @@ kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT" -n "$NS" \
 仅在已确认的原节点容器存在且停止时启动这些容器，再核对两个 Gateway 的快照与投递指标。
 节点本地卷的跨节点迁移取决于实际 StorageClass。
 
-若 VM 重启导致 Gateway 进程重建，先核对完整配置同步与实际 Pod／进程身份。未确认的内存用量不能恢复；按供应商与 PostgreSQL 证据对账。
+若 VM 重启导致 Gateway 进程重建，先核对接入令牌有效期和注册名额、节点身份、完整配置同步与实际 Pod／进程代次。未确认的内存用量不能恢复；按供应商与 PostgreSQL 证据对账。

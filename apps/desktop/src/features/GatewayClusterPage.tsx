@@ -4,7 +4,7 @@ import { invoke } from '../host/index.ts';
 import { Disclosure, ProductPage, UiIcon, type Language } from '../ui';
 import {
   clusterErrorMessage, clusterState, clusterSummary, configurationState, readClusterView,
-  rejectionLabel, validVersion,
+  nodeIdentity, rejectionLabel, validVersion,
   type ClusterOverviewReply, type ClusterVersion, type ClusterView, type ClusterWorkspace,
   type GatewayInstancesReply, type GatewayObservation,
 } from './gateway-cluster';
@@ -29,6 +29,7 @@ export function InstanceRow({ instance, language }: { instance: GatewayObservati
     behind: [zh ? '落后' : 'Behind', 'warn'],
     unknown: [unknown, ''],
   }[state];
+  const id = nodeIdentity(instance);
   const last = instance.lastContactMs == null ? null : new Date(instance.lastContactMs);
 
   return <li>
@@ -36,7 +37,7 @@ export function InstanceRow({ instance, language }: { instance: GatewayObservati
       <h3><bdi>{instance.instance || unknown}</bdi></h3>
       <span className={`badge ${tone}`}>{label}</span>
     </header>
-    {instance.pod && !instance.instance.endsWith(`/${instance.pod}`) && <div className="muted">Pod · <bdi>{instance.pod}</bdi></div>}
+    {id && id !== instance.instance && !instance.instance.endsWith(`/${id}`) && <div className="muted">{zh ? '节点' : 'Node'} · <bdi>{id}</bdi></div>}
     {sharedEpoch && <div className="muted">{zh ? '控制纪元' : 'Control epoch'} · <bdi className="mono">{sharedEpoch}</bdi></div>}
     <dl>
       <div>
@@ -118,8 +119,8 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
           </header>
           {recent.length > 0
             ? <p className="muted">{zh
-              ? '显示最近 60 秒内成功同步的实例。请在 Kubernetes 中确认 Pod 是否就绪。'
-              : 'These instances synced in the last 60 seconds. Check Pod readiness in Kubernetes.'}</p>
+              ? '显示最近 60 秒内成功同步的节点。请在运行环境中另行确认就绪状态。'
+              : 'These nodes synced in the last 60 seconds. Check readiness separately in their runtime environment.'}</p>
             : <p role="status">{zh
               ? '最近 60 秒内没有实例成功同步。请检查网关连接，或展开历史记录查看上次联系时间。'
               : 'No instances synced in the last 60 seconds. Check connectivity or expand history to see the last contact.'}</p>}
@@ -149,14 +150,14 @@ function WorkspaceCard({
   language,
   mutable,
   onEnter,
-  onManageWorkloads,
+  onManageAccess,
   onArchive,
 }: {
   workspace: ClusterWorkspace;
   language: Language;
   mutable: boolean;
   onEnter: (workspaceId: string) => void;
-  onManageWorkloads: (workspace: ClusterWorkspace) => void;
+  onManageAccess: (workspace: ClusterWorkspace) => void;
   onArchive: (workspace: ClusterWorkspace) => void;
 }) {
   const zh = language === 'zh';
@@ -172,7 +173,7 @@ function WorkspaceCard({
         <div className="cluster-workspace-title">
           <div className="cluster-workspace-name-row">
             <h2><bdi>{workspace.displayName}</bdi></h2>
-            {workspace.displayName !== workspace.workspaceId && <code className="mono cluster-workspace-id">{workspace.workspaceId}</code>}
+            <Disclosure className="cluster-id-details" language={language} label={zh ? '内部标识' : 'Internal ID'}><code className="mono cluster-workspace-id">{workspace.workspaceId}</code></Disclosure>
             {workspace.isDefault && <span className="badge info">{zh ? '默认' : 'Default'}</span>}
             <span className={`badge ${archived ? '' : 'good'}`}>
               {archived ? (zh ? '已归档 · 只读' : 'Archived · Read-only') : (zh ? '活跃' : 'Active')}
@@ -187,7 +188,7 @@ function WorkspaceCard({
               <span>{zh ? '目标版本' : 'Target'} <code className="mono">{workspace.target.revision}</code></span>
             </>}
             <span>·</span>
-            <span>{zh ? `${workspace.workloads.length} 个 SA 绑定` : `${workspace.workloads.length} SA ${workspace.workloads.length === 1 ? 'binding' : 'bindings'}`}</span>
+            <span>{zh ? `${workspace.nodes.filter(node => !node.revoked).length} 个已注册节点` : `${workspace.nodes.filter(node => !node.revoked).length} registered nodes`}</span>
             {workspace.testGatewayOriginConfigured && <>
               <span>·</span>
               <span>{zh ? '可测试网关' : 'Test gateway configured'}</span>
@@ -200,8 +201,8 @@ function WorkspaceCard({
             <UiIcon name="chevronRight" />
           </button>
           {!archived && (
-            <button type="button" className="btn btn-quiet" onClick={() => onManageWorkloads(workspace)}>
-              {zh ? 'SA 绑定' : 'SA bindings'}
+            <button type="button" className="btn btn-quiet" onClick={() => onManageAccess(workspace)}>
+              {zh ? '接入管理' : 'Access management'}
             </button>
           )}
           {!archived && !workspace.isDefault && mutable && (
@@ -211,16 +212,6 @@ function WorkspaceCard({
           )}
         </div>
       </header>
-      {workspace.workloads.length > 0 && (
-        <div className="cluster-sa-strip">
-          <span className="muted">{zh ? '工作负载 SA：' : 'Workload SAs:'}</span>
-          {workspace.workloads.map(binding => (
-            <code key={`${binding.namespace}/${binding.serviceAccount}`} className="cluster-sa-chip mono">
-              {binding.namespace}/{binding.serviceAccount}
-            </code>
-          ))}
-        </div>
-      )}
       {workspace.instances.length > 0 && (
         <Disclosure
           className="gateway-history"
@@ -262,7 +253,7 @@ export function ClusterOverviewPage({
   onRefresh,
   onOpenCreate,
   onEnterWorkspace,
-  onManageWorkloads,
+  onManageAccess,
   onArchiveWorkspace,
 }: {
   language: Language;
@@ -273,7 +264,7 @@ export function ClusterOverviewPage({
   onRefresh: () => void;
   onOpenCreate: () => void;
   onEnterWorkspace: (workspaceId: string) => void;
-  onManageWorkloads: (workspace: ClusterWorkspace) => void;
+  onManageAccess: (workspace: ClusterWorkspace) => void;
   onArchiveWorkspace: (workspace: ClusterWorkspace) => void;
 }) {
   const zh = language === 'zh';
@@ -289,7 +280,7 @@ export function ClusterOverviewPage({
   const actions = <>
     {mutable && (
       <button type="button" className="btn btn-primary" onClick={onOpenCreate}>
-        {zh ? '新建工作区' : 'New workspace'}
+        {zh ? '新建网关' : 'New gateway'}
       </button>
     )}
     <button type="button" className="btn btn-quiet" disabled={loading} onClick={onRefresh}>
@@ -301,8 +292,8 @@ export function ClusterOverviewPage({
     <ProductPage
       title={zh ? '集群管理' : 'Cluster management'}
       subtitle={zh
-        ? '每个工作区独立管理网关节点、模型接入和路由。'
-        : 'Manage nodes, models and routes by workspace.'}
+        ? '每个网关独立管理节点、模型接入和路由。'
+        : 'Manage independent gateways, nodes, models and routes.'}
       className="gateway-cluster cluster-overview"
       actions={actions}
     >
@@ -315,7 +306,7 @@ export function ClusterOverviewPage({
       {overview && (
         <div className="cluster-summary-strip">
           <article className="surface cluster-stat-card">
-            <span className="muted">{zh ? '活跃工作区' : 'Active workspaces'}</span>
+            <span className="muted">{zh ? '活跃网关' : 'Active gateways'}</span>
             <strong>{summary.activeWorkspaces}</strong>
           </article>
           <article className="surface cluster-stat-card">
@@ -323,8 +314,8 @@ export function ClusterOverviewPage({
             <strong>{summary.recentInstances}</strong>
           </article>
           <article className="surface cluster-stat-card">
-            <span className="muted">{zh ? '活跃 SA 绑定' : 'SA bindings'}</span>
-            <strong>{summary.activeWorkloads}</strong>
+            <span className="muted">{zh ? '已注册节点' : 'Registered nodes'}</span>
+            <strong>{summary.registeredNodes}</strong>
           </article>
           {typeof poolSize === 'number' && typeof poolAvail === 'number' && (
             <article className="surface cluster-stat-card">
@@ -337,13 +328,13 @@ export function ClusterOverviewPage({
       {loading && !overview && (
         <div className="surface v3-ready" role="status">
           <UiIcon name="info" />
-          <div><strong>{zh ? '正在加载集群工作区…' : 'Loading cluster workspaces…'}</strong></div>
+          <div><strong>{zh ? '正在加载网关…' : 'Loading gateways…'}</strong></div>
         </div>
       )}
       {overview && active.length === 0 && (
         <div className="surface v3-ready" role="status">
           <UiIcon name="info" />
-          <div><strong>{zh ? '暂无活跃工作区' : 'No active workspaces'}</strong></div>
+          <div><strong>{zh ? '暂无活跃网关' : 'No active gateways'}</strong></div>
         </div>
       )}
       <div className="cluster-workspace-list">
@@ -354,7 +345,7 @@ export function ClusterOverviewPage({
             language={language}
             mutable={mutable}
             onEnter={onEnterWorkspace}
-            onManageWorkloads={onManageWorkloads}
+            onManageAccess={onManageAccess}
             onArchive={onArchiveWorkspace}
           />
         ))}
@@ -365,7 +356,7 @@ export function ClusterOverviewPage({
             language={language}
             open={archivedOpen}
             onOpenChange={setArchivedOpen}
-            label={zh ? `已归档工作区（${archived.length}）· 只读` : `Archived workspaces (${archived.length}) · Read-only`}
+            label={zh ? `已归档网关（${archived.length}）· 只读` : `Archived gateways (${archived.length}) · Read-only`}
           >
             {archivedOpen && (
               <div className="cluster-archived-list">
@@ -376,7 +367,7 @@ export function ClusterOverviewPage({
                     language={language}
                     mutable={false}
                     onEnter={onEnterWorkspace}
-                    onManageWorkloads={onManageWorkloads}
+                    onManageAccess={onManageAccess}
                     onArchive={onArchiveWorkspace}
                   />
                 ))}
@@ -396,7 +387,7 @@ export function WorkspaceInstancesView({
   language,
   mutable,
   onRefresh,
-  onManageWorkloads,
+  onManageAccess,
   onArchive,
   onRenamed,
 }: {
@@ -406,7 +397,7 @@ export function WorkspaceInstancesView({
   language: Language;
   mutable: boolean;
   onRefresh: () => void;
-  onManageWorkloads: () => void;
+  onManageAccess: () => void;
   onArchive: () => void;
   onRenamed: () => void;
 }) {
@@ -452,8 +443,8 @@ export function WorkspaceInstancesView({
         {zh ? '重命名' : 'Rename'}
       </button>
     )}
-    <button type="button" className="btn btn-quiet" onClick={onManageWorkloads}>
-      {zh ? `SA 绑定（${workspace.workloads.length}）` : `SA bindings (${workspace.workloads.length})`}
+    <button type="button" className="btn btn-quiet" onClick={onManageAccess}>
+      {zh ? '接入管理' : 'Access management'}
     </button>
     {canEdit && !workspace.isDefault && (
       <button type="button" className="btn btn-quiet" onClick={onArchive}>
@@ -467,8 +458,8 @@ export function WorkspaceInstancesView({
 
   return (
     <ProductPage
-      title={zh ? '节点实例' : 'Gateway instances'}
-      subtitle={`${workspace.displayName} · ${workspace.workspaceId}`}
+      title={zh ? '节点管理' : 'Node management'}
+      subtitle={workspace.displayName}
       className="gateway-cluster"
       actions={actions}
     >
@@ -476,7 +467,7 @@ export function WorkspaceInstancesView({
       {canEdit && editingName && (
         <form className="surface cluster-rename-bar" onSubmit={e => void saveRename(e)}>
           <label className="cluster-field">
-            <span className="cluster-field-label">{zh ? '工作区显示名称' : 'Workspace display name'}</span>
+            <span className="cluster-field-label">{zh ? '网关名称' : 'Gateway name'}</span>
             <div className="inline-input">
               <input
                 className="input"
@@ -497,6 +488,7 @@ export function WorkspaceInstancesView({
           {renameError && <div className="callout bad" role="alert"><UiIcon name="warning" /><span>{renameError}</span></div>}
         </form>
       )}
+      <RegisteredNodes key={workspace.workspaceId} workspace={workspace} language={language} mutable={canEdit} onChanged={onRefresh} onRegister={onManageAccess} />
       <section className="surface">
         <header className="surface-header">
           <h2 className="surface-title">
@@ -510,23 +502,13 @@ export function WorkspaceInstancesView({
             ? (zh ? '已配置网关测试端点。可在「模型 → 模型映射」中测试已启用的路由。' : 'Gateway test endpoint configured. Test enabled routes under Models → Model mappings.')
             : (zh ? '未配置网关测试端点。仍可在「模型」中添加和测试上游接入。' : 'No gateway test endpoint. You can still add and test upstream connections in Models.')}
         </p>}
-        {workspace.workloads.length > 0 && (
-          <div className="cluster-sa-strip">
-            <span className="muted">{zh ? '已绑定工作负载 SA：' : 'Bound workload SAs:'}</span>
-            {workspace.workloads.map(binding => (
-              <code key={`${binding.namespace}/${binding.serviceAccount}`} className="cluster-sa-chip mono">
-                {binding.namespace}/{binding.serviceAccount}
-              </code>
-            ))}
-          </div>
-        )}
         {recent.length > 0
           ? <ul>{recent.map(row => <InstanceRow key={row.instance} instance={row} language={language} />)}</ul>
           : workspace.status === 'archived'
             ? <p className="muted">{zh ? '已归档，历史同步记录仍可查看。' : 'Archived. Previous sync records remain available.'}</p>
             : <p className="muted">{zh
-              ? '近 60 秒没有节点联系。请核对网关的 --sync-workspace 参数与服务账号绑定。'
-              : 'No Gateway pods synced for this workspace in the last 60 seconds. Check --sync-workspace and ServiceAccount bindings.'}</p>}
+              ? '近 60 秒没有节点联系。请在「接入管理」生成凭据，并核对 Management 地址、可信 CA 和节点连接。'
+              : 'No nodes synced in the last 60 seconds. Generate a join credential under Access management and check the Management address, trusted CA and node connectivity.'}</p>}
         {workspace.truncated && <p role="status" className="muted">{zh
           ? '仅显示最近联系的 100 个实例。' : 'Showing the 100 most recently contacted instances.'}</p>}
         {history.length > 0 && (
@@ -543,4 +525,42 @@ export function WorkspaceInstancesView({
       </section>
     </ProductPage>
   );
+}
+
+function RegisteredNodes({ workspace, language, mutable, onChanged, onRegister }: {
+  workspace: ClusterWorkspace; language: Language; mutable: boolean; onChanged: () => void; onRegister: () => void;
+}) {
+  const zh = language === 'zh';
+  const [confirmNode, setConfirmNode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function revoke(nodeId: string) {
+    if (!mutable || busy || confirmNode !== nodeId) return;
+    setBusy(true); setError('');
+    try {
+      await invoke('cluster_node_revoke', { workspace_id: workspace.workspaceId, node_id: nodeId });
+      setConfirmNode(null); onChanged();
+    } catch (cause) {
+      setError(clusterErrorMessage(safeDiagnosticCode(cause, 'CLUSTER_WORKSPACES_UNAVAILABLE'), language));
+    } finally { setBusy(false); }
+  }
+  return <section className="surface cluster-registered-nodes">
+    <header className="surface-header"><h2 className="surface-title">{zh ? '节点身份' : 'Node identities'}</h2></header>
+    <p className="muted">{zh ? '注册状态、最近联系与配置确认分别记录。注册成功不表示节点已就绪。' : 'Registration, recent contact and configuration confirmation are recorded separately. Registration does not imply readiness.'}</p>
+    {!workspace.nodes.length ? <p className="muted">{zh ? '尚无已注册节点。请在「接入管理」生成凭据。' : 'No registered nodes. Generate a credential under Access management.'}</p> : <ul>
+      {workspace.nodes.map(node => <li key={node.nodeId} data-node-id={node.nodeId}>
+        <header><h3 className="mono">{node.nodeId}</h3><span className={`badge ${node.revoked ? 'bad' : 'good'}`}>{node.revoked ? (zh ? '已撤销' : 'Revoked') : (zh ? '已注册' : 'Registered')}</span></header>
+        <p className="field-help">{zh ? '注册于' : 'Registered'} <time dateTime={new Date(node.createdAtMs).toISOString()}>{new Date(node.createdAtMs).toLocaleString(zh ? 'zh-CN' : 'en-US')}</time></p>
+        <Disclosure className="cluster-id-details" language={language} label={zh ? '接入来源' : 'Registration source'}><code className="mono">{node.grantId}</code></Disclosure>
+        {mutable && node.revoked && <><p className="field-help">{zh ? '原身份已撤销。重新接入需新的注册凭据，节点将获得独立的新身份。' : 'This identity was revoked. Rejoining requires a new credential and creates a separate node identity.'}</p><button type="button" className="btn btn-quiet" onClick={onRegister}>{zh ? '重新接入' : 'Join again'}</button></>}
+        {mutable && !node.revoked && (confirmNode === node.nodeId ? <div className="cluster-revoke-confirm">
+          <p role="alert">{zh ? '撤销后，该节点的控制面调用与身份续期将被拒绝。先从业务入口摘除节点，并排空请求和用量队列。离线节点已有配置不会被远程擦除。' : 'Revocation rejects this node’s control-plane calls and certificate renewal. Remove it from incoming traffic and drain requests and usage first. Existing configuration on an offline node is not erased remotely.'}</p>
+          <p className="field-help">{zh ? '如接入凭据泄露，请同时禁用凭据，防止被撤销的节点重新注册。' : 'If the join credential leaked, disable it too to prevent registration as a new node.'}</p>
+          <div className="cluster-inline-actions"><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { setConfirmNode(null); setError(''); }}>{zh ? '取消' : 'Cancel'}</button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void revoke(node.nodeId)}>{busy ? (zh ? '正在撤销…' : 'Revoking…') : (zh ? '确认撤销节点' : 'Revoke node')}</button></div>
+        </div> : <button type="button" className="btn btn-quiet" disabled={busy || !!confirmNode} onClick={() => { setError(''); setConfirmNode(node.nodeId); }}>{zh ? '撤销节点' : 'Revoke node'}</button>)}
+      </li>)}
+    </ul>}
+    {error && <p className="callout bad" role="alert">{error}</p>}
+  </section>;
 }

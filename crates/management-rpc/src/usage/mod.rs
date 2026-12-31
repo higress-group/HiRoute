@@ -1,5 +1,5 @@
 //! Workload-authenticated loss-tolerant usage ingestion.
-use crate::{ManagementHandlers, WorkloadIdentity, review::ProcessEpochValidation};
+use crate::{ManagementHandlers, NodeIdentity, identity::ProcessEpochValidation};
 use hiroute_control_protocol::v1::{
     BundleVersion, ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest,
     SyncConfigResponse,
@@ -76,7 +76,7 @@ impl UsageReceiver {
 
     pub fn with_sync_config<S, F>(self, sync: S) -> impl ManagementHandlers
     where
-        S: Fn(WorkloadIdentity, SyncConfigRequest) -> F + Send + Sync + 'static,
+        S: Fn(NodeIdentity, SyncConfigRequest) -> F + Send + Sync + 'static,
         F: Future<Output = Result<SyncConfigResponse, Status>> + Send,
     {
         UsageHandlers { usage: self, sync }
@@ -84,17 +84,13 @@ impl UsageReceiver {
 
     pub(crate) async fn authorize_wire_source(
         &self,
-        caller: &WorkloadIdentity,
+        caller: &NodeIdentity,
         source: &BundleVersion,
     ) -> Result<String, Status> {
         match &self.scope {
             UsageScope::Static(scope) => {
-                if caller
-                    .workspace_id
-                    .as_deref()
-                    .is_some_and(|bound| bound != scope.0)
-                {
-                    return Err(Status::permission_denied("workload/workspace mismatch"));
+                if caller.workspace_id != scope.0 {
+                    return Err(Status::permission_denied("node/workspace mismatch"));
                 }
                 if source.workspace_id != scope.0 || source.control_epoch != scope.1 {
                     return Err(quarantined());
@@ -102,10 +98,7 @@ impl UsageReceiver {
                 Ok(scope.1.clone())
             }
             UsageScope::Dynamic(resolver) => {
-                let bound = caller
-                    .workspace_id
-                    .as_deref()
-                    .ok_or_else(|| Status::permission_denied("missing bound workspace"))?;
+                let bound = caller.workspace_id.as_str();
                 if source.workspace_id != bound {
                     return Err(Status::permission_denied(
                         "upstream capture workspace mismatch",
@@ -122,25 +115,18 @@ impl UsageReceiver {
 
     pub async fn report_usage_batch(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: ReportUsageBatchRequest,
     ) -> Result<ReportUsageBatchResponse, Status> {
         let (workspace, control_epoch) = match &self.scope {
             UsageScope::Static(scope) => {
-                if caller
-                    .workspace_id
-                    .as_deref()
-                    .is_some_and(|bound| bound != scope.0)
-                {
-                    return Err(Status::permission_denied("workload/workspace mismatch"));
+                if caller.workspace_id != scope.0 {
+                    return Err(Status::permission_denied("node/workspace mismatch"));
                 }
                 (scope.0.clone(), scope.1.clone())
             }
             UsageScope::Dynamic(resolver) => {
-                let bound = caller
-                    .workspace_id
-                    .as_deref()
-                    .ok_or_else(|| Status::permission_denied("missing bound workspace"))?;
+                let bound = caller.workspace_id.as_str();
                 let epoch = resolver.resolve_active_epoch(bound).await?;
                 (bound.to_owned(), epoch)
             }
@@ -164,12 +150,12 @@ struct UsageHandlers<S> {
 #[tonic::async_trait]
 impl<S, F> ManagementHandlers for UsageHandlers<S>
 where
-    S: Fn(WorkloadIdentity, SyncConfigRequest) -> F + Send + Sync + 'static,
+    S: Fn(NodeIdentity, SyncConfigRequest) -> F + Send + Sync + 'static,
     F: Future<Output = Result<SyncConfigResponse, Status>> + Send,
 {
     async fn sync_config(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: SyncConfigRequest,
     ) -> Result<SyncConfigResponse, Status> {
         (self.sync)(caller, request).await
@@ -177,7 +163,7 @@ where
 
     async fn report_usage_batch(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: ReportUsageBatchRequest,
     ) -> Result<ReportUsageBatchResponse, Status> {
         self.usage.report_usage_batch(caller, request).await
@@ -197,7 +183,7 @@ fn direct_report_status(error: ReportError) -> Status {
 }
 
 fn authorize_direct(
-    caller: &WorkloadIdentity,
+    caller: &NodeIdentity,
     request: &ReportUsageBatchRequest,
     workspace: &str,
     control_epoch: &str,
@@ -207,7 +193,7 @@ fn authorize_direct(
         .as_ref()
         .ok_or_else(|| Status::unauthenticated("missing workload identity"))?;
     if !caller.matches_instance(instance, ProcessEpochValidation::Bounded) {
-        return Err(Status::permission_denied("workload identity mismatch"));
+        return Err(Status::permission_denied("node identity mismatch"));
     }
     if request.batch_id.is_empty() || request.records.is_empty() {
         return Err(Status::invalid_argument("invalid direct Tier 1 report"));

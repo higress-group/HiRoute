@@ -75,14 +75,11 @@ impl SyncConfigClient {
         mirrors: Arc<dyn LocalMirrorInvalidator>,
     ) -> Result<Self, SyncConfigError> {
         if WorkspaceId::parse(workspace.as_str()).is_err()
-            || [
-                &identity.namespace,
-                &identity.service_account,
-                &identity.pod_name,
-                &identity.pod_uid,
-            ]
-            .into_iter()
-            .any(|field| field.is_empty() || field.chars().any(char::is_control))
+            || identity.node_id.len() != 64
+            || !identity
+                .node_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         {
             return Err(SyncConfigError::Identity);
         }
@@ -145,6 +142,7 @@ impl SyncConfigClient {
         let response = match client.sync_config(request).await {
             Ok(response) => response.into_inner(),
             Err(status) => {
+                self.channel.observe_status(&status);
                 self.mirrors.set_aligned(false);
                 return Err(SyncConfigError::Rpc(status.code()));
             }

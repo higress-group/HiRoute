@@ -1,16 +1,14 @@
-//! TLS and Kubernetes authentication boundary shared by the enterprise management RPCs.
+//! TLS and platform-independent node authorization for management RPCs.
 mod auth;
-mod review;
+mod enrollment;
+mod identity;
 pub mod tier2;
 mod tls;
 pub mod upstream_wire;
 pub mod usage;
 
-pub use auth::{AuthBoundary, AuthorizedWorkload, WorkloadAuthorizer};
-pub use review::{
-    AUDIENCE, AllowedServiceAccount, KubeReviewCacheConfig, KubeReviewConfig, KubeTokenReviewer,
-    ReviewError, WorkloadIdentity,
-};
+pub use auth::AuthBoundary;
+pub use identity::NodeIdentity;
 pub use tls::{ProjectedTls, TlsEvent};
 
 use std::{future::Future, io, sync::Arc, time::Duration};
@@ -24,18 +22,18 @@ use tonic::{Request, Response, Status};
 use tower::util::MapRequestLayer;
 
 /// The management process supplies its configuration and accounting handlers here.
-/// Both receive the reviewed Pod identity. Bearer metadata stays inside this crate.
+/// Both receive the certificate-bound node identity and its current workspace grant.
 #[tonic::async_trait]
 pub trait ManagementHandlers: Send + Sync + 'static {
     async fn sync_config(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: SyncConfigRequest,
     ) -> Result<SyncConfigResponse, Status>;
 
     async fn report_usage_batch(
         &self,
-        caller: WorkloadIdentity,
+        caller: NodeIdentity,
         request: ReportUsageBatchRequest,
     ) -> Result<ReportUsageBatchResponse, Status>;
 }
@@ -77,15 +75,14 @@ impl<H: ManagementHandlers> GatewayControl for ManagementRpc<H> {
 }
 
 /// Additional internal services are absent unless the process supplies their real owners.
-/// The frozen T05 trait and its two generated RPCs remain source/wire compatible.
+/// All services share the same current node authorization boundary.
 #[derive(Default)]
 pub struct InternalServices {
     pub tier2: Option<tier2::Tier2Receiver>,
     pub upstream_wire: Option<upstream_wire::UpstreamWireReceiver>,
 }
 
-/// Optional internal evidence services share the exact TLS stream, token-review
-/// permits, request arrival/deadline stamping and process shutdown.
+/// Internal evidence services share node authentication, request deadlines and shutdown.
 pub async fn serve_with_internal<H, F>(
     listener: TcpListener,
     tls: Arc<ProjectedTls>,
@@ -102,7 +99,13 @@ where
     if reload_interval.is_zero() {
         return Err(io::Error::other("TLS reload interval must be positive").into());
     }
-    let incoming = tls.incoming(listener, Duration::from_secs(10), 128)?;
+    let incoming = tls.incoming_with_client_verifier(
+        listener,
+        Duration::from_secs(10),
+        128,
+        auth.0.issuer.verifier()?,
+    )?;
+    let enrollment = enrollment::service(auth.clone());
     let tier2 = internal
         .tier2
         .map(|receiver| tier2::wire::service(auth.clone(), receiver));
@@ -112,6 +115,7 @@ where
     let server = tonic::transport::Server::builder()
         .layer(MapRequestLayer::new(auth::stamp_arrival))
         .add_service(GatewayControlServer::new(ManagementRpc { auth, handlers }))
+        .add_service(enrollment)
         .add_optional_service(tier2)
         .add_optional_service(upstream_wire)
         .serve_with_incoming_shutdown(incoming, shutdown);

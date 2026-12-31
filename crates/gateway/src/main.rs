@@ -16,7 +16,6 @@ use hiroute_diagnostics::{
     record::Component,
     runtime::{DiagnosticRuntime, RuntimeConfig},
 };
-use hiroute_domain::WorkspaceId;
 use hiroute_gateway::server::core_runtime::observation::direct_usage::DirectUsageBuffer;
 use hiroute_gateway::server::remote::{
     ControlPlaneOrigin, RemoteSyncOptions, Tier2SenderOptions, channel::ManagementChannel,
@@ -29,6 +28,7 @@ use hiroute_gateway::shared_redis::{RedisConfig, RedisConfigError, SharedRedis};
 #[derive(Debug, Parser)]
 #[command(name = "hirouted")]
 #[command(about = "HiRoute standalone gateway listener")]
+#[command(group(clap::ArgGroup::new("node_credentials").args(["join_token_file", "node_identity_dir"]).multiple(true)))]
 struct Cli {
     #[arg(long, default_value = "gateway")]
     role: String,
@@ -46,25 +46,16 @@ struct Cli {
     /// HTTPS gRPC origin for remote configuration.
     #[arg(long, conflicts_with_all = ["fixture", "publication", "credentials", "planner", "lkg"])]
     control_plane: Option<ControlPlaneOrigin>,
-    /// Public CA bundle in the mounted management trust directory.
-    #[arg(long, requires_all = ["control_plane", "control_plane_token_file", "pod_name", "pod_uid", "pod_namespace", "service_account"])]
+    /// Management server CA bundle obtained through a trusted channel.
+    #[arg(long, requires_all = ["control_plane", "node_credentials"])]
     control_plane_ca_file: Option<PathBuf>,
-    /// Short-lived ServiceAccount token in the projected volume.
+    /// Short-lived registration credential. Used only for initial node enrollment.
     #[arg(long, requires = "control_plane_ca_file")]
-    control_plane_token_file: Option<PathBuf>,
-    /// Kubernetes Pod name from the downward API.
+    join_token_file: Option<PathBuf>,
+    /// Optional private identity directory for a fixed host. Never share it across nodes.
     #[arg(long, requires = "control_plane_ca_file")]
-    pod_name: Option<String>,
-    /// Kubernetes Pod UID from the downward API.
-    #[arg(long, requires = "control_plane_ca_file")]
-    pod_uid: Option<String>,
-    /// Namespace of the Gateway Pod.
-    #[arg(long, requires = "control_plane_ca_file")]
-    pod_namespace: Option<String>,
-    /// ServiceAccount assigned to the Gateway Pod.
-    #[arg(long, requires = "control_plane_ca_file")]
-    service_account: Option<String>,
-    /// Workspace to synchronize (defaults to personal/default).
+    node_identity_dir: Option<PathBuf>,
+    /// Optional expected workspace. Enrollment determines the actual authorized workspace.
     #[arg(long, requires = "control_plane_ca_file")]
     sync_workspace: Option<String>,
     /// Maximum normal synchronization period in milliseconds (default 5000).
@@ -151,40 +142,29 @@ impl Cli {
             .unwrap_or(hiroute_gateway::server::DEFAULT_LISTENER_WORKER_THREADS)
     }
 
-    fn sync_options(
+    async fn sync_options(
         &self,
     ) -> Result<Option<RemoteSyncOptions>, Box<dyn std::error::Error + Send + Sync>> {
         let Some(ca_file) = &self.control_plane_ca_file else {
             return Ok(None);
         };
-        let required = |value: &Option<String>| -> Result<String, &'static str> {
-            value
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("missing Gateway workload identity")
-        };
-        let channel = ManagementChannel::new(
+        let mut channel = ManagementChannel::new(
             self.control_plane
                 .clone()
-                .ok_or("missing management Service origin")?,
+                .ok_or("missing management origin")?,
             ca_file.clone(),
-            self.control_plane_token_file
-                .clone()
-                .ok_or("missing projected token file")?,
+            self.join_token_file.clone().unwrap_or_default(),
             Duration::from_secs(5),
         )?;
+        if let Some(directory) = &self.node_identity_dir {
+            channel = channel.with_identity_directory(directory.clone())?;
+        }
+        let (node_id, workspace) = channel.initialize(self.sync_workspace.as_deref()).await?;
         Ok(Some(RemoteSyncOptions {
             channel,
-            workspace: WorkspaceId::parse(
-                self.sync_workspace
-                    .as_deref()
-                    .unwrap_or(WorkspaceId::DEFAULT),
-            )?,
+            workspace,
             instance: InstanceIdentity {
-                namespace: required(&self.pod_namespace)?,
-                service_account: required(&self.service_account)?,
-                pod_name: required(&self.pod_name)?,
-                pod_uid: required(&self.pod_uid)?,
+                node_id,
                 ..Default::default()
             },
             interval: Duration::from_millis(self.sync_interval_ms.unwrap_or(5_000)),
@@ -230,7 +210,22 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if cli.role != "gateway" {
         return Err(GatewayLauncherError::UnsupportedRole(cli.role).into());
     }
-    let sync = cli.sync_options()?;
+    // Keep the startup runtime alive for the shared tonic channel while Pingora
+    // owns its listener threads and background-service runtimes.
+    let control_runtime = cli
+        .control_plane_ca_file
+        .as_ref()
+        .map(|_| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+        })
+        .transpose()?;
+    let sync = match &control_runtime {
+        Some(runtime) => runtime.block_on(cli.sync_options())?,
+        None => None,
+    };
     let workers = cli.listener_workers(
         sync.is_some(),
         std::thread::available_parallelism().ok().map(|n| n.get()),
@@ -416,15 +411,11 @@ mod tests {
     }
 
     #[test]
-    fn active_sync_requires_complete_workload_identity_and_trust() {
+    fn active_sync_requires_registration_credential_and_trust() {
         let inputs = [
             ("--control-plane", "https://management.ns.svc"),
             ("--control-plane-ca-file", "trust/ca.pem"),
-            ("--control-plane-token-file", "identity/token"),
-            ("--pod-name", "gateway-0"),
-            ("--pod-uid", "uid"),
-            ("--pod-namespace", "ns"),
-            ("--service-account", "gateway"),
+            ("--join-token-file", "identity/join.token"),
         ];
         let args = |omit: usize| {
             std::iter::once("hirouted").chain(
@@ -447,20 +438,32 @@ mod tests {
             assert!(Cli::try_parse_from(["hirouted", flag, value]).is_err());
             assert!(Cli::try_parse_from(args(inputs.len()).chain([flag, value])).is_err());
         }
-        let sync = cli.sync_options().unwrap().unwrap();
-        assert_eq!(sync.workspace, WorkspaceId::default());
-        assert_eq!(sync.interval, Duration::from_secs(5));
-        assert_eq!(sync.instance.pod_uid, "uid");
+        assert!(cli.sync_workspace.is_none());
+        assert!(cli.node_identity_dir.is_none());
+        let restored = Cli::try_parse_from([
+            "hirouted",
+            "--control-plane",
+            "https://management.test",
+            "--control-plane-ca-file",
+            "ca.pem",
+            "--node-identity-dir",
+            "node-private",
+        ])
+        .unwrap();
+        assert!(restored.join_token_file.is_none());
+        assert!(restored.node_identity_dir.is_some());
         assert!(
             Cli::try_parse_from(args(inputs.len()).chain(["--sync-interval-ms", "0"])).is_err()
         );
-        assert!(
-            Cli::try_parse_from(["hirouted", "--control-plane", "https://control"])
-                .unwrap()
-                .sync_options()
-                .unwrap()
-                .is_none()
-        );
+        for flag in [
+            "--control-plane-token-file",
+            "--pod-name",
+            "--pod-uid",
+            "--pod-namespace",
+            "--service-account",
+        ] {
+            assert!(Cli::try_parse_from(args(inputs.len()).chain([flag, "retired"])).is_err());
+        }
     }
 
     #[test]
@@ -472,16 +475,8 @@ mod tests {
             "https://management.ns.svc",
             "--control-plane-ca-file",
             "trust/ca.pem",
-            "--control-plane-token-file",
-            "identity/token",
-            "--pod-name",
-            "gateway-0",
-            "--pod-uid",
-            "uid",
-            "--pod-namespace",
-            "ns",
-            "--service-account",
-            "gateway",
+            "--join-token-file",
+            "identity/join.token",
             "--tier2-content-directory",
             "/gateway/content",
             "--tier2-timeout-ms",

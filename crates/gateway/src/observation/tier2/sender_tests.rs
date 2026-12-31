@@ -182,10 +182,7 @@ fn publish(producer: &ChannelProducer, channel: &'static str, body: &str) -> boo
 
 fn instance(process_epoch: &str) -> InstanceIdentity {
     InstanceIdentity {
-        namespace: "namespace".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-0".into(),
-        pod_uid: "pod-uid".into(),
+        node_id: "a".repeat(64),
         process_epoch: process_epoch.into(),
     }
 }

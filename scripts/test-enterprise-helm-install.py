@@ -2,12 +2,14 @@
 """Exercise staged installation and recovery without accessing a cluster."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import enterprise_helm_install as install
 
@@ -41,6 +43,10 @@ class DeployTest(unittest.TestCase):
         self.endpoint_drift = None
         self.release_changed_during_endpoints = False
         self.pod_drift = None
+        self.proof_drift = None
+        probe = patch.object(install, "node_readiness", side_effect=self.ready_proof)
+        probe.start()
+        self.addCleanup(probe.stop)
         self.args = ["--context", "kind-fixture", "-n", "site"]
 
     def set_phase(self, phase):
@@ -56,7 +62,7 @@ class DeployTest(unittest.TestCase):
     def saved_values(self):
         return {"phase": self.phase, "workspace": "retained/recovery",
                 "management": {"paused": self.paused, "image": "example.invalid/management:fixture"},
-                "gateway": {"replicas": 2, "image": "example.invalid/gateway:fixture"},
+                "gateway": {"replicas": 2, "image": "example.invalid/gateway:fixture", "joinTokenSecret": "join-default"},
                 "bootstrap": {"enabled": self.bootstrap}, "gateways": self.gateways}
 
     def gateway_fixture(self, name):
@@ -64,7 +70,7 @@ class DeployTest(unittest.TestCase):
         return {
             "name": name,
             "workspace": entry["workspace"] if entry else self.saved_values()["workspace"],
-            "account": (entry.get("serviceAccount") or name) if entry else "hiroute-gateway",
+            "join_secret": entry["joinTokenSecret"] if entry else "join-default",
             "replicas": entry.get("replicas", 2) if entry else 2,
             "image": entry.get("image", "example.invalid/gateway:fixture") if entry else "example.invalid/gateway:fixture",
             "closed": bool(entry and entry.get("traffic") == "closed"),
@@ -75,9 +81,21 @@ class DeployTest(unittest.TestCase):
             {"app.kubernetes.io/instance": name} if self.gateways else {})}
 
     def gateway_pod_spec(self, config):
-        return {"serviceAccountName": config["account"], "containers": [{
+        return {"automountServiceAccountToken": False, "containers": [{
             "name": "gateway", "image": config["image"],
-            "args": ["--sync-workspace", config["workspace"]]}]}
+            "args": ["--sync-workspace", config["workspace"], "--join-token-file", "/var/run/hiroute/join/join.token"],
+            "volumeMounts": [{"name": "join-credential", "mountPath": "/var/run/hiroute/join", "readOnly": True}]}],
+            "volumes": [{"name": "join-credential", "secret": {"secretName": config["join_secret"],
+                "defaultMode": 0o440, "items": [{"key": "join.token", "path": "join.token"}]}}]}
+
+    def ready_proof(self, kube, pod_name):
+        name = pod_name.rsplit("-pod-", 1)[0]
+        config = self.gateway_fixture(name)
+        proof = {"node_id": "node-" + pod_name, "workspace_id": config["workspace"],
+                 "status": "ready", "publication_revision": 9}
+        if self.proof_drift:
+            self.proof_drift(proof)
+        return proof
 
     def selected_gateway(self, args):
         labels = dict(part.split("=", 1) for part in args[args.index("-l") + 1].split(","))
@@ -137,7 +155,7 @@ class DeployTest(unittest.TestCase):
         elif "pods" in args:
             name = self.selected_gateway(args)
             config = self.gateway_fixture(name)
-            pods = [{"metadata": {"uid": f"{name}-pod-{i}", "labels": self.selector(name),
+            pods = [{"metadata": {"uid": f"{name}-pod-{i}", "name": f"{name}-pod-{i}", "labels": self.selector(name),
                                 "ownerReferences": [{"kind": "ReplicaSet", "uid": name + "-rs", "controller": True}]},
                      "spec": self.gateway_pod_spec(config),
                      "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
@@ -434,8 +452,8 @@ class DeployTest(unittest.TestCase):
 
     def test_multi_workspace_gateways_verify_each_deployment_service_and_endpoints(self):
         gateways = [
-            {"name": "dev", "workspace": "enterprise/dev", "replicas": 2},
-            {"name": "support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
+            {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev", "replicas": 2},
+            {"name": "support", "joinTokenSecret": "join-support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
         ]
         self.set_phase("gateway")
 
@@ -450,9 +468,9 @@ class DeployTest(unittest.TestCase):
 
     def test_each_gateway_retains_its_own_identity_and_open_state(self):
         self.gateways = [
-            {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "dev-gateway"},
-            {"name": "support", "workspace": "enterprise/support", "replicas": 3,
-             "image": "example.invalid/support:fixture", "serviceAccount": "support-gateway", "traffic": "closed"},
+            {"name": "dev", "joinTokenSecret": "join-dev", "workspace": "enterprise/dev"},
+            {"name": "support", "joinTokenSecret": "join-support", "workspace": "enterprise/support", "replicas": 3,
+             "image": "example.invalid/support:fixture", "traffic": "closed"},
         ]
         self.set_phase("gateway")
         output = io.StringIO()
@@ -466,9 +484,9 @@ class DeployTest(unittest.TestCase):
         self.calls.clear()
         def wrong_support_identity(deployment):
             if deployment["metadata"]["name"] == "hiroute-gateway-support":
-                deployment["spec"]["template"]["spec"]["serviceAccountName"] = "dev-gateway"
+                deployment["spec"]["template"]["spec"]["volumes"][0]["secret"]["secretName"] = "join-dev"
         self.deployment_drift = wrong_support_identity
-        with self.assertRaisesRegex(SystemExit, "ServiceAccount"):
+        with self.assertRaisesRegex(SystemExit, "enrollment Secret"):
             self.invoke("serve", "--accepted")
         self.assertFalse(self.writes())
 
@@ -476,7 +494,9 @@ class DeployTest(unittest.TestCase):
         self.set_phase("gateway")
         for name, mutate in [
             ("workspace", lambda d: d["spec"]["template"]["spec"]["containers"][0]["args"].__setitem__(1, "another/workspace")),
-            ("account", lambda d: d["spec"]["template"]["spec"].__setitem__("serviceAccountName", "hiroute-management")),
+            ("enrollment", lambda d: d["spec"]["template"]["spec"]["volumes"][0]["secret"].__setitem__("secretName", "join-other")),
+            ("writable enrollment", lambda d: d["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0].__setitem__("readOnly", False)),
+            ("projected token", lambda d: d["spec"]["template"]["spec"].__setitem__("automountServiceAccountToken", True)),
             ("selector", lambda d: d["spec"]["selector"]["matchLabels"].__setitem__("other", "gateway")),
         ]:
             with self.subTest(name=name):
@@ -499,6 +519,27 @@ class DeployTest(unittest.TestCase):
                 self.invoke("serve", "--accepted")
             self.assertFalse(self.writes())
 
+    def test_kubernetes_default_service_account_does_not_select_the_workspace(self):
+        self.set_phase("gateway")
+        self.pod_drift = lambda pods: [p["spec"].__setitem__("serviceAccountName", "default") for p in pods]
+        self.invoke("serve", "--accepted")
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_ready_pods_need_distinct_registered_nodes_for_the_expected_workspace(self):
+        self.set_phase("gateway")
+        for name, mutate in [
+            ("wrong workspace", lambda p: p.__setitem__("workspace_id", "enterprise/other")),
+            ("duplicate node", lambda p: p.__setitem__("node_id", "shared-node")),
+            ("missing node", lambda p: p.pop("node_id")),
+            ("no confirmed configuration", lambda p: p.__setitem__("publication_revision", 0)),
+        ]:
+            with self.subTest(name=name):
+                self.calls.clear()
+                self.proof_drift = mutate
+                with self.assertRaisesRegex(SystemExit, "distinct authenticated nodes"):
+                    self.invoke("serve", "--accepted")
+                self.assertFalse(self.writes())
+
     def test_release_change_during_endpoint_check_cannot_report_success(self):
         self.set_phase("serving")
         self.release_changed_during_endpoints = True
@@ -513,6 +554,63 @@ class DeployTest(unittest.TestCase):
             with patch.object(install.time, "monotonic", side_effect=[0, 31]):
                 self.invoke("serve", "--accepted")
         self.assertFalse(self.writes())
+
+
+class ReadinessProbeTest(unittest.TestCase):
+    def check_probe(self, body, status=200):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        process = MagicMock()
+        process.poll.return_value = None
+        def forward(command, **options):
+            self.assertEqual(command, ["kubectl", "-n", "site", "port-forward", "pod/gateway-1",
+                                       "--address", "127.0.0.1", ":8317"])
+            options["stdout"].write(f"Forwarding from 127.0.0.1:{server.server_port} -> 8317\n")
+            options["stdout"].flush()
+            return process
+        try:
+            with patch.object(subprocess, "Popen", side_effect=forward):
+                return install.node_readiness(["kubectl", "-n", "site"], "gateway-1")
+        finally:
+            process.terminate.assert_called_once()
+            process.wait.assert_called_once_with(timeout=5)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_loopback_probe_reads_actual_json_and_retires_the_forward(self):
+        proof = {"node_id": "registered-node", "workspace_id": "enterprise/main",
+                 "publication_revision": "9007199254740993", "status": "ready"}
+        self.assertEqual(self.check_probe(json.dumps(proof).encode()), proof)
+
+    def test_invalid_and_oversized_responses_retire_the_forward(self):
+        for body in [b"invalid-json", b" " * 65537]:
+            with self.subTest(size=len(body)), self.assertRaisesRegex(SystemExit, "verify node readiness"):
+                self.check_probe(body)
+
+    def test_redirects_and_unready_status_are_not_accepted(self):
+        for status in [302, 503]:
+            with self.subTest(status=status), self.assertRaisesRegex(SystemExit, "verify node readiness"):
+                self.check_probe(b'{}', status=status)
+
+    def test_forward_timeout_kills_a_process_that_does_not_exit(self):
+        process = MagicMock()
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("kubectl", 5), 0]
+        with patch.object(subprocess, "Popen", return_value=process), \
+             patch.object(install.time, "monotonic", side_effect=[0, 21]):
+            with self.assertRaisesRegex(SystemExit, "forward readiness"):
+                install.node_readiness(["kubectl", "-n", "site"], "gateway-1")
+        process.terminate.assert_called_once()
+        process.kill.assert_called_once()
 
 
 if __name__ == "__main__":

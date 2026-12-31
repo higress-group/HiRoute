@@ -5,16 +5,11 @@
 {{- $handshake := printf "exec openssl s_client -brief -connect 127.0.0.1:7443 -servername %s -alpn h2" $dns }}
 {{- $claim := default "hiroute-management-state" $management.storage.existingClaim }}
 {{- $deletion := .Values.redis.deletion | default dict }}
-{{- $rbac := printf "%s-hiroute-tokenreview" .Release.Namespace }}
 {{- $gateways := .Values.gateways | default list }}
-{{- $defaultSa := "hiroute-gateway" }}
 {{- $testOrigins := dict }}
 {{- if $gateways }}
   {{- range $entry := $gateways }}
     {{- $svcName := printf "hiroute-gateway-%s" $entry.name }}
-    {{- if eq $entry.workspace $.Values.workspace }}
-      {{- $defaultSa = $entry.serviceAccount | default $svcName }}
-    {{- end }}
     {{- if hasKey $entry "testGatewayOrigin" }}
       {{- if $entry.testGatewayOrigin }}
         {{- $_ := set $testOrigins $entry.workspace $entry.testGatewayOrigin }}
@@ -31,13 +26,8 @@
     "protection_key_file" "/run/roots/protection.key"
     "tls_directory" "/run/tls"
     "tls_reload_interval_ms" 1000
-    "kube_api_server" "https://kubernetes.default.svc"
-    "kube_ca_file" "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-    "kube_bearer_token_file" "/var/run/secrets/kubernetes.io/serviceaccount/token"
-    "gateway_namespace" .Release.Namespace
-    "gateway_service_account" $defaultSa
-    "token_review_timeout_ms" 3000
-    "token_review_concurrency" 16
+    "node_ca_cert_file" "/run/node-ca/ca.pem"
+    "node_ca_key_file" "/run/node-ca/ca.key"
     "policy" (dict "manifest_ttl_ms" 300000 "credential_ttl_ms" 600000 "hmac_ttl_ms" 600000 "refresh_ahead_ms" 30000 "issuance_skew_ms" 0 "deletion_page_size" 128)
 -}}
 {{- if $testOrigins }}
@@ -50,34 +40,6 @@
     "connection_timeout_ms" 2000 "operation_timeout_ms" 5000 "max_in_flight" 8) -}}
 {{- end }}
 {{- $_ := set $sync "tier2" (dict "managed_capture" true "max_batch_records" 128 "max_batch_bytes" 4194304 "max_in_flight" 8 "timeout_ms" 3000) -}}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: hiroute-management
-  namespace: {{ .Release.Namespace | quote }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ $rbac }}
-rules:
-  - apiGroups: [authentication.k8s.io]
-    resources: [tokenreviews]
-    verbs: [create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $rbac }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $rbac }}
-subjects:
-  - kind: ServiceAccount
-    name: hiroute-management
-    namespace: {{ .Release.Namespace | quote }}
----
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -131,8 +93,7 @@ spec:
         checksum/sync-config: {{ $sync | mustToJson | sha256sum | quote }}
         checksum/pg-config: {{ include "hiroute.pgConfig" (dict "root" . "role" "runtime") | sha256sum | quote }}
     spec:
-      serviceAccountName: hiroute-management
-      automountServiceAccountToken: true
+      automountServiceAccountToken: false
       securityContext:
         {{- include "hiroute.appPodSecurity" . | nindent 8 }}
       terminationGracePeriodSeconds: 120
@@ -208,6 +169,7 @@ spec:
             - {name: config, mountPath: /run/config, readOnly: true}
             - {name: roots, mountPath: /run/roots, readOnly: true}
             - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: node-ca, mountPath: /run/node-ca, readOnly: true}
             - {name: management-ca, mountPath: /run/ca, readOnly: true}
             - {name: state, mountPath: /state}
             {{- if $deletion.username }}
@@ -235,6 +197,11 @@ spec:
           configMap:
             name: {{ required "set management.caConfigMap for Management readiness" $management.caConfigMap | quote }}
             items: [{key: ca.pem, path: ca.pem}]
+        - name: node-ca
+          secret:
+            secretName: {{ $management.nodeCaSecret | quote }}
+            defaultMode: 0440
+            items: [{key: ca.pem, path: ca.pem}, {key: ca.key, path: ca.key}]
         - name: tls
           secret:
             secretName: {{ $management.tlsSecret | quote }}

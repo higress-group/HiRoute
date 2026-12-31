@@ -4,7 +4,7 @@ The Gateway and management service share [one schema](proto/hiroute/control/v1/c
 `hiroute.control.v1.GatewayControl` with exactly the frozen `SyncConfig` and
 `ReportUsageBatch` unary RPCs. This crate
 contains the wire contract and generated RPC round-trip tests. Business installation,
-PostgreSQL commit, TokenReview and certificate lifecycle remain with their
+PostgreSQL commit, node authorization and certificate lifecycle remain with their
 production owners.
 
 ## Build and offline material
@@ -34,41 +34,21 @@ Do not log Protobuf payloads or serialize full configuration into evidence.
 
 ## Identity and transport
 
-All RPCs require management Service DNS verification with TLS and an
-`authorization` metadata value containing `Bearer <projected token>`. The
-projected token uses a dedicated audience, `hiroute-control-v1`. The management
-service validates `authenticated`, the returned audience and the exact allowed
-namespace/SA subject `system:serviceaccount:<namespace>:<service_account>`
-through TokenReview. Management may reuse only positive decisions for the exact
-opaque token, allowed account and declared Pod name/UID with a fixed short TTL
-(default five seconds, maximum ten seconds). Revocations become visible when
-that lifetime expires. Setting `token_review_cache.positive_ttl_ms=0` requires a
-fresh review for every RPC. Unverified JWT payload claims never determine cache
-lifetime or authority. Negative results are not cached.
+All connections verify the Management server certificate. The independent
+`NodeEnrollment` service shares this TLS endpoint with `GatewayControl`.
+`Enroll` accepts a join credential, signed CSR and optional workspace assertion.
+Management resolves the grant in PostgreSQL, verifies proof of key ownership,
+and issues only a client certificate for the derived node ID. `Renew` requires
+mTLS and a CSR for the authenticated key. The response fields are `node_id`,
+`workspace_id`, `certificate_pem` and `expires_at_ms`. A registration token
+does not authorize business requests.
 
-`authentication.kubernetes.io/pod-name` and
-`authentication.kubernetes.io/pod-uid` extras must each contain exactly one value
-matching the request's Pod name and UID. Missing extras, mismatches, invalid
-issuer, expiry, audience, SA, API failure and review timeout fail closed before
-contact/version state, configuration disclosure or accounting writes. A cluster
-that cannot return bound Pod extras is incompatible with this enterprise mode.
-TokenReview waits use the shorter of the configured review timeout and the
-remaining inbound RPC deadline. Cancellation terminates the wait and releases
-its concurrency permit. A late successful review performs no side effects.
-
-`process_epoch` is a newly generated random identifier with at least 128 bits of
-entropy for every process start. It scopes configuration confirmation and local
-mirror ACKs together with the authenticated Pod UID. It grants no additional
-identity authority. Reusing the Pod UID does not reuse configuration confirmation or unsent events.
-
-| Authenticated identity and request | Expected result |
-| --- | --- |
-| Allowed SA, correct audience and matching bound Pod extras | Continue to RPC validation |
-| Correct SA with missing Pod extras | UNAUTHENTICATED, compatibility diagnostic |
-| Correct token with a different request Pod UID/name/namespace/SA | PERMISSION_DENIED |
-| Expired token, wrong audience or invalid issuer | UNAUTHENTICATED |
-| Review API unreachable, deadline elapsed or caller cancelled | UNAVAILABLE, DEADLINE_EXCEEDED or CANCELLED, no side effects |
-| New process epoch under the same Pod UID | New unconfirmed configuration session |
+`InstanceIdentity` reserves retired field numbers 1–4 and their names. Field 5
+is a fresh random `process_epoch` per process start. Field 6 is the lowercase
+hex SHA-256 of the client certificate's DER SubjectPublicKeyInfo. The server
+verifies the node and active workspace on every RPC. Historical identity fields
+cannot supply a node ID. A new process on the same node starts unconfirmed.
+See [node access](../../docs/management-gateway-sync.md#node-access).
 
 ## Optional upstream wire capture
 
@@ -146,7 +126,7 @@ its actual V1 call. An attempt blocked before send adds no upstream usage/cost.
 | Same process confirms V1, PG active V2 | Full V2, no V2 confirmation before installation |
 | V2 missing a referenced credential or hash mismatch | Reject V2, retain valid V1 and report bounded reason |
 | Timeout or PG unavailable | No TTL extension, serve only within existing valid bounds |
-| Same Pod UID, new process epoch | Full snapshot required, NotReady while unavailable |
+| Same node ID, new process epoch | Full snapshot required, NotReady while unavailable |
 | Confirmed V2 receives same-epoch V1 | Reject rollback and retain V2 |
 | Full restored epoch with valid recovery fence | Install full current epoch, isolate prior usage |
 | V1 Unchanged arrives after V2 installation | Reject response as stale, retain V2 expiry |
@@ -156,7 +136,7 @@ its actual V1 call. An attempt blocked before send adds no upstream usage/cost.
 Deletion sequences and cursors are scoped to control epoch and workspace. A
 request's `deletion_cursor` is the last received cursor. `cleared_through` advances
 only after the corresponding local mirrors are actually cleared. The server
-tracks that ACK per authenticated Pod UID/process epoch. Contact timeout alone
+tracks that ACK per authenticated node ID/process epoch. Contact timeout alone
 does not prove mirror deletion. Local access cannot extend the absolute mirror
 expiry established by the last trusted sync.
 
@@ -204,30 +184,13 @@ can succeed without a complete usage history.
 
 ## Certificate signing and rotation contract
 
-The enterprise Chart precreates fixed-name namespaced Secrets. An initialization
-Job signs the management server leaf with the actual Service DNS SANs and writes
-the designated leaf Secret. A CronJob renews it before expiry. Its dedicated SA
-can read/update only named signing Secrets. The management SA alone can create
-cluster-scoped TokenReview requests. Gateway and signing SAs have no TokenReview
-permission. The signing CA private key is mounted only into signing tasks.
-Management mounts the server leaf/private key, Gateway the public CA bundle and
-short-lived projected token. Use directory mounts so atomic projected updates
-remain observable.
-
-Management validates a candidate chain, SANs, expiry and matching private key
-before atomically replacing the active TLS material. New connections then use
-the new leaf. Bad material raises diagnostics while a still-valid old leaf
-continues. Expired material refuses new trusted handshakes. Gateway rereads the
-Token for each RPC and watches whole CA bundle replacement. Trust updates create
-a new TLS connection. Root rotation publishes both CAs, verifies serving replicas
-loaded them, switches leafs, rebuilds connections, then removes the old root.
-Offline replicas regain valid trust before syncing again.
-
-The signing image, immutable digest, executable version, CA/leaf formats,
-Service DNS SAN input, validity/renewal settings and generated Secret names
-belong in the offline installation manifest. Never archive private CA keys,
-tokens or unredacted snapshots as validation evidence. Deployment tests must provide
-real handshake, TokenReview, renewal and cluster projection evidence.
+Management loads a matching `tls.crt` and `tls.key` pair from a private
+directory or an atomic Secret projection. Bad reloads leave the previous valid
+pair in service. Expired material cannot serve new handshakes. Gateway trusts
+the configured server CA and service name. Keep the node signing CA private
+key separate and mount it only on Management. Renewing a node installs the
+new leaf on a new mTLS connection. Never store private keys, join credentials
+or unredacted snapshots in validation evidence.
 
 ## Pricing and native network component codecs
 
@@ -334,16 +297,16 @@ synthetic 32-byte value and declares one source credential pool for interoperabi
 ## Optional internal Tier 2 service
 
 `hiroute.tier2.v1.GatewayTier2` is compiled from its own proto.
-It adds `Announce` and `Receive` on the same management TLS/TokenReview listener
+It adds `Announce` and `Receive` on the same management mutual TLS listener
 only under explicit Tier 2 deployment configuration. `GatewayControl` retains
 exactly its two existing methods.
 
 The carrier preserves exact existing content v3, lifecycle v2 and gap v1 bytes
 plus each record's original full `BundleVersion`. Feedback carries existing
 AckV2/NackV1 JSON as a committed processed prefix, with no accounting watermark.
-Management derives stream grants from the authenticated Pod and process.
+Management derives stream grants from the authenticated node and process.
 The first binding checks the live Gateway session. Announcements cannot
-grant execution authority. Each RPC shares the control listener's Pod review,
+grant execution authority. Each RPC shares the control listener's node authorization,
 arrival deadline and rotating TLS connection as control RPCs. A missing optional
 service is unimplemented, never a fallback into the usage/accounting service.
 

@@ -3,6 +3,9 @@ management:
   tlsSecret: hiroute-management-tls
   caConfigMap: hiroute-management-ca
   rootsSecret: hiroute-management-roots
+  nodeCaSecret: hiroute-node-ca
+gateway:
+  joinTokenSecret: hiroute-gateway-enrollment
 redis:
   url: rediss://redis.example.internal:6379/0
   username: hiroute-gateway

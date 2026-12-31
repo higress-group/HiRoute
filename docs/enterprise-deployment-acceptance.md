@@ -26,12 +26,12 @@ daemon-package and Gateway-package executables are both named `hirouted`; keep
 separate deployment paths and manifests. Neither is a substitute for the other.
 Preserve the management protection key and the separate observation cursor key,
 both nonzero 32-byte binary files, across restarts. Do not print them, put them in
-argv/ordinary JSON, or copy them into evidence. Provider/employee secrets and
-workload SA tokens have independent authority.
+argv/ordinary JSON, or copy them into evidence. Provider/employee secrets, node enrollment credentials and the dedicated node CA
+private key have independent authority.
 
 同源产物分别按管理端与 Gateway 归档，禁止同名二进制互相覆盖。保护根和观测游标
 密钥是两个不同的 32 字节持久 Secret；供应商密钥、员工模型凭据、管理登录凭据、
-工作负载 Token 互不替代。
+节点接入令牌与节点签发 CA 私钥互不替代。
 
 | Authority | Production input | Evidence, excluding secret bytes |
 | --- | --- | --- |
@@ -39,12 +39,15 @@ workload SA tokens have independent authority.
 | Migration owner | Private PG migration config | `bootstrap-control`, `bootstrap-observation` receipts |
 | Management administrator | Existing Console/Local Control owner, normal source/price/Plan operations | Stable operation IDs, terminal state, source/binding/Plan revisions, price quote |
 | Employee access issuer | Employee credential bound to the intended Plan/protocol and publication | Grant identity/generation and actual active publication; not the key |
-| Workload operator | Authentic Pod/SA/UID and projected token | Current accounting epoch, process identity and confirmed configuration |
-| Gateway | Read-only CA/token mounts and private Replay/Content roots | Readiness, applied publication, original producer/sequence/event IDs |
+| Node enrollment operator | Workspace-scoped join credential with expiry and registration slots | Grant ID, remaining slots, registered node ID and workspace; exclude the token |
+| Management certificate issuer | Dedicated node CA certificate and private key, available only to Management | CA fingerprint, validity, key usage and issuer configuration; exclude the private key |
+| Gateway | Trusted Management server CA, per-node client certificate/private key, private Replay/Content roots | Registered node/workspace/process, readiness, applied publication, original producer/event IDs |
 
-Real Kubernetes SA projection and Pod extras require the deployment
-owner's actual authority. A controlled TokenReview issuer or host-owned directory
-is useful for bounded native acceptance, but must retain that label.
+The same enrollment protocol applies to native Linux processes, Docker and
+Kubernetes. Node and workspace authority comes from the server-registered identity.
+Pod names, hostnames and runtime accounts describe deployment placement and do not
+grant HiRoute access. Historical SA/TokenReview results must remain labeled with
+the retired source revision; they do not qualify this identity path.
 
 ## 2. Bootstrap an empty PG and start management / 空库与管理端
 
@@ -83,15 +86,113 @@ hirouted --role management \
 
 `sync.json` uses the complete current
 [SyncConfig deployment contract](management-gateway-sync.md#deployment-inputs),
-including TLS, API trust, allowed namespace/SA and explicit lease/capacity values.
-The listener always includes the Direct usage receiver. It derives admission from
-TLS/TokenReview identity and the PG-confirmed process; no producer-registration or
-accounting-volume configuration is required. Initialize authorship and employee
+including server TLS, a dedicated node-signing CA, protected snapshot material and
+explicit lease/capacity values. Enrollment uses server-authenticated TLS on the
+same port; business RPCs require a verified node client certificate. The listener
+always includes the Direct usage receiver. Admission checks the registered node,
+workspace, authorization state and PG-confirmed process. No accounting-volume
+configuration is required. Initialize authorship and employee
 authorization, then confirm both Gateways before exposing model traffic.
 
 管理端 `HIROUTE_RUNTIME_DIR=/run/hiroute-management` 指向正常 CLI 的 Local Control。
 用量接收器随 SyncConfig 启动；模型流量开放前，先完成正常作者操作、员工授权及两个
 Gateway 的完整配置确认。用量 ACK 表示对应 PostgreSQL 事务已提交。
+
+### Native node enrollment and dedicated CA
+
+Linux processes can use the same production protocol without Kubernetes. Prepare
+the runtime PG configuration, Management server certificate and private key, its
+trusted server CA, snapshot protection key and separate observation cursor key
+through the existing deployment inputs. Run database bootstrap first. Provision the
+Management state directory for its service user before the following commands.
+The examples use OpenSSL 3 or newer and contain paths and public names only.
+
+以下是可复用的独立节点 CA 示例。以管理服务用户运行，目录只由该用户管理。证书必须含 `CA:TRUE` 和 `keyCertSign`，公钥须匹配 PEM 私钥；管理端启动会校验这些条件和有效期。示例中的 CA 只用于 HiRoute 节点客户端证书。每次重启保留原有 CA，命令在任一文件已存在时停止，避免覆盖既有信任根。
+
+```sh
+set -eu
+umask 077
+NODE_CA_DIR=/var/lib/hiroute-management/node-ca
+install -d -m 0700 "$NODE_CA_DIR"
+test ! -e "$NODE_CA_DIR/ca.key"
+test ! -e "$NODE_CA_DIR/ca.pem"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+  -keyout "$NODE_CA_DIR/ca.key" -out "$NODE_CA_DIR/ca.pem" \
+  -days 3650 -subj '/CN=HiRoute Node Enrollment CA' \
+  -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+  -addext 'subjectKeyIdentifier=hash'
+chmod 0600 "$NODE_CA_DIR/ca.key" "$NODE_CA_DIR/ca.pem"
+openssl verify -CAfile "$NODE_CA_DIR/ca.pem" "$NODE_CA_DIR/ca.pem"
+openssl x509 -in "$NODE_CA_DIR/ca.pem" -noout -dates -ext basicConstraints,keyUsage
+```
+
+`ca.key` is the online node-signing key. Grant read access only to the Management
+service user or its dedicated read-only container mount, and keep an independently
+protected backup with the matching CA certificate. Keep the CA directory out of
+images, source control, logs and node provisioning packages. Gateways receive the
+Management **server** CA certificate and their own issued identity, never this
+signing private key. Preserve and audit the node registry and revocation state with
+PostgreSQL backups. Replacing the node CA changes trust and requires a planned
+transition; changing files alone does not reauthorize old or revoked nodes.
+
+节点 CA 的私钥和证书属于管理端恢复材料，不能将 `ca.key` 交给节点，也不能把它当服务端叶证书私钥复用。Management 的 TLS 目录另存平台签发的 `tls.crt`、`tls.key`，证书 SAN 覆盖节点实际连接的 Management DNS 名称。当前 `node_ca_cert_file` 接受一张 CA 证书，勿将多份不匹配证书拼成该文件。
+
+Prepare a private `/run/hiroute/sync.json` with the following current deployment
+configuration. The referenced PG configuration, TLS pair and two binary root keys
+must already exist with the documented ownership. These sample paths match the
+native startup command below.
+
+```json
+{
+  "listen": "0.0.0.0:7443",
+  "protection_key_file": "/run/hiroute/protection.key",
+  "tls_directory": "/run/hiroute/tls",
+  "tls_reload_interval_ms": 1000,
+  "node_ca_cert_file": "/var/lib/hiroute-management/node-ca/ca.pem",
+  "node_ca_key_file": "/var/lib/hiroute-management/node-ca/ca.key",
+  "policy": {
+    "manifest_ttl_ms": 300000,
+    "credential_ttl_ms": 600000,
+    "hmac_ttl_ms": 600000,
+    "refresh_ahead_ms": 30000,
+    "issuance_skew_ms": 0,
+    "deletion_page_size": 128
+  }
+}
+```
+
+Start Management as the same service user and HOME used for Console initialization.
+Keep it running in its terminal or normal service supervisor. Server TLS registration
+and client-certificate business RPCs share port 7443.
+
+```sh
+export HIROUTE_RUNTIME_DIR=/run/hiroute-management
+hiroute console init --mode loopback --port 5838
+/opt/hiroute-management/hirouted --role management \
+  --management-config /run/hiroute/runtime.json --workspace enterprise/main \
+  --storage-root /var/lib/hiroute-management/state --runtime-root "$HIROUTE_RUNTIME_DIR" \
+  --management-console-assets /opt/hiroute/console \
+  --management-sync-config /run/hiroute/sync.json \
+  --management-observation-key-file /run/hiroute/observation-cursor.key
+```
+
+Open Console through the normal `hiroute console open` flow in the Management user’s
+Local Control context. Configure and publish the gateway's models and Plan, then
+create a scoped join credential in its node access page. Save the one-time displayed
+credential to the intended node's private `join.token` file through the approved
+secret-delivery channel. The join credential is separate from the employee model
+access key. A fixed host can use a one-node credential; a planned replica batch needs
+enough unexpired registration slots for new processes and rollout retries.
+
+固定节点首次启动可同时传入 `--join-token-file` 和专属 `--node-identity-dir`，见下文双节点命令。目录中的私钥和证书须由该节点进程独占，重启时保留目录；凭有效已保存身份重连时无需再消耗注册名额。第二个进程不能共用该目录或复制其中身份冒充第一台节点。证书到期或节点被撤销时业务调用及续期停止，需要管理员重新授权接入，不能通过保留旧接入令牌绕过撤销。普通证书续期仍使用当前有效节点身份。管理员明确批准重新接入时，先停止旧进程并保全旧身份目录，核对撤销记录，再签发新授权并选择新的独占身份目录生成新节点密钥；不要把清除目录作为自动恢复动作。
+
+Disable or revoke a join grant to stop new enrollment from that credential. Revoke
+an enrolled node to deny its business RPCs and renewal, including an already open
+connection. Archiving a gateway also disables its node access. For a planned removal,
+close ingress and drain requests and usage before revocation. Offline nodes may keep
+a previously installed snapshot until its lease expires, so inspect ingress and
+provider authority separately when immediate traffic removal is required.
 
 ## 3. Author a Native source, price and Plan / 正常业务写入
 
@@ -173,7 +274,7 @@ substitute fixture SQL or invented commands.
 | Price and Plan authoring | Normal price and routing Preview/Apply + retained Operation | Inserting a compiled publication manually |
 | Employee Plan access grant | Production `employee-grant` operator, using actual published Plans and exact CAS head | `t95_prepare_observation mode=grant`, Agent connect with unrelated host side effects, editing publication bytes |
 | Read current accounting epoch | Production `hiroute-management-db gateway-epoch --workspace W`; no initialisation on read | Guessing epoch from config or accepting the Gateway report as authority |
-| Authenticate Gateway usage | Projected Pod-bound token, TLS and current PG-confirmed process | Copying a fixture identity or treating readiness alone as a usage acknowledgement |
+| Enroll and authenticate a node | Scoped join credential, independently generated node key, issued client certificate, current PG authorization and confirmed process | Reusing another node's private key, a Kubernetes token or fixture identity; treating readiness as a usage acknowledgement |
 
 所选候选若缺少这些入口，应交生产 owner 解决，不能在外部驱动里自行写库、签发员工
 权限或补造 epoch/水位。测试 helper 只能留在明确标记的夹具验收中。
@@ -230,10 +331,11 @@ hiroute-management-db --config /run/hiroute/runtime.json gateway-epoch --workspa
 The response contains `workspace_id`, `control_epoch` and `recovery_ready`.
 An absent workspace returns a null epoch and false readiness without creating it.
 Wait for a present, ready epoch before admitting traffic. Retain that response and
-the current Pod/process Sync confirmation. No per-Gateway registration is needed.
+the registered node/process Sync confirmation. Discovering an accounting epoch
+does not enroll a node or establish authority to write usage.
 
 `gateway-epoch` 只读，不初始化工作区或解除恢复围栏。当前代已就绪且两个 Gateway
-确认完整配置后才开放流量；新进程通过原身份验证重新同步。
+确认完整配置后才开放流量；固定节点凭有效的已保存节点身份重新同步，无状态新进程先完成注册。
 
 ### Limited-Key opening / 受限 Key 开账
 
@@ -268,30 +370,48 @@ actual Gateway confirmation, without inventing a restart requirement.
 
 ## 5. Start two Gateways / 两个独立执行进程
 
-Start Gateway A and B with distinct Pod/UID identities,
-Replay roots and listen ports. They use the
-same management origin, workspace and allowed SA. In a real deployment, mount the
-short-lived projected token and CA directory rather than `subPath` files.
+Start Gateway A and B with independent node identity directories and Replay roots.
+Use a separate host/network namespace or separate listening addresses for the two
+processes. The private metrics listener uses port 9317 on the same address as the
+model listener, so changing only the model port on one address does not isolate it.
+Issue join credentials for the intended workspace before the first start. A limited
+batch credential may cover a planned set of stateless replicas; each replica still
+generates its own node key. The two fixed-host examples below use distinct loopback
+addresses, identities and join files.
 
 ```sh
-HIROUTE_REPLAY_ROOT=/var/run/hiroute-replay-a/requests \
-/opt/hiroute-gateway/hirouted --role gateway --listen 127.0.0.1:18417 \
+# Run as node A's service user after provisioning its private directories and inputs.
+HIROUTE_REPLAY_ROOT=/var/lib/hiroute-gateway-a/replay/requests \
+/opt/hiroute-gateway/hirouted --role gateway --listen 127.0.0.2:18417 \
   --control-plane https://management.example.invalid:7443 \
-  --control-plane-ca-file /run/hiroute/ca.pem --control-plane-token-file /run/hiroute/gateway-token \
-  --pod-namespace hiroute --pod-name gateway-a --pod-uid ACTUAL_UID_A \
-  --service-account gateway --sync-workspace enterprise/main
+  --control-plane-ca-file /run/hiroute-gateway-a/management-ca.pem \
+  --join-token-file /run/hiroute-gateway-a/join.token \
+  --node-identity-dir /var/lib/hiroute-gateway-a/identity \
+  --sync-workspace enterprise/main
+
+# Run B in its own process/service context with separate private files.
+HIROUTE_REPLAY_ROOT=/var/lib/hiroute-gateway-b/replay/requests \
+/opt/hiroute-gateway/hirouted --role gateway --listen 127.0.0.3:18418 \
+  --control-plane https://management.example.invalid:7443 \
+  --control-plane-ca-file /run/hiroute-gateway-b/management-ca.pem \
+  --join-token-file /run/hiroute-gateway-b/join.token \
+  --node-identity-dir /var/lib/hiroute-gateway-b/identity \
+  --sync-workspace enterprise/main
 ```
 
-Repeat for B with its actual identity and independent directories/port. Do not
-invent Pod UIDs. Gateways receive no PG DSN/credentials. Before employee traffic,
-require both `GET /_hiroute/ready` responses to identify the expected active
-publication, plus separate actual Sync confirmation. Readiness alone is not the
-confirmation RPC or a durable usage ACK. Optional Tier2 Content uses its own
-512 MiB directory and a managed receiver; never overlap Replay.
+The examples show the identity and listener inputs. Add the deployment's Redis TLS
+connection and per-node Content settings when those features are required, following
+[shared-state inputs](management-gateway-sync.md#deployment-inputs). Gateways receive
+no PostgreSQL credentials, node CA private key or shared node private key.
 
-两个 Gateway 使用真实且不同的 Pod／进程身份。两实例完整安装预期发布后，独立核对
-确认记录和实际请求事实。Direct 32 MiB／4096 批次缓冲在积压、强杀和替换时可能丢失
-未确认数据；滚动重启和排空证据须覆盖投递结果与丢弃指标。
+Before employee traffic, require each `GET /_hiroute/ready` response to contain its
+own nonempty `node_id`, the expected `workspace_id`, status `ready` and an installed
+`publication_revision`. Separately check the corresponding Management configuration
+acknowledgement and digest. Readiness proves local installation and usable node
+credentials, while a durable usage ACK proves a committed usage transaction.
+Optional Tier 2 Content uses its own 512 MiB directory and must not overlap Replay.
+
+两个 Gateway 各自登记节点身份，每次启动产生新的进程代次。两实例完整安装预期发布后，独立核对管理端确认记录、跨工作区拒绝和实际请求事实。Direct 32 MiB／4096 批次缓冲在积压、强杀和替换时可能丢失未确认数据；滚动重启和排空证据须覆盖投递结果与丢弃指标。
 
 ## 6. External smoke and final evidence / 外部验收入口
 

@@ -1,5 +1,5 @@
-//! TokenReview-authorized workload authentication for optional upstream diagnostic bodies.
-use crate::{AuthBoundary, review::ProcessEpochValidation};
+//! Authenticated node access for optional upstream diagnostic bodies.
+use crate::{AuthBoundary, identity::ProcessEpochValidation};
 use hiroute_control_protocol::tier2::v1::{
     UploadWireCaptureReceipt, UploadWireCaptureRequest,
     gateway_wire_capture_server::{GatewayWireCapture, GatewayWireCaptureServer},
@@ -127,7 +127,7 @@ impl GatewayWireCapture for UpstreamWireRpc {
         &self,
         request: Request<UploadWireCaptureRequest>,
     ) -> Result<Response<UploadWireCaptureReceipt>, Status> {
-        let deadline = crate::auth::review_deadline(&request, UPLOAD_DEADLINE)?;
+        let deadline = crate::auth::rpc_deadline(&request, UPLOAD_DEADLINE)?;
         let caller = self
             .auth
             .check(&request, request.get_ref().instance.as_ref())

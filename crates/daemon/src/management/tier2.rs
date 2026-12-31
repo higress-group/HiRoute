@@ -30,7 +30,7 @@ pub(super) fn read_multi_workspace_receiver(
     if !config.managed_capture {
         return Err("Tier2 requires managed_capture".into());
     }
-    let resolver = Arc::new(super::workload_auth::MultiWorkspaceTier2Resolver::new(
+    let resolver = Arc::new(super::tier2_resolver::MultiWorkspaceTier2Resolver::new(
         pool, snapshots,
     ));
     Tier2Receiver::new_multi_workspace(resolver, limits(config))

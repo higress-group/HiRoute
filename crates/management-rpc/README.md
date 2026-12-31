@@ -1,10 +1,15 @@
 # Enterprise management RPCs
 
-Management serves SyncConfig and ReportUsageBatch through the generated
-GatewayControl gRPC service. TLS verifies the management Service DNS and
-Kubernetes TokenReview authenticates the projected Gateway ServiceAccount token,
-bound namespace, service account, Pod name and UID. Positive TokenReview caching
-is explicitly bounded by duration and capacity. Failed decisions are not cached.
+Management exposes `NodeEnrollment.Enroll` and `NodeEnrollment.Renew`
+on the existing TLS listener. Enrollment requires a short-lived join grant and
+a signed CSR. Renewal and business calls require an authenticated client
+certificate and current node authorization in PostgreSQL. The caller cannot
+choose a workspace by changing request fields. Service-account tokens and
+request metadata do not establish a node identity.
+
+A revoked identity returns `PERMISSION_DENIED` with `hiroute-node-revoked: 1`.
+A business rejection without that marker does not retire the node. Expired or
+missing client certificates cannot authorize business calls.
 
 Usage reporting always uses the direct, loss-tolerant Tier 1 path. Each immutable
 batch has a content-addressed identity. PostgreSQL commits its records and

@@ -14,7 +14,7 @@ mod model_test;
 mod origin;
 mod server;
 #[cfg(all(test, unix))]
-pub(crate) use server::proxy_tests::exercise_online_test;
+pub(crate) use server::proxy_tests::{exercise_online_test, node_access_console};
 mod transport;
 mod upstream_capture;
 pub use server::ConsoleService;

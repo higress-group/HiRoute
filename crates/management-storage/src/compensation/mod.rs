@@ -40,7 +40,7 @@ pub struct Deletion {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Replica {
-    pub pod_uid: String,
+    pub node_id: String,
     pub process_epoch: String,
 }
 
@@ -264,24 +264,24 @@ pub(crate) async fn record_at(
         .await?;
     if replicas
         .iter()
-        .any(|r| r.pod_uid.is_empty() || r.process_epoch.is_empty())
+        .any(|r| r.node_id.is_empty() || r.process_epoch.is_empty())
     {
         return Err(Error::Invalid);
     }
-    let (pods, processes): (Vec<_>, Vec<_>) = replicas
+    let (nodes, processes): (Vec<_>, Vec<_>) = replicas
         .iter()
-        .map(|r| (r.pod_uid.as_str(), r.process_epoch.as_str()))
+        .map(|r| (r.node_id.as_str(), r.process_epoch.as_str()))
         .unzip();
     tx.execute(
         "INSERT INTO deletion_compensation_replica
              (workspace, control_epoch, operation_id, pod_uid, process_epoch)
-             SELECT $1,$2,$3,pod,process FROM unnest($4::text[], $5::text[]) AS r(pod,process)
+             SELECT $1,$2,$3,node,process FROM unnest($4::text[], $5::text[]) AS r(node,process)
              ON CONFLICT DO NOTHING",
         &[
             &scope.workspace,
             &scope.control_epoch,
             op,
-            &pods,
+            &nodes,
             &processes,
         ],
     )

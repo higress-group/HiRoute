@@ -141,7 +141,7 @@ pub(crate) async fn acknowledge_sync(
         return Ok(());
     }
     scope.validate()?;
-    if cleared > issued || replica.pod_uid.is_empty() || replica.process_epoch.is_empty() {
+    if cleared > issued || replica.node_id.is_empty() || replica.process_epoch.is_empty() {
         return Err(Error::Invalid);
     }
     // A legacy T07-only workspace can share a database that contains component
@@ -161,7 +161,7 @@ pub(crate) async fn acknowledge_sync(
             &[
                 &scope.workspace,
                 &scope.control_epoch,
-                &replica.pod_uid,
+                &replica.node_id,
                 &replica.process_epoch,
             ],
         )
@@ -201,7 +201,7 @@ pub(crate) async fn acknowledge_sync(
         &[
             &scope.workspace,
             &scope.control_epoch,
-            &replica.pod_uid,
+            &replica.node_id,
             &replica.process_epoch,
             &cleared,
         ],

@@ -36,12 +36,7 @@ fn sync_config_real_gateway_tls_rotation() {
     rotate_ca(root.path(), ca_a.certificate.pem().as_bytes());
     fs::write(root.path().join("old-only.pem"), ca_a.certificate.pem()).unwrap();
     fs::write(root.path().join("new-only.pem"), ca_b.certificate.pem()).unwrap();
-    fs::write(root.path().join("token"), "projected-token-one\n").unwrap();
-    fs::write(
-        root.path().join("accepted-token"),
-        "Bearer projected-token-one",
-    )
-    .unwrap();
+    fs::write(root.path().join("token"), "join-token-one\n").unwrap();
     response(root.path(), 1, false);
     let address = available_address();
     stage(root.path(), "initial");
@@ -63,7 +58,8 @@ fn sync_config_real_gateway_tls_rotation() {
     });
     let initial = records(root.path(), "initial", "main");
     assert!(initial[0]["confirmed"].is_null());
-    assert_eq!(initial[0]["pod_name"], "gateway-main");
+    assert_eq!(initial[0]["node_id"].as_str().unwrap().len(), 64);
+    assert_eq!(initial[0]["bearer_present"], false);
     assert!(!initial[0]["peer"].is_null());
     assert!(initial.windows(2).any(|r| r[0]["peer"] == r[1]["peer"]));
     assert_ready(gateway_address, true);
@@ -77,31 +73,20 @@ fn sync_config_real_gateway_tls_rotation() {
             })
         });
     }
-    stage(root.path(), "token-rotation");
-    atomic_write(root.path(), "accepted-token", b"Bearer projected-token-two");
-    atomic_write(root.path(), "token", b"projected-token-two\n");
+    stage(root.path(), "join-token-retired");
+    // Registered nodes neither reread nor send a registration credential.
+    atomic_write(root.path(), "token", b"retired-join-credential\n");
     wait_for(|| {
-        records(root.path(), "token-rotation", "main")
+        records(root.path(), "join-token-retired", "main")
             .iter()
-            .any(|r| {
-                r["accepted"] == true
-                    && r["token_sha256"] != initial[0]["token_sha256"]
-                    && r["peer"] == initial.last().unwrap()["peer"]
-            })
+            .any(|r| r["accepted"] == true)
     });
-
-    let rotated_sync = records(root.path(), "token-rotation", "main")
-        .into_iter()
-        .find(|record| {
-            record["accepted"] == true && record["token_sha256"] != initial[0]["token_sha256"]
-        })
+    let synced = records(root.path(), "join-token-retired", "main")
+        .pop()
         .unwrap();
-    assert_usage_report(
-        root.path(),
-        gateway_address,
-        "token-rotation",
-        &rotated_sync,
-    );
+    assert_eq!(synced["peer"], initial.last().unwrap()["peer"]);
+    assert_eq!(synced["bearer_present"], false);
+    assert_usage_report(root.path(), gateway_address, "join-token-retired", &synced);
 
     stage(root.path(), "damaged-bundle");
     response(root.path(), 2, true);
@@ -196,16 +181,15 @@ fn sync_config_real_gateway_tls_rotation() {
         let _server = start_peer(root.path(), endpoint, leaf);
         let listen = available_address();
         let mut cold = start_gateway(root.path(), endpoint, listen, uid, ca);
-        wait_http(listen);
         wait_for_rejection(root.path(), label, endpoint);
-        assert_ready(listen, false);
-        assert!(all_records(root.path()).iter().all(|r| r["pod_uid"] != uid));
-        cold.ensure_running();
+        wait_for(|| cold.0.try_wait().unwrap().is_some());
+        assert!(!cold.0.wait().unwrap().success());
+        assert!(records(root.path(), label, uid).is_empty());
     }
     fs::write(root.path().join("summary.json"), serde_json::to_vec_pretty(&json!({
         "status": "passed", "management": "controlled shared-wire peer",
         "gateway": gateway_executable(),
-        "scenarios": ["production-direct-report", "report-sync-shared-connection", "report-token-rotation", "report-ack", "connection-reuse", "deletion-ack", "cursor-reset-ack", "per-call-token-rotation", "applied-version-report", "damaged-manifest-rejection", "dual-trust-new-handshake", "renewed-leaf-new-handshake", "new-root-new-handshake", "old-root-only-client-refused", "removed-old-root-new-handshake", "service-name-mismatch-refused", "removed-root-certificate-refused", "recovery"],
+        "scenarios": ["production-direct-report", "report-sync-shared-connection", "report-without-join-token", "report-ack", "connection-reuse", "deletion-ack", "cursor-reset-ack", "initial-registration-only", "applied-version-report", "damaged-manifest-rejection", "dual-trust-new-handshake", "renewed-leaf-new-handshake", "new-root-new-handshake", "old-root-only-client-refused", "removed-old-root-new-handshake", "service-name-mismatch-refused", "removed-root-certificate-refused", "recovery"],
         "pending": "T09 management/PG cross-branch acceptance"
     })).unwrap()).unwrap();
     println!("SyncConfig process evidence {}", root.evidence.display());
@@ -240,6 +224,15 @@ impl Authority {
 
 fn start_peer(root: &Path, address: SocketAddr, leaf: &(String, String)) -> Process {
     let _ = fs::remove_file(root.join("peer.ready"));
+    if !root.join("node-ca.key").exists() {
+        let node = Authority::new();
+        hiroute_platform::durable::write_private_new(
+            &root.join("node-ca.key"),
+            node.key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        fs::write(root.join("node-ca.crt"), node.certificate.pem()).unwrap();
+    }
     fs::write(root.join("server.crt"), &leaf.0).unwrap();
     fs::write(root.join("server.key"), &leaf.1).unwrap();
     let mut process = Process(
@@ -302,16 +295,10 @@ fn start_gateway(
                 &format!("https://localhost:{}", peer.port()),
                 "--control-plane-ca-file",
                 root.join(ca).to_str().unwrap(),
-                "--control-plane-token-file",
+                "--join-token-file",
                 root.join("token").to_str().unwrap(),
-                "--pod-name",
-                &format!("gateway-{uid}"),
-                "--pod-uid",
-                uid,
-                "--pod-namespace",
-                "acceptance",
-                "--service-account",
-                "gateway",
+                "--node-identity-dir",
+                state.join("identity").to_str().unwrap(),
                 "--sync-interval-ms",
                 "100",
             ])
@@ -380,6 +367,14 @@ fn rotate_ca(root: &Path, bytes: &[u8]) {
 fn rotate_ca(root: &Path, bytes: &[u8]) {
     atomic_write(root, "client-ca.pem", bytes);
 }
+fn registered_node(root: &Path, name: &str) -> Option<String> {
+    let state: Value = serde_json::from_slice(
+        &fs::read(root.join(format!("gateway-{name}/identity/node.json"))).ok()?,
+    )
+    .ok()?;
+    let key = KeyPair::from_pem(state["private_key_pem"].as_str()?).ok()?;
+    Some(format!("{:x}", Sha256::digest(key.public_key_der())))
+}
 fn all_records(root: &Path) -> Vec<Value> {
     fs::read_to_string(root.join("requests.jsonl"))
         .unwrap_or_default()
@@ -390,7 +385,10 @@ fn all_records(root: &Path) -> Vec<Value> {
 fn records(root: &Path, stage: &str, uid: &str) -> Vec<Value> {
     all_records(root)
         .into_iter()
-        .filter(|record| record["stage"] == stage && record["pod_uid"] == uid)
+        .filter(|record| {
+            record["stage"] == stage
+                && record["node_id"].as_str() == registered_node(root, uid).as_deref()
+        })
         .collect()
 }
 fn all_usage_records(root: &Path) -> Vec<Value> {
@@ -398,7 +396,7 @@ fn all_usage_records(root: &Path) -> Vec<Value> {
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|record| record["pod_uid"] == "main")
+        .filter(|record| record["node_id"].as_str() == registered_node(root, "main").as_deref())
         .collect()
 }
 
@@ -445,11 +443,8 @@ fn assert_usage_report(root: &Path, address: SocketAddr, stage: &str, sync: &Val
         assert_eq!(report["accepted"], true);
         assert_eq!(report["peer"], sync["peer"]);
         assert_eq!(report["process_epoch"], sync["process_epoch"]);
-        assert_eq!(report["namespace"], sync["namespace"]);
-        assert_eq!(report["service_account"], sync["service_account"]);
-        assert_eq!(report["pod_uid"], sync["pod_uid"]);
-        assert_eq!(report["pod_name"], sync["pod_name"]);
-        assert_eq!(report["token_sha256"], sync["token_sha256"]);
+        assert_eq!(report["node_id"], sync["node_id"]);
+        assert_eq!(report["bearer_present"], false);
         assert_eq!(report["control_epoch"], "enterprise-control-a");
         assert!(!report["batch_id"].as_str().unwrap().is_empty());
         for row in report["records"].as_array().unwrap() {
@@ -495,7 +490,7 @@ fn latest_peer(root: &Path, uid: &str) -> Value {
     all_records(root)
         .iter()
         .rev()
-        .find(|r| r["pod_uid"] == uid)
+        .find(|r| r["node_id"].as_str() == registered_node(root, uid).as_deref())
         .unwrap()["peer"]
         .clone()
 }
@@ -541,9 +536,6 @@ fn available_address() -> SocketAddr {
         .unwrap()
         .local_addr()
         .unwrap()
-}
-fn wait_http(address: SocketAddr) {
-    wait_for(|| http(address).is_some());
 }
 fn assert_ready(address: SocketAddr, ready: bool) {
     let response = http(address).unwrap();

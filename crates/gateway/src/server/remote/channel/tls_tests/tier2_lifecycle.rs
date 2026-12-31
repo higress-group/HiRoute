@@ -1,10 +1,11 @@
 //! Assembled startup uses the installer's accepted scope and process identity.
 use super::*;
 
+use crate::server::remote::bundle::fixture;
+use hiroute_control_protocol::v1::{BundleVersion, InstanceIdentity};
 use hiroute_control_protocol::v1::{DeletionCursor, DeletionPage};
-use hiroute_domain::WorkspaceId;
 use pingora_core::services::background::BackgroundService;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::server::core_runtime::observation::{
     ObservationFeedbackIdentityV1,
@@ -89,33 +90,12 @@ async fn managed_tier2_retries_announcement_without_capture_and_stops_with_liste
         has_more: false,
         reset_required: false,
     });
-    let root = CertificateAuthority::new();
-    let connection = connect(&root.pem(), &root.leaf("management.ns.svc"), response)
-        .await
-        .unwrap();
-    let directory = CredentialDirectory::new();
-    directory.replace("ca.pem", &root.pem());
-    directory.replace("token", b"projected-v1\n");
-    let management = ManagementChannel::new(
-        "https://management.ns.svc".parse().unwrap(),
-        directory.0.join("ca.pem"),
-        directory.0.join("token"),
-        Duration::from_secs(5),
-    )
-    .unwrap();
-    *management.inner.connection.write().await = Some(TrustedConnection {
-        ca_bundle: root.pem(),
-        channel: connection.channel.clone(),
-        ca_stamp: None,
-        token: None,
-    });
-    *connection.expected_token.lock().unwrap() = Some("Bearer projected-v1".into());
+    let connection = Fixture::start_response(Some(response)).await;
+    let management = connection.channel();
+    let (node_id, workspace) = management.initialize(None).await.unwrap();
     let usage_buffer = Arc::new(DirectUsageBuffer::default());
     let supplied = InstanceIdentity {
-        namespace: "default".into(),
-        service_account: "gateway".into(),
-        pod_name: "gateway-0".into(),
-        pod_uid: "pod-uid".into(),
+        node_id,
         process_epoch: "caller-epoch-must-be-replaced".into(),
     };
     let (announcements, mut announced) = mpsc::unbounded_channel();
@@ -129,14 +109,14 @@ async fn managed_tier2_retries_announcement_without_capture_and_stops_with_liste
         GatewayLaunchIdentity::default(),
         RemoteSyncOptions {
             channel: management,
-            workspace: WorkspaceId::default(),
+            workspace,
             instance: supplied.clone(),
             interval: Duration::from_secs(30),
         },
         usage_buffer,
         None,
         Tier2SenderOptions {
-            content_directory: directory.0.join("content"),
+            content_directory: connection.root.join("content"),
             managed_capture: true,
             rpc_timeout: Duration::from_secs(5),
             port: port.clone(),
@@ -162,7 +142,7 @@ async fn managed_tier2_retries_announcement_without_capture_and_stops_with_liste
         .expect("Tier2 startup did not announce the installed scope")
         .unwrap();
     {
-        let syncs = connection.sync_requests.lock().unwrap();
+        let syncs = connection.peer.sync_requests.lock().unwrap();
         assert_eq!(syncs.len(), 1);
         assert!(syncs[0].instance.as_ref() == Some(&run.instance));
     }
@@ -186,13 +166,7 @@ async fn managed_tier2_retries_announcement_without_capture_and_stops_with_liste
     assert!(run.possible_tail_gap);
     assert_eq!(port.announces.load(Ordering::SeqCst), 2);
     assert_eq!(port.sends.load(Ordering::SeqCst), 0);
-    assert!(connection.reports.lock().unwrap().is_empty());
-    {
-        let receipts = connection.token_receipts.lock().unwrap();
-        assert_eq!(receipts.len(), 1);
-        assert!(receipts.iter().all(|(_, accepted)| *accepted));
-    }
-    assert_eq!(connection.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(connection.peer.business.load(Ordering::SeqCst), 1);
     assert!(monitor.content_resources().is_some());
     let lifecycle = monitor.lifecycle_queue().unwrap();
     assert_eq!(lifecycle.capacity_bytes, 512 * 1024);

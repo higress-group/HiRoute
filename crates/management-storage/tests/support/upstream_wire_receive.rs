@@ -23,6 +23,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const NODE_ID: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
 fn commit_initial_configuration(
     repository: &hiroute_management_storage::repository::PgControlRepository,
     key: &str,
@@ -126,10 +128,7 @@ fn request(workspace: &WorkspaceId, process: &str) -> v1::SyncConfigRequest {
     v1::SyncConfigRequest {
         workspace_id: workspace.to_string(),
         instance: Some(v1::InstanceIdentity {
-            namespace: "gateway-system".into(),
-            service_account: "gateway".into(),
-            pod_name: "gateway-0".into(),
-            pod_uid: "pod-uid".into(),
+            node_id: NODE_ID.into(),
             process_epoch: process.into(),
         }),
         ..Default::default()
@@ -176,7 +175,7 @@ async fn upstream_wire_receive_compresses_replays_reads_and_accounts_rejected_st
     let source = publish(&snapshots, now as u64);
     let sync = request(&workspace, "wire-receive-process");
     snapshots
-        .sync_reply(&sync, "pod-uid", now as u64, 2000, 2)
+        .sync_reply(&sync, NODE_ID, now as u64, 2000, 2)
         .unwrap();
     let instance = sync.instance.unwrap();
     let receiver = PgUpstreamWireStore::new(snapshots.clone()).unwrap();
