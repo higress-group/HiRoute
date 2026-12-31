@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useSyncExternalStore } from 'react';
 import { HiRouteMark, UiIcon, type Language } from '../../ui';
 import type { HomeNavigationItem } from './types';
@@ -26,6 +27,8 @@ export function HomeNavigation({
   onSignOut,
   onOpenUpdates,
   routingAttention = false,
+  headerSlot,
+  afterNavSlot,
 }: {
   language: Language;
   items: HomeNavigationItem[];
@@ -36,6 +39,8 @@ export function HomeNavigation({
   serviceCheckFailed?: boolean;
   onRetryService?: () => void;
   routingAttention?: boolean;
+  headerSlot?: ReactNode;
+  afterNavSlot?: ReactNode;
   onNavigate: (id: string) => void;
   onOpenSettings?: () => void;
   onSignOut?: () => void;
@@ -58,6 +63,7 @@ export function HomeNavigation({
         <HiRouteMark />
         <div className="brand-copy"><strong>HiRoute</strong><span>Agent routing</span></div>
       </div>
+      {headerSlot}
       <nav className="nav" aria-label={language === 'zh' ? '主导航' : 'Main navigation'}>
         {items.map(item => (
           <button
@@ -71,10 +77,12 @@ export function HomeNavigation({
           >
             <UiIcon name={item.icon} />
             <span>{item.label}</span>
+            {item.badge !== undefined && <span className="nav-item-badge">{item.badge}</span>}
             {item.id === 'routing' && routingAttention && <i className="status-dot warn trust-attention-dot" role="img" aria-label={language === 'zh' ? '有可选路由建议' : 'Optional routing suggestions'} />}
           </button>
         ))}
       </nav>
+      {afterNavSlot}
       <div className="sidebar-spacer" />
       <div className="sidebar-foot">
         {(serviceLabel || onOpenUpdates) && <div className="sidebar-health">

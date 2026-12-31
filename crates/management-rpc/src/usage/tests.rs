@@ -8,6 +8,8 @@ fn pod(uid: &str) -> WorkloadIdentity {
         service_account: "sa".into(),
         pod_name: "gateway-0".into(),
         pod_uid: uid.into(),
+        workspace_id: None,
+        binding_generation: 0,
     }
 }
 
@@ -53,11 +55,29 @@ fn report(caller: &WorkloadIdentity) -> ReportUsageBatchRequest {
 fn direct_admission_requires_reviewed_instance_identity_and_bounded_process_epoch() {
     let caller = pod("direct-pod");
     let mut batch = report(&caller);
-    authorize_direct(&caller, &batch, "accounting-epoch").unwrap();
+    authorize_direct(&caller, &batch, "workspace", "accounting-epoch").unwrap();
+
+    // Mixed-workspace batch must be rejected with PermissionDenied.
+    batch.records[1]
+        .bundle_version
+        .as_mut()
+        .unwrap()
+        .workspace_id = "other-workspace".into();
+    assert_eq!(
+        authorize_direct(&caller, &batch, "workspace", "accounting-epoch")
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    batch.records[1]
+        .bundle_version
+        .as_mut()
+        .unwrap()
+        .workspace_id = "workspace".into();
 
     batch.instance.as_mut().unwrap().pod_uid = "other-pod".into();
     assert_eq!(
-        authorize_direct(&caller, &batch, "accounting-epoch")
+        authorize_direct(&caller, &batch, "workspace", "accounting-epoch")
             .unwrap_err()
             .code(),
         Code::PermissionDenied
@@ -66,7 +86,7 @@ fn direct_admission_requires_reviewed_instance_identity_and_bounded_process_epoc
     for process_epoch in [String::new(), "x".repeat(257)] {
         batch.instance.as_mut().unwrap().process_epoch = process_epoch;
         assert_eq!(
-            authorize_direct(&caller, &batch, "accounting-epoch")
+            authorize_direct(&caller, &batch, "workspace", "accounting-epoch")
                 .unwrap_err()
                 .code(),
             Code::PermissionDenied
@@ -74,12 +94,12 @@ fn direct_admission_requires_reviewed_instance_identity_and_bounded_process_epoc
     }
     for process_epoch in ["x".repeat(256), "process with space".into()] {
         batch.instance.as_mut().unwrap().process_epoch = process_epoch;
-        authorize_direct(&caller, &batch, "accounting-epoch").unwrap();
+        authorize_direct(&caller, &batch, "workspace", "accounting-epoch").unwrap();
     }
     batch.instance.as_mut().unwrap().process_epoch = "process".into();
     batch.control_epoch = "old-epoch".into();
     assert_eq!(
-        authorize_direct(&caller, &batch, "accounting-epoch")
+        authorize_direct(&caller, &batch, "workspace", "accounting-epoch")
             .unwrap_err()
             .code(),
         Code::FailedPrecondition

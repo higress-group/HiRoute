@@ -6,6 +6,26 @@
 {{- $claim := default "hiroute-management-state" $management.storage.existingClaim }}
 {{- $deletion := .Values.redis.deletion | default dict }}
 {{- $rbac := printf "%s-hiroute-tokenreview" .Release.Namespace }}
+{{- $gateways := .Values.gateways | default list }}
+{{- $defaultSa := "hiroute-gateway" }}
+{{- $testOrigins := dict }}
+{{- if $gateways }}
+  {{- range $entry := $gateways }}
+    {{- $svcName := printf "hiroute-gateway-%s" $entry.name }}
+    {{- if eq $entry.workspace $.Values.workspace }}
+      {{- $defaultSa = $entry.serviceAccount | default $svcName }}
+    {{- end }}
+    {{- if hasKey $entry "testGatewayOrigin" }}
+      {{- if $entry.testGatewayOrigin }}
+        {{- $_ := set $testOrigins $entry.workspace $entry.testGatewayOrigin }}
+      {{- end }}
+    {{- else }}
+      {{- $_ := set $testOrigins $entry.workspace (printf "http://%s.%s.svc:8317" $svcName $.Release.Namespace) }}
+    {{- end }}
+  {{- end }}
+{{- else }}
+  {{- $_ := set $testOrigins .Values.workspace (printf "http://hiroute-gateway.%s.svc:8317" .Release.Namespace) }}
+{{- end }}
 {{- $sync := dict
     "listen" "0.0.0.0:7443"
     "protection_key_file" "/run/roots/protection.key"
@@ -15,11 +35,14 @@
     "kube_ca_file" "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
     "kube_bearer_token_file" "/var/run/secrets/kubernetes.io/serviceaccount/token"
     "gateway_namespace" .Release.Namespace
-    "gateway_service_account" "hiroute-gateway"
+    "gateway_service_account" $defaultSa
     "token_review_timeout_ms" 3000
     "token_review_concurrency" 16
     "policy" (dict "manifest_ttl_ms" 300000 "credential_ttl_ms" 600000 "hmac_ttl_ms" 600000 "refresh_ahead_ms" 30000 "issuance_skew_ms" 0 "deletion_page_size" 128)
 -}}
+{{- if $testOrigins }}
+{{- $_ := set $sync "test_gateway_origins" $testOrigins -}}
+{{- end }}
 {{- if $deletion.username }}
 {{- $_ := set $sync "deletion_redis" (dict
     "url" .Values.redis.url "prefix" .Values.redis.prefix "username" $deletion.username

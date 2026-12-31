@@ -50,11 +50,13 @@ pub(crate) type CacheKey = [u8; 32];
 pub(super) fn cache_key(
     token: &str,
     allowed: &AllowedServiceAccount,
+    binding_generation: u64,
     claimed: Option<&InstanceIdentity>,
 ) -> Option<CacheKey> {
     let claimed = claimed?;
     let mut hash = Sha256::new();
-    hash.update(b"hiroute.kube-token-review-cache/v1\0");
+    hash.update(b"hiroute.kube-token-review-cache/v2\0");
+    hash.update(binding_generation.to_be_bytes());
     for part in [
         token,
         AUDIENCE,
@@ -137,8 +139,9 @@ impl PositiveCache {
         let identity_bytes = identity.namespace.len()
             + identity.service_account.len()
             + identity.pod_name.len()
-            + identity.pod_uid.len();
-        if expires <= now || identity_bytes > 1_024 {
+            + identity.pod_uid.len()
+            + identity.workspace_id.as_deref().map_or(0, str::len);
+        if expires <= now || identity_bytes > 1_536 {
             return;
         }
         self.remove(&key);
@@ -169,6 +172,8 @@ mod tests {
             service_account: "sa".into(),
             pod_name: "pod".into(),
             pod_uid: "uid".into(),
+            workspace_id: None,
+            binding_generation: 0,
         })
     }
 
@@ -208,8 +213,9 @@ mod tests {
             pod_uid: "uid".into(),
             process_epoch: "process".into(),
         };
-        let key = cache_key("opaque-token", &allowed, Some(&claimed));
-        assert_ne!(key, cache_key("other-token", &allowed, Some(&claimed)));
+        let key = cache_key("opaque-token", &allowed, 1, Some(&claimed));
+        assert_ne!(key, cache_key("other-token", &allowed, 1, Some(&claimed)));
+        assert_ne!(key, cache_key("opaque-token", &allowed, 2, Some(&claimed)));
         assert_ne!(
             key,
             cache_key(
@@ -218,16 +224,23 @@ mod tests {
                     service_account: "other".into(),
                     ..allowed.clone()
                 },
+                1,
                 Some(&claimed)
             )
         );
         let mut replacement = claimed.clone();
         replacement.pod_uid = "new-uid".into();
-        assert_ne!(key, cache_key("opaque-token", &allowed, Some(&replacement)));
+        assert_ne!(
+            key,
+            cache_key("opaque-token", &allowed, 1, Some(&replacement))
+        );
         replacement = claimed.clone();
         replacement.process_epoch = "new-process".into();
-        assert_eq!(key, cache_key("opaque-token", &allowed, Some(&replacement)));
-        assert!(cache_key("opaque-token", &allowed, None).is_none());
+        assert_eq!(
+            key,
+            cache_key("opaque-token", &allowed, 1, Some(&replacement))
+        );
+        assert!(cache_key("opaque-token", &allowed, 1, None).is_none());
     }
 
     #[test]

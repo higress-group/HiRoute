@@ -5,6 +5,7 @@ use super::{
     contexts::Context,
     server::Server,
 };
+use hiroute_domain::WorkspaceId;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
@@ -39,6 +40,7 @@ pub(super) async fn read(
     server: Arc<Server>,
     identity: SessionIdentity,
     context: Arc<Context>,
+    workspace: WorkspaceId,
     body: &[u8],
 ) -> Result<Value, Failure> {
     let _: Input = parse_json_object(body)?;
@@ -55,7 +57,7 @@ pub(super) async fn read(
             Ok(())
         };
         verify()?;
-        let repository = &management.repository;
+        let repository = management.workspace_repository(&workspace)?;
         let reply = match query {
             Query::Instances => {
                 serde_json::to_value(repository.gateway_instances().map_err(|_| UNAVAILABLE)?)

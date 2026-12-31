@@ -6,7 +6,7 @@ mod tls;
 pub mod upstream_wire;
 pub mod usage;
 
-pub use auth::AuthBoundary;
+pub use auth::{AuthBoundary, AuthorizedWorkload, WorkloadAuthorizer};
 pub use review::{
     AUDIENCE, AllowedServiceAccount, KubeReviewCacheConfig, KubeReviewConfig, KubeTokenReviewer,
     ReviewError, WorkloadIdentity,

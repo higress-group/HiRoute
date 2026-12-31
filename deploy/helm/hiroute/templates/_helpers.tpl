@@ -48,6 +48,41 @@
   {{- end -}}
 {{- end -}}
 {{- $deletion := .Values.redis.deletion | default dict -}}
+{{- $gateways := .Values.gateways | default list -}}
+{{- $gwNames := list -}}
+{{- $gwWorkspaces := list -}}
+{{- $gwAccounts := list -}}
+{{- $gwRedisSecrets := list -}}
+{{- range $entry := $gateways -}}
+  {{- $gwNames = append $gwNames $entry.name -}}
+  {{- $gwWorkspaces = append $gwWorkspaces $entry.workspace -}}
+  {{- $sa := $entry.serviceAccount | default (printf "hiroute-gateway-%s" $entry.name) -}}
+  {{- if eq $sa "hiroute-management" -}}
+    {{- fail "Gateway serviceAccount must differ from the Management identity" -}}
+  {{- end -}}
+  {{- $gwAccounts = append $gwAccounts $sa -}}
+  {{- if and (eq ($entry.traffic | default "") "accepted") (ne $phase "serving") -}}
+    {{- fail "gateway traffic may be accepted only in serving phase" -}}
+  {{- end -}}
+  {{- $entryRedis := $entry.redis | default dict -}}
+  {{- if $entryRedis.username -}}
+    {{- if and $deletion.username (eq $entryRedis.username $deletion.username) -}}
+      {{- fail "Management deletion Redis username must differ from the Gateway username" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if $entryRedis.existingSecret -}}
+    {{- $gwRedisSecrets = append $gwRedisSecrets $entryRedis.existingSecret -}}
+  {{- end -}}
+{{- end -}}
+{{- if ne (len $gwNames) (len (uniq $gwNames)) -}}
+  {{- fail "gateway names must be unique" -}}
+{{- end -}}
+{{- if ne (len $gwWorkspaces) (len (uniq $gwWorkspaces)) -}}
+  {{- fail "gateway workspaces must be unique" -}}
+{{- end -}}
+{{- if ne (len $gwAccounts) (len (uniq $gwAccounts)) -}}
+  {{- fail "gateway serviceAccounts must be unique" -}}
+{{- end -}}
 {{- if or $deletion.username $deletion.existingSecret -}}
   {{- $_ := required "set redis.deletion.username for Management shared deletion" $deletion.username -}}
   {{- $_ := required "set redis.deletion.existingSecret for Management shared deletion" $deletion.existingSecret -}}
@@ -56,20 +91,37 @@
   {{- if eq $deletion.username .Values.redis.username -}}
     {{- fail "Management deletion Redis username must differ from the Gateway username" -}}
   {{- end -}}
-  {{- if has $deletion.existingSecret (list .Values.redis.existingSecret (include "hiroute.redisContentSecret" .)) -}}
+  {{- if has $deletion.existingSecret (concat (list .Values.redis.existingSecret (include "hiroute.redisContentSecret" .)) $gwRedisSecrets) -}}
     {{- fail "Management deletion Redis Secret must differ from Gateway and content-key Secrets" -}}
   {{- end -}}
   {{- $secrets = append $secrets $deletion.existingSecret -}}
 {{- end -}}
 {{- if $gateway -}}
-  {{- $_ := required "set gateway.image to the qualified gateway build" .Values.gateway.image -}}
   {{- $_ := required "set management.caConfigMap for Gateway RPC trust" .Values.management.caConfigMap -}}
   {{- $_ := required "set redis.url to the TLS endpoint" .Values.redis.url -}}
-  {{- $_ := required "set redis.username" .Values.redis.username -}}
   {{- $_ := required "set redis.prefix" .Values.redis.prefix -}}
-  {{- $secrets = append $secrets (required "set redis.existingSecret" .Values.redis.existingSecret) -}}
   {{- with include "hiroute.redisContentSecret" . -}}
     {{- $secrets = append $secrets . -}}
+  {{- end -}}
+  {{- if $gateways -}}
+    {{- $usedGatewaySecrets := list -}}
+    {{- range $entry := $gateways -}}
+      {{- $img := $entry.image | default $.Values.gateway.image -}}
+      {{- $_ := required "set gateway.image to the qualified gateway build" $img -}}
+      {{- $entryRedis := $entry.redis | default dict -}}
+      {{- $user := $entryRedis.username | default $.Values.redis.username -}}
+      {{- $sec := $entryRedis.existingSecret | default $.Values.redis.existingSecret -}}
+      {{- $_ := required "set redis.username" $user -}}
+      {{- $_ := required "set redis.existingSecret" $sec -}}
+      {{- $usedGatewaySecrets = append $usedGatewaySecrets $sec -}}
+    {{- end -}}
+    {{- range $sec := uniq $usedGatewaySecrets -}}
+      {{- $secrets = append $secrets $sec -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $_ := required "set gateway.image to the qualified gateway build" .Values.gateway.image -}}
+    {{- $_ := required "set redis.username" .Values.redis.username -}}
+    {{- $secrets = append $secrets (required "set redis.existingSecret" .Values.redis.existingSecret) -}}
   {{- end -}}
 {{- end -}}
 {{- if ne (len $secrets) (len (uniq $secrets)) -}}
@@ -86,10 +138,22 @@
   {{- fail "management.gatewayDrained may be set only during paused Gateway maintenance" -}}
 {{- end -}}
 {{- if $pausedGateway -}}
-  {{- with (lookup "v1" "Service" .Release.Namespace "hiroute-gateway") -}}
-    {{- if not (deepEqual (dig "spec" "selector" (dict) .)
-                         (dict "app.kubernetes.io/name" "hiroute-gateway" "hiroute.io/traffic" "closed")) -}}
-      {{- fail "close the existing Gateway Service in a separate upgrade before pausing Management" -}}
+  {{- if $gateways -}}
+    {{- range $entry := $gateways -}}
+      {{- $svcName := printf "hiroute-gateway-%s" $entry.name -}}
+      {{- with (lookup "v1" "Service" $.Release.Namespace $svcName) -}}
+        {{- if not (deepEqual (dig "spec" "selector" (dict) .)
+                             (dict "app.kubernetes.io/name" "hiroute-gateway" "app.kubernetes.io/instance" $svcName "hiroute.io/traffic" "closed")) -}}
+          {{- fail "close the existing Gateway Service in a separate upgrade before pausing Management" -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- else -}}
+    {{- with (lookup "v1" "Service" .Release.Namespace "hiroute-gateway") -}}
+      {{- if not (deepEqual (dig "spec" "selector" (dict) .)
+                           (dict "app.kubernetes.io/name" "hiroute-gateway" "hiroute.io/traffic" "closed")) -}}
+        {{- fail "close the existing Gateway Service in a separate upgrade before pausing Management" -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

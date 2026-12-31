@@ -323,7 +323,8 @@ impl ReasoningStore {
             }
             return;
         }
-        let version = match address.version.lock().clone() {
+        let current_version = address.version.lock().clone();
+        let version = match current_version {
             Some(version) => version,
             None => {
                 self.lookup(scope, shared, &[], Instant::now() + STATE_WAIT)

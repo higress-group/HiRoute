@@ -486,3 +486,62 @@ fn management_pool_read_works_while_every_connection_is_held() {
     );
     drop(held);
 }
+
+#[test]
+fn local_console_rejects_cluster_endpoints_and_workspace_header() {
+    let fixture = Fixture::new(ConsoleRole::Local);
+    let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
+    let created = fixture
+        .console
+        .server
+        .control
+        .auth
+        .lock()
+        .unwrap()
+        .create_token("cluster-gate".into(), Some(1))
+        .unwrap();
+    let (status, exchange) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/session/token",
+        headers,
+        Some(json!({"token": created.token})),
+    );
+    assert_eq!(status, 200);
+    let bearer = exchange["bearer"].as_str().unwrap();
+    let auth_headers = format!(
+        "{headers}Authorization: Bearer {bearer}\r\nX-HiRoute-Context: 00000000000000000000000000000000\r\n"
+    );
+    let (status, body) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/cluster/workspaces/read",
+        &auth_headers,
+        Some(json!({})),
+    );
+    assert_eq!(status, 404);
+    assert_eq!(body["code"], "COMMAND_UNKNOWN");
+
+    let with_workspace = format!("{auth_headers}X-HiRoute-Workspace: ws-alpha\r\n");
+    let (status, body) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/command/stop_observing",
+        &with_workspace,
+        Some(json!({})),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(body["code"], "WORKSPACE_INVALID");
+
+    let duplicate_workspace =
+        format!("{auth_headers}X-HiRoute-Workspace: ws-a\r\nX-HiRoute-Workspace: ws-b\r\n");
+    let (status, body) = fixture.request(
+        PRIMARY,
+        "POST",
+        "/api/console/v1/command/stop_observing",
+        &duplicate_workspace,
+        Some(json!({})),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(body["code"], "WORKSPACE_INVALID");
+}

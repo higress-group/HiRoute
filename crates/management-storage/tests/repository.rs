@@ -267,3 +267,6 @@ mod compute_compensation;
 
 #[path = "repository/decisions.rs"]
 mod decisions;
+
+#[path = "repository/workspace_directory.rs"]
+mod workspace_directory;

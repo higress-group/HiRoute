@@ -37,6 +37,8 @@ fn caller() -> WorkloadIdentity {
         service_account: "gateway".into(),
         pod_name: "gateway-1".into(),
         pod_uid: "pod-uid-1".into(),
+        workspace_id: None,
+        binding_generation: 0,
     }
 }
 

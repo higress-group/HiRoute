@@ -108,6 +108,33 @@
         "resources": {"$ref": "#/definitions/resources"}
       }
     },
+    "gateways": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "workspace"],
+        "properties": {
+          "name": {"$ref": "#/definitions/dnsLabel"},
+          "workspace": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$"},
+          "serviceAccount": {"$ref": "#/definitions/optionalName"},
+          "image": {"$ref": "#/definitions/appImage"},
+          "imagePullPolicy": {"$ref": "#/definitions/pullPolicy"},
+          "replicas": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+          "resources": {"$ref": "#/definitions/resources"},
+          "traffic": {"enum": ["closed", "accepted"]},
+          "testGatewayOrigin": {"type": "string", "pattern": "^(https?://[A-Za-z0-9.-]+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)?$"},
+          "redis": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "username": {"type": "string", "pattern": "^([A-Za-z0-9_.][A-Za-z0-9_.-]*)?$"},
+              "existingSecret": {"$ref": "#/definitions/optionalName"}
+            }
+          }
+        }
+      }
+    },
     "monitoring": {
       "type": "object",
       "additionalProperties": false,
@@ -147,6 +174,7 @@
   },
   "definitions": {
     "empty": {"type": "object", "maxProperties": 0},
+    "dnsLabel": {"type": "string", "maxLength": 47, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
     "name": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"},
     "optionalName": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/name"}]},
     "pgIdentifier": {

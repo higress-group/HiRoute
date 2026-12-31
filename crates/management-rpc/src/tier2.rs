@@ -29,10 +29,30 @@ pub struct Tier2ReceiverLimits {
 #[error("invalid Tier2 receiver configuration")]
 pub struct InvalidTier2Configuration;
 
+/// Multi-workspace Tier 2 store resolver. Implementations share a single PG pool
+/// and snapshot protection key and return `PermissionDenied` for archived/missing workspaces.
+#[tonic::async_trait]
+pub trait Tier2StoreResolver: Send + Sync + 'static {
+    async fn resolve_store(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(Arc<PgTier2Store>, String), Status>;
+}
+
+#[derive(Clone)]
+enum Tier2Backend {
+    Static {
+        store: Arc<PgTier2Store>,
+        authority: Arc<Authority>,
+    },
+    Dynamic {
+        resolver: Arc<dyn Tier2StoreResolver>,
+    },
+}
+
 #[derive(Clone)]
 pub struct Tier2Receiver {
-    store: Arc<PgTier2Store>,
-    authority: Arc<Authority>,
+    backend: Tier2Backend,
     limits: Arc<Limits>,
     direct_grants: Arc<Mutex<DirectGrantCache>>,
 }
@@ -41,6 +61,8 @@ const MAX_CACHED_DIRECT_GRANTS: usize = 1024;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct DirectGrantKey {
+    workspace_id: String,
+    binding_generation: u64,
     namespace: String,
     service_account: String,
     pod_name: String,
@@ -49,8 +71,15 @@ struct DirectGrantKey {
 }
 
 impl DirectGrantKey {
-    fn from_instance(instance: &InstanceIdentity, channel: Tier2Channel) -> Self {
+    fn from_instance(
+        workspace_id: &str,
+        binding_generation: u64,
+        instance: &InstanceIdentity,
+        channel: Tier2Channel,
+    ) -> Self {
         Self {
+            workspace_id: workspace_id.to_owned(),
+            binding_generation,
             namespace: instance.namespace.clone(),
             service_account: instance.service_account.clone(),
             pod_name: instance.pod_name.clone(),
@@ -100,15 +129,13 @@ struct Limits {
     permits: Semaphore,
 }
 
+#[derive(Clone)]
 struct Authority {
     workspace: String,
     epoch: String,
 }
 impl Tier2Receiver {
-    pub fn new_direct_managed(
-        store: Arc<PgTier2Store>,
-        limits: Tier2ReceiverLimits,
-    ) -> Result<Self, InvalidTier2Configuration> {
+    fn validate_limits(limits: &Tier2ReceiverLimits) -> Result<(), InvalidTier2Configuration> {
         if limits.max_batch_records == 0
             || limits.max_batch_bytes == 0
             || limits.max_in_flight == 0
@@ -118,10 +145,20 @@ impl Tier2Receiver {
         {
             return Err(InvalidTier2Configuration);
         }
+        Ok(())
+    }
+
+    pub fn new_direct_managed(
+        store: Arc<PgTier2Store>,
+        limits: Tier2ReceiverLimits,
+    ) -> Result<Self, InvalidTier2Configuration> {
+        Self::validate_limits(&limits)?;
         let authority = Authority::new(store.workspace().as_str(), store.control_epoch())?;
         Ok(Self {
-            store,
-            authority: Arc::new(authority),
+            backend: Tier2Backend::Static {
+                store,
+                authority: Arc::new(authority),
+            },
             limits: Arc::new(Limits {
                 records: limits.max_batch_records,
                 bytes: limits.max_batch_bytes,
@@ -132,13 +169,62 @@ impl Tier2Receiver {
         })
     }
 
+    pub fn new_multi_workspace(
+        resolver: Arc<dyn Tier2StoreResolver>,
+        limits: Tier2ReceiverLimits,
+    ) -> Result<Self, InvalidTier2Configuration> {
+        Self::validate_limits(&limits)?;
+        Ok(Self {
+            backend: Tier2Backend::Dynamic { resolver },
+            limits: Arc::new(Limits {
+                records: limits.max_batch_records,
+                bytes: limits.max_batch_bytes,
+                timeout: limits.timeout,
+                permits: Semaphore::new(limits.max_in_flight),
+            }),
+            direct_grants: Arc::new(Mutex::new(DirectGrantCache::default())),
+        })
+    }
+
+    async fn resolve_backend(
+        &self,
+        caller: &WorkloadIdentity,
+    ) -> Result<(Arc<PgTier2Store>, Authority, bool), Status> {
+        match &self.backend {
+            Tier2Backend::Static { store, authority } => {
+                if caller
+                    .workspace_id
+                    .as_deref()
+                    .is_some_and(|bound| bound != authority.workspace)
+                {
+                    return Err(Status::permission_denied("Tier2 workspace mismatch"));
+                }
+                Ok((Arc::clone(store), (**authority).clone(), false))
+            }
+            Tier2Backend::Dynamic { resolver } => {
+                let bound = caller
+                    .workspace_id
+                    .as_deref()
+                    .ok_or_else(|| Status::permission_denied("missing bound workspace"))?;
+                let (store, epoch) = resolver.resolve_store(bound).await?;
+                let authority = Authority::new(bound, &epoch)
+                    .map_err(|_| Status::unavailable("Tier2 workspace epoch invalid"))?;
+                Ok((store, authority, true))
+            }
+        }
+    }
+
     async fn resolve_direct_grant(
         &self,
+        store: &PgTier2Store,
+        workspace_id: &str,
+        binding_generation: u64,
         instance: &InstanceIdentity,
         channel: Tier2Channel,
         bypass_cache: bool,
     ) -> Result<Tier2HolderGrant, Status> {
-        let key = DirectGrantKey::from_instance(instance, channel);
+        let key =
+            DirectGrantKey::from_instance(workspace_id, binding_generation, instance, channel);
         if !bypass_cache
             && let Some(cached) = self
                 .direct_grants
@@ -148,8 +234,7 @@ impl Tier2Receiver {
         {
             return Ok(cached);
         }
-        let created = self
-            .store
+        let created = store
             .ensure_direct_holder_grant(instance, channel)
             .await
             .map_err(|_| Status::unavailable("Tier2 direct holder admission unconfirmed"))?;
@@ -160,13 +245,24 @@ impl Tier2Receiver {
         Ok(created)
     }
 
-    fn invalidate_direct_grants(&self, instance: &InstanceIdentity, channels: &[Tier2Channel]) {
+    fn invalidate_direct_grants(
+        &self,
+        workspace_id: &str,
+        binding_generation: u64,
+        instance: &InstanceIdentity,
+        channels: &[Tier2Channel],
+    ) {
         let mut cache = self
             .direct_grants
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for &channel in channels {
-            cache.remove(&DirectGrantKey::from_instance(instance, channel));
+            cache.remove(&DirectGrantKey::from_instance(
+                workspace_id,
+                binding_generation,
+                instance,
+                channel,
+            ));
         }
     }
 
@@ -220,7 +316,12 @@ impl Tier2Receiver {
                     }
                 })?;
             check_deadline(deadline)?;
-            self.authority.validate_direct_records(&records, deadline)?;
+            let (store, authority, deny_workspace_mismatch) = self.resolve_backend(&caller).await?;
+            authority.validate_direct_records_with_mode(
+                &records,
+                deadline,
+                deny_workspace_mismatch,
+            )?;
             let mut by_channel: HashMap<Tier2Channel, Tier2HolderGrant> = HashMap::new();
             let mut grants = Vec::with_capacity(records.len());
             for record in &records {
@@ -228,21 +329,34 @@ impl Tier2Receiver {
                 let grant = match by_channel.get(&channel) {
                     Some(existing) => existing.clone(),
                     None => {
-                        let resolved = self.resolve_direct_grant(&instance, channel, false).await?;
+                        let resolved = self
+                            .resolve_direct_grant(
+                                &store,
+                                &authority.workspace,
+                                caller.binding_generation,
+                                &instance,
+                                channel,
+                                false,
+                            )
+                            .await?;
                         by_channel.insert(channel, resolved.clone());
                         resolved
                     }
                 };
                 grants.push(Some(grant));
             }
-            let receive_result = match self
-                .store
+            let receive_result = match store
                 .receive_for_instance(&records, &instance, &grants, deadline)
                 .await
             {
                 Err(hiroute_management_storage::observation_query::Error::Unauthorized) => {
                     let channels: Vec<Tier2Channel> = by_channel.keys().copied().collect();
-                    self.invalidate_direct_grants(&instance, &channels);
+                    self.invalidate_direct_grants(
+                        &authority.workspace,
+                        caller.binding_generation,
+                        &instance,
+                        &channels,
+                    );
                     by_channel.clear();
                     grants.clear();
                     for record in &records {
@@ -250,15 +364,23 @@ impl Tier2Receiver {
                         let grant = match by_channel.get(&channel) {
                             Some(existing) => existing.clone(),
                             None => {
-                                let resolved =
-                                    self.resolve_direct_grant(&instance, channel, true).await?;
+                                let resolved = self
+                                    .resolve_direct_grant(
+                                        &store,
+                                        &authority.workspace,
+                                        caller.binding_generation,
+                                        &instance,
+                                        channel,
+                                        true,
+                                    )
+                                    .await?;
                                 by_channel.insert(channel, resolved.clone());
                                 resolved
                             }
                         };
                         grants.push(Some(grant));
                     }
-                    self.store
+                    store
                         .receive_for_instance(&records, &instance, &grants, deadline)
                         .await
                 }
@@ -302,15 +424,32 @@ impl Authority {
             epoch: epoch.into(),
         })
     }
+    #[cfg(test)]
     fn validate_direct_records(
         &self,
         records: &[Tier2Record],
         deadline: Instant,
     ) -> Result<(), Status> {
+        self.validate_direct_records_with_mode(records, deadline, false)
+    }
+
+    fn validate_direct_records_with_mode(
+        &self,
+        records: &[Tier2Record],
+        deadline: Instant,
+        deny_workspace_mismatch: bool,
+    ) -> Result<(), Status> {
         for record in records {
             check_deadline(deadline)?;
             let source = record.source();
-            if source.workspace_id != self.workspace || source.control_epoch != self.epoch {
+            if source.workspace_id != self.workspace {
+                return Err(if deny_workspace_mismatch {
+                    Status::permission_denied("Tier2 record workspace mismatch")
+                } else {
+                    quarantined()
+                });
+            }
+            if source.control_epoch != self.epoch {
                 return Err(quarantined());
             }
             if source.bundle_revision == 0 || source.bundle_sha256.len() != 32 {
@@ -391,9 +530,15 @@ impl Tier2Receiver {
                 .permits
                 .try_acquire()
                 .map_err(|_| Status::resource_exhausted("Tier2 receiver busy"))?;
-            if anchor.workspace_id != self.authority.workspace
-                || anchor.control_epoch != self.authority.epoch
-            {
+            let (store, authority, deny_workspace_mismatch) = self.resolve_backend(&caller).await?;
+            if anchor.workspace_id != authority.workspace {
+                return Err(if deny_workspace_mismatch {
+                    Status::permission_denied("Tier2 announcement workspace mismatch")
+                } else {
+                    quarantined()
+                });
+            }
+            if anchor.control_epoch != authority.epoch {
                 return Err(quarantined());
             }
             let mut notices = Vec::with_capacity(streams.len());
@@ -414,7 +559,17 @@ impl Tier2Receiver {
                         &stream.producer_epoch,
                         &stream.stream_id,
                     )?;
-                    Some(self.resolve_direct_grant(&instance, channel, false).await?)
+                    Some(
+                        self.resolve_direct_grant(
+                            &store,
+                            &authority.workspace,
+                            caller.binding_generation,
+                            &instance,
+                            channel,
+                            false,
+                        )
+                        .await?,
+                    )
                 };
                 grants.push(grant);
                 notices.push(hiroute_management_storage::observation_query::tier2::Tier2TailNotice {
@@ -423,8 +578,7 @@ impl Tier2Receiver {
                     cause: hiroute_management_storage::observation_query::tier2::Tier2TailCause::ProducerReplaced,
                 });
             }
-            let announce_result = match self
-                .store
+            let announce_result = match store
                 .announce(
                     &instance,
                     &anchor,
@@ -437,15 +591,27 @@ impl Tier2Receiver {
             {
                 Err(hiroute_management_storage::observation_query::Error::Unauthorized) => {
                     let channel_list: Vec<Tier2Channel> = channels.iter().copied().collect();
-                    self.invalidate_direct_grants(&instance, &channel_list);
+                    self.invalidate_direct_grants(
+                        &authority.workspace,
+                        caller.binding_generation,
+                        &instance,
+                        &channel_list,
+                    );
                     let mut refreshed = Vec::with_capacity(notices.len());
                     for notice in &notices {
                         refreshed.push(Some(
-                            self.resolve_direct_grant(&instance, notice.channel, true)
-                                .await?,
+                            self.resolve_direct_grant(
+                                &store,
+                                &authority.workspace,
+                                caller.binding_generation,
+                                &instance,
+                                notice.channel,
+                                true,
+                            )
+                            .await?,
                         ));
                     }
-                    self.store
+                    store
                         .announce(
                             &instance,
                             &anchor,

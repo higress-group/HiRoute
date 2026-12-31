@@ -12,6 +12,45 @@ use prost::Message;
 // Leave room for renewable validity, both deletion cursors, recovery IDs and
 // a first barrier. Actual variable-sized pages are checked again before commit.
 const SYNC_METADATA_RESERVE: usize = 4096;
+const VERIFIED_ACTIVE_META_CAPACITY: usize = 256;
+
+/// Bounded per-workspace cache of verified active bundle metadata.
+#[derive(Default)]
+pub(super) struct VerifiedActiveMetaCache {
+    entries: std::collections::HashMap<String, VerifiedActiveMeta>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl VerifiedActiveMetaCache {
+    pub(super) fn get(&self, workspace: &str) -> Option<&VerifiedActiveMeta> {
+        self.entries.get(workspace)
+    }
+
+    pub(super) fn set(&mut self, workspace: &str, value: Option<VerifiedActiveMeta>) {
+        match value {
+            Some(meta) => {
+                if let Some(existing) = self.entries.get_mut(workspace) {
+                    *existing = meta;
+                    return;
+                }
+                while self.entries.len() >= VERIFIED_ACTIVE_META_CAPACITY {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    self.entries.remove(&oldest);
+                }
+                let key = workspace.to_owned();
+                self.order.push_back(key.clone());
+                self.entries.insert(key, meta);
+            }
+            None => {
+                if self.entries.remove(workspace).is_some() {
+                    self.order.retain(|existing| existing != workspace);
+                }
+            }
+        }
+    }
+}
 
 /// Non-secret refresh window policy supplied by management sync.
 #[derive(Clone, Copy, Debug)]
@@ -170,10 +209,7 @@ struct Session {
 }
 
 impl Session {
-    fn from_fenced(
-        fenced: Option<super::super::queries::FencedSyncSession>,
-        epoch: &str,
-    ) -> Self {
+    fn from_fenced(fenced: Option<super::super::queries::FencedSyncSession>, epoch: &str) -> Self {
         let Some(fenced) = fenced else {
             return Self {
                 fresh: true,
@@ -358,7 +394,7 @@ impl PgGatewaySnapshots {
         if let Some(refresh) = require_fresh {
             let maybe_fresh = self.verified_active_meta.lock().is_ok_and(|cached| {
                 cached
-                    .as_ref()
+                    .get(self.workspace().as_str())
                     .is_some_and(|meta| meta.within_refresh_window(now_ms, refresh))
             });
             if !maybe_fresh {
@@ -391,7 +427,7 @@ impl PgGatewaySnapshots {
                 let fresh = active.as_ref().is_some_and(|active| {
                     verified_active_meta.lock().is_ok_and(|cached| {
                         cached
-                            .as_ref()
+                            .get(workspace.as_str())
                             .is_some_and(|meta| meta.is_fresh_for_sync(active, &stamp, now_ms, refresh))
                     })
                 });
@@ -406,7 +442,7 @@ impl PgGatewaySnapshots {
                 previous.is_none()
                     && session.is_unchanged(&request, &active.version, known_confirmation)
                     && verified_active_meta.lock().is_ok_and(|cached| {
-                        cached.as_ref().is_some_and(|meta| {
+                        cached.get(workspace.as_str()).is_some_and(|meta| {
                             meta.allows_unchanged(active, now_ms) && meta.matches_policy(&stamp)
                         })
                     })
@@ -430,7 +466,7 @@ impl PgGatewaySnapshots {
                     VerifiedActiveMeta::from_verified(bundle, version.clone())
                 });
                 if let Ok(mut cached) = verified_active_meta.lock() {
-                    *cached = verified;
+                    cached.set(workspace.as_str(), verified);
                 }
                 let (version, bundle) = full?;
                 (version, Some(bundle))

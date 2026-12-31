@@ -25,6 +25,7 @@ mod rpc;
 mod runtime;
 mod sync;
 mod tier2;
+pub(crate) mod workload_auth;
 pub use mounted_file::{MountedFileError, read_mounted_file};
 pub use redis::ManagementRedisDeployment;
 pub use sync::{GatewaySyncDeployment, GatewaySyncPolicy, ManagementSync, read_deployment};
@@ -211,6 +212,8 @@ pub fn start_management(
         );
         ConsoleService::start_management(
             client,
+            handle.control.daemon.clone(),
+            handle.control.budgets.clone(),
             &handle._runtime,
             console_control,
             layout,

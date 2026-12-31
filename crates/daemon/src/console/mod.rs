@@ -3,6 +3,7 @@ mod assets;
 pub mod auth;
 pub(crate) mod authority;
 mod capture_storage;
+mod cluster_workspaces;
 mod content_capture;
 mod contexts;
 pub mod control;

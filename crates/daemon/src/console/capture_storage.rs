@@ -8,7 +8,7 @@ use super::{
     contexts::Context,
     server::Server,
 };
-use hiroute_domain::{ObservationPrincipalV1, ObservationQueryError};
+use hiroute_domain::{ObservationPrincipalV1, ObservationQueryError, WorkspaceId};
 use hiroute_management_storage::observation_query::capture_storage::CaptureStorageStatus;
 use http::StatusCode;
 use serde::Deserialize;
@@ -113,6 +113,7 @@ impl Command {
         identity: SessionIdentity,
         context: Arc<Context>,
         context_id: &str,
+        workspace: WorkspaceId,
         body: &[u8],
     ) -> Result<Value, Failure> {
         let operation = self.parse(body)?;
@@ -136,9 +137,11 @@ impl Command {
             )?;
             let managed_available = capture.managed_available();
             operation.check_available(server.stop.is_cancelled(), managed_available)?;
-            let store = capture.upstream_captures.get().ok_or(UNAVAILABLE)?;
+            let store = capture
+                .workspace_observation_store(&workspace)?
+                .ok_or(UNAVAILABLE)?;
             let now = now_unix_ms(UNAVAILABLE)?;
-            let reader = owner_reader_context(capture, &identity, UNAVAILABLE, failure)?;
+            let reader = owner_reader_context(&workspace, &identity, UNAVAILABLE, failure)?;
             let principal = ObservationPrincipalV1::local_user(reader.workspace().clone());
             let status = match operation {
                 Operation::Read => store.capture_storage_status(&reader, now),

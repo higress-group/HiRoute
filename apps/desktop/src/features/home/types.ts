@@ -201,6 +201,7 @@ export type HomeNavigationItem = {
   id: string;
   label: string;
   icon: UiIconName;
+  badge?: string | number;
 };
 
 export type HomeProps = {

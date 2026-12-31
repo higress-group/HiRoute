@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a fresh HiRoute workspace. Preserve the publication and acceptance gates."""
+"""Install fresh HiRoute workspaces. Preserve the publication and acceptance gates."""
 import argparse
 import json
 from pathlib import Path
@@ -47,9 +47,39 @@ def main(argv=None):
                                 stdout=subprocess.PIPE, text=True).stdout
         return None if optional and not output.strip() else json.loads(output)
 
-    def rollout(component):
-        subprocess.run(kube + ["rollout", "status", "deployment/hiroute-" + component,
+    def gateway_specs(config):
+        entries = config.get("gateways") or []
+        base = config["gateway"]
+        if not entries:
+            return [{
+                "name": GATEWAY,
+                "replicas": base.get("replicas", 2),
+                "image": base["image"],
+                "traffic": None,
+                "multi": False,
+                "workspace": config["workspace"],
+                "account": GATEWAY,
+            }]
+        return [{
+            "name": f"{GATEWAY}-{entry['name']}",
+            "replicas": entry.get("replicas", base.get("replicas", 2)),
+            "image": entry.get("image") or base["image"],
+            "traffic": entry.get("traffic"),
+            "multi": True,
+            "workspace": entry["workspace"],
+            "account": entry.get("serviceAccount") or f"{GATEWAY}-{entry['name']}",
+        } for entry in entries]
+
+    def rollout_deployment(name):
+        subprocess.run(kube + ["rollout", "status", "deployment/" + name,
                                "--timeout=5m"], check=True)
+
+    def rollout(component, config=None):
+        if component == "gateway" and config is not None:
+            for spec in gateway_specs(config):
+                rollout_deployment(spec["name"])
+            return
+        rollout_deployment(RELEASE + "-" + component)
 
     def latest_release():
         releases = read(helm + ["list", "--filter", "^hiroute$", "--all"])
@@ -90,7 +120,75 @@ def main(argv=None):
                 or annotations.get("meta.helm.sh/release-namespace") != args.namespace):
             raise SystemExit(f"Expected {name} to belong to this Helm release")
 
+    def gateway_selector(spec_cfg):
+        labels = {"app.kubernetes.io/name": GATEWAY}
+        if spec_cfg["multi"]:
+            labels["app.kubernetes.io/instance"] = spec_cfg["name"]
+        return labels
+
+    def gateway_identity_matches(pod_spec, spec_cfg):
+        if pod_spec.get("serviceAccountName") != spec_cfg["account"]:
+            return False
+        gateways = [c for c in pod_spec["containers"] if c["name"] == "gateway"]
+        if len(gateways) != 1 or gateways[0]["image"] != spec_cfg["image"]:
+            return False
+        flags = gateways[0].get("args", [])
+        if flags.count("--sync-workspace") != 1:
+            return False
+        index = flags.index("--sync-workspace")
+        return flags[index + 1:index + 2] == [spec_cfg["workspace"]]
+
+    def check_gateway_deployment(spec_cfg, traffic=(), optional=False):
+        name = spec_cfg["name"]
+        deployment = read(kube + ["get", "deployment", name], optional=optional)
+        if deployment is None:
+            return None
+        require_owned(deployment, name)
+        spec = deployment["spec"]
+        template = spec["template"]
+        replicas = spec_cfg["replicas"]
+        if (replicas < 1 or spec.get("replicas") != replicas or spec.get("paused")
+                or not gateway_identity_matches(template["spec"], spec_cfg)
+                or spec.get("selector") != {"matchLabels": gateway_selector(spec_cfg)}
+                or any(template["metadata"]["labels"].get(k) != v
+                       for k, v in gateway_selector(spec_cfg).items())):
+            raise SystemExit(f"Expected {name} workspace, ServiceAccount, selector, image and active replicas to match release values")
+        if traffic and template["metadata"]["labels"].get(TRAFFIC) not in traffic:
+            raise SystemExit(f"Unexpected traffic label on {name} Pod template")
+        return replicas
+
+    def ready_gateway_uids(spec_cfg):
+        name = spec_cfg["name"]
+        deployment = read(kube + ["get", "deployment", name])
+        require_owned(deployment, name)
+        selector = ",".join(f"{k}={v}" for k, v in gateway_selector(spec_cfg).items())
+        replicasets = read(kube + ["get", "replicasets", "-l", selector])["items"]
+        owners = {rs["metadata"]["uid"] for rs in replicasets if any(
+            ref.get("controller") is True and ref.get("kind") == "Deployment"
+            and ref.get("uid") == deployment["metadata"]["uid"]
+            for ref in rs["metadata"].get("ownerReferences", [])
+        )}
+        pods = read(kube + ["get", "pods", "-l", selector])["items"]
+        pods = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
+        ready = {p["metadata"]["uid"] for p in pods if
+                 gateway_identity_matches(p["spec"], spec_cfg)
+                 and all(p["metadata"].get("labels", {}).get(k) == v
+                         for k, v in gateway_selector(spec_cfg).items())
+                 and any(ref.get("controller") is True and ref.get("kind") == "ReplicaSet"
+                         and ref.get("uid") in owners
+                         for ref in p["metadata"].get("ownerReferences", []))
+                 and any(c.get("type") == "Ready" and c.get("status") == "True"
+                         for c in p.get("status", {}).get("conditions", []))}
+        if len(pods) != spec_cfg["replicas"] or len(ready) != spec_cfg["replicas"]:
+            raise SystemExit(f"Expected {spec_cfg['replicas']} Ready Pods owned by {name} with its configured workspace and ServiceAccount")
+        return ready
+
     def check_workload(component, config, traffic=(), optional=False):
+        if component == "gateway":
+            results = []
+            for spec_cfg in gateway_specs(config):
+                results.append(check_gateway_deployment(spec_cfg, traffic, optional=optional))
+            return results[0] if len(results) == 1 else results
         name = RELEASE + "-" + component
         deployment = read(kube + ["get", "deployment", name], optional=optional)
         if deployment is None:
@@ -99,7 +197,7 @@ def main(argv=None):
         spec = deployment["spec"]
         template = spec["template"]
         values = config[component]
-        replicas = values.get("replicas", 2) if component == "gateway" else 1
+        replicas = 1
         if (replicas < 1 or spec.get("replicas") != replicas or spec.get("paused")
                 or not any(c["name"] == component and c["image"] == values["image"]
                            for c in template["spec"]["containers"])):
@@ -108,24 +206,27 @@ def main(argv=None):
             raise SystemExit(f"Unexpected traffic label on {name} Pod template")
         return replicas
 
-    def check_service(*expected):
-        service = read(kube + ["get", "service", GATEWAY], optional="absent" in expected)
+    def check_service(*expected, service_name=GATEWAY, multi=False):
+        service = read(kube + ["get", "service", service_name], optional="absent" in expected)
         if service is None:
             return "absent"
-        require_owned(service, GATEWAY)
+        require_owned(service, service_name)
         selector = service["spec"].get("selector") or {}
         state = selector.get(TRAFFIC)
+        expected_selector = {"app.kubernetes.io/name": GATEWAY, TRAFFIC: state}
+        if multi:
+            expected_selector["app.kubernetes.io/instance"] = service_name
         if (state not in {"closed", "accepted"} or state not in expected
-                or selector != {"app.kubernetes.io/name": GATEWAY, TRAFFIC: state}):
+                or selector != expected_selector):
             raise SystemExit(f"Expected Gateway Service state: {' or '.join(expected)}")
         return state
 
-    def check_endpoints(replicas=0):
+    def check_endpoints(replicas=0, service_name=GATEWAY, pod_uids=None):
         # EndpointSlice publication can lag a successful Deployment rollout.
         deadline = time.monotonic() + 30
         while True:
             slices = read(kube + ["get", "endpointslices", "-l",
-                                  "kubernetes.io/service-name=" + GATEWAY])
+                                  "kubernetes.io/service-name=" + service_name])
             endpoints = [ep for item in slices["items"] for ep in item.get("endpoints", [])]
             if not replicas:
                 if endpoints:
@@ -138,7 +239,7 @@ def main(argv=None):
                 if (conditions.get("ready") is True and not conditions.get("terminating")
                         and target.get("kind") == "Pod" and target.get("uid")):
                     ready.add(target["uid"])
-            if len(ready) == replicas:
+            if len(ready) == replicas and (pod_uids is None or ready == pod_uids):
                 return
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Expected {replicas} distinct Ready endpoints for the serving Gateway")
@@ -165,16 +266,39 @@ def main(argv=None):
 
     def finish_phase(target, release, config):
         serving = target == "serving"
+        specs = gateway_specs(config)
         rollout("management")
-        rollout("gateway")
+        rollout("gateway", config)
         check_workload("management", config)
-        replicas = check_workload("gateway", config, ("accepted",) if serving else (None,))
+        replicas_by_gateway = []
+        for spec_cfg in specs:
+            gw_serving = serving and spec_cfg["traffic"] != "closed"
+            replicas = check_gateway_deployment(
+                spec_cfg, ("accepted",) if gw_serving else (None,)
+            )
+            replicas_by_gateway.append((spec_cfg, gw_serving, replicas, ready_gateway_uids(spec_cfg)))
         if latest_release() != release:
             raise SystemExit("Helm release revision changed during post-upgrade checks")
-        check_service("accepted" if serving else "closed")
-        check_endpoints(replicas if serving else 0)
+        for spec_cfg, gw_serving, replicas, pod_uids in replicas_by_gateway:
+            check_service(
+                "accepted" if gw_serving else "closed",
+                service_name=spec_cfg["name"],
+                multi=spec_cfg["multi"],
+            )
+            check_endpoints(
+                replicas if gw_serving else 0,
+                service_name=spec_cfg["name"],
+                pod_uids=pod_uids,
+            )
+        if latest_release() != release:
+            raise SystemExit("Helm release revision changed during endpoint checks")
         if serving:
-            print("Gateway Service is accepting traffic.")
+            opened = [spec["name"] for spec, accepted, _, _ in replicas_by_gateway if accepted]
+            closed = [spec["name"] for spec, accepted, _, _ in replicas_by_gateway if not accepted]
+            if opened:
+                print("Traffic is accepted by Gateway Services " + ", ".join(opened) + ".")
+            if closed:
+                print("Gateway Services " + ", ".join(closed) + " remain closed.")
         else:
             print("Gateway ready with traffic closed. Verify each Pod and its accounting receipts.")
 
@@ -211,23 +335,27 @@ def main(argv=None):
 
     rollout("management")
     check_workload("management", config)
+    specs = gateway_specs(config)
     if serving:
         allowed_service = ("closed", "accepted") if args.recover else ("closed",)
-        state = check_service(*allowed_service)
-        if state == "closed":
-            rollout("gateway")
-        # Once the Service is switched, a failed serving revision can have
-        # only part of its Gateway rollout complete. Reapply before waiting.
-        check_workload("gateway", config, (None, "accepted") if args.recover else (None,))
-        if state == "closed":
-            check_service("closed")
-            check_endpoints()
+        for spec_cfg in specs:
+            state = check_service(*allowed_service, service_name=spec_cfg["name"], multi=spec_cfg["multi"])
+            if state == "closed":
+                rollout_deployment(spec_cfg["name"])
+            # Once the Service is switched, a failed serving revision can have
+            # only part of its Gateway rollout complete. Reapply before waiting.
+            check_gateway_deployment(spec_cfg, (None, "accepted") if args.recover else (None,))
+            if state == "closed":
+                ready_gateway_uids(spec_cfg)
+                check_service("closed", service_name=spec_cfg["name"], multi=spec_cfg["multi"])
+                check_endpoints(0, service_name=spec_cfg["name"])
     else:
         allowed_service = ("closed", "absent") if args.recover else ("absent",)
-        check_service(*allowed_service)
-        if args.recover:
-            check_workload("gateway", config, (None,), optional=True)
-        check_endpoints()
+        for spec_cfg in specs:
+            check_service(*allowed_service, service_name=spec_cfg["name"], multi=spec_cfg["multi"])
+            if args.recover:
+                check_gateway_deployment(spec_cfg, (None,), optional=True)
+            check_endpoints(0, service_name=spec_cfg["name"])
 
     advance(target, release=release, recovery_values=config if args.recover else None)
     deployed = latest_release()

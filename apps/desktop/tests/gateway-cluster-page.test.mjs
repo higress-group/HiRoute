@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  canViewGatewayCluster, clusterState, configurationState, readClusterView, rejectionLabel,
+  canViewGatewayCluster,
+  clusterErrorMessage,
+  clusterState,
+  clusterSummary,
+  configurationState,
+  readClusterOverview,
+  readClusterView,
+  rejectionLabel,
+  validKubeIdentifier,
+  validWorkspaceId,
 } from '../src/features/gateway-cluster.ts';
+import {
+  clearConsoleSession,
+  consoleTransport,
+  getActiveConsoleWorkspace,
+  setActiveConsoleWorkspace,
+} from '../src/host/console.ts';
 import { deriveHomeServiceStatus } from '../src/features/home/state.ts';
 import { instances } from './v3/browser/gateway-cluster-fixture.mjs';
 
@@ -95,5 +110,137 @@ test('the console accepts complete observations and rejects malformed versions o
     { lastContactMs: 'unknown' }, { target: { ...first.target, digest: 'short' } },
   ].map(patch => ({ ...reply, instances: [{ ...first, ...patch }] }))]) {
     assert.throws(() => readClusterView(bad), /RESPONSE_DATA_INVALID/);
+  }
+});
+
+test('workspace IDs and Kubernetes identifiers reject invalid syntax', () => {
+  for (const id of ['enterprise/main', 'dev', 'team_a/prod-1', 'a.b/c_d']) {
+    assert.equal(validWorkspaceId(id), true);
+  }
+  for (const bad of ['', ' ', '/leading', 'trailing/', 'double//slash', 'bad space', 'a'.repeat(129)]) {
+    assert.equal(validWorkspaceId(bad), false);
+  }
+  for (const id of ['hiroute', 'hiroute-gateway-dev', 'ns-1', 'a', 'sa.prod']) {
+    assert.equal(validKubeIdentifier(id), true);
+  }
+  for (const bad of ['', 'UpperCase', '-leading', 'trailing-', 'under_score', 'trailing.', 'a'.repeat(254)]) {
+    assert.equal(validKubeIdentifier(bad), false);
+  }
+});
+
+test('cluster overview parsing and summary aggregate active, archived and instance health', () => {
+  const raw = {
+    defaultWorkspaceId: 'enterprise/main',
+    workspaces: [
+      {
+        workspaceId: 'enterprise/main',
+        displayName: '默认网关',
+        status: 'active',
+        isDefault: true,
+        createdAtMs: 1000,
+        updatedAtMs: 2000,
+        workloads: [
+          {
+            namespace: 'hiroute',
+            serviceAccount: 'hiroute-gateway',
+            workspaceId: 'enterprise/main',
+            bindingGeneration: 1,
+            active: true,
+            updatedAtMs: 1500,
+          },
+        ],
+        target: instances[0].target,
+        instances,
+        truncated: false,
+        testGatewayOriginConfigured: true,
+      },
+      {
+        workspaceId: 'enterprise/legacy',
+        displayName: '归档网关',
+        status: 'archived',
+        isDefault: false,
+        createdAtMs: 500,
+        updatedAtMs: 1800,
+        workloads: [],
+        target: null,
+        instances: [],
+        truncated: false,
+        testGatewayOriginConfigured: false,
+      },
+    ],
+  };
+  const overview = readClusterOverview(raw);
+  assert.equal(overview.defaultWorkspaceId, 'enterprise/main');
+  assert.equal(overview.workspaces.length, 2);
+  assert.deepEqual(clusterSummary(overview.workspaces), {
+    activeWorkspaces: 1,
+    archivedWorkspaces: 1,
+    recentInstances: 1,
+    staleInstances: 1,
+    activeWorkloads: 1,
+  });
+
+  for (const bad of [
+    null,
+    {},
+    { defaultWorkspaceId: '', workspaces: [] },
+    { ...raw, workspaces: [raw.workspaces[0], raw.workspaces[0]] },
+    { ...raw, workspaces: [{ ...raw.workspaces[0], testGatewayOriginConfigured: 'false' }] },
+    { ...raw, workspaces: [{ ...raw.workspaces[0], isDefault: false }] },
+    { ...raw, workspaces: [{ ...raw.workspaces[0], workloads: [{ ...raw.workspaces[0].workloads[0], workspaceId: 'other' }] }] },
+    { ...raw, workspaces: [{ ...raw.workspaces[0], workloads: [{ ...raw.workspaces[0].workloads[0], bindingGeneration: 0 }] }] },
+    { defaultWorkspaceId: 'enterprise/main', workspaces: [{ ...raw.workspaces[0], status: 'draining' }] },
+    { defaultWorkspaceId: 'enterprise/main', workspaces: [{ ...raw.workspaces[0], truncated: 'false' }] },
+  ]) {
+    assert.throws(() => readClusterOverview(bad), /RESPONSE_DATA_INVALID/);
+  }
+});
+
+test('cluster error mapping localizes known codes and falls back safely', () => {
+  assert.match(clusterErrorMessage('WORKSPACE_ALREADY_EXISTS', 'zh'), /已存在/);
+  assert.match(clusterErrorMessage('WORKSPACE_DEFAULT_PROTECTED', 'en'), /startup default workspace/);
+  assert.match(clusterErrorMessage('WORKLOAD_ALREADY_BOUND', 'zh'), /绑定/);
+  assert.match(clusterErrorMessage('UNKNOWN_INTERNAL_DETAIL', 'zh'), /操作失败/);
+  assert.match(clusterErrorMessage('UNKNOWN_INTERNAL_DETAIL', 'en'), /Operation failed/);
+});
+
+test('console transport injects X-HiRoute-Workspace only on workspace-scoped paths and resets on clear', async () => {
+  const store = new Map([['hiroute.console.session', 'a'.repeat(64)]]);
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.window = {
+    sessionStorage: {
+      getItem: key => store.get(key) ?? null,
+      setItem: (key, value) => { store.set(key, String(value)); },
+      removeItem: key => { store.delete(key); },
+    },
+    dispatchEvent() { return true; },
+  };
+  globalThis.fetch = async (url, init) => {
+    const headers = new Headers(init.headers);
+    seen.push({ url: String(url), workspace: headers.get('X-HiRoute-Workspace') });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    setActiveConsoleWorkspace('  dev/team  ');
+    assert.equal(getActiveConsoleWorkspace(), 'dev/team');
+    await consoleTransport.call('workspace_gateway_instances_read', {});
+    await consoleTransport.call('observation_read', {});
+    await consoleTransport.call('cluster_workspaces_read', {});
+    assert.deepEqual(seen, [
+      { url: '/api/console/v1/workspace/gateway-instances/read', workspace: 'dev/team' },
+      { url: '/api/console/v1/command/observation_read', workspace: 'dev/team' },
+      { url: '/api/console/v1/cluster/workspaces/read', workspace: null },
+    ]);
+    clearConsoleSession();
+    assert.equal(getActiveConsoleWorkspace(), null);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
   }
 });

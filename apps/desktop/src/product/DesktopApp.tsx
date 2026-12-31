@@ -10,7 +10,7 @@ import { nativeConnectionReadText } from '../native-connection';
 import { startupFailureText } from '../storage-recovery';
 import { randomId } from '../random-id.ts';
 import { hostCapabilities } from '../host/index.ts';
-import { logoutConsole } from '../host/console.ts';
+import { logoutConsole, setActiveConsoleWorkspace } from '../host/console.ts';
 import { HostNotices } from '../host/ConsoleUi';
 import type { DecisionIntent, OpenDecisionConnection } from '../features/decision-services/presentation';
 import type { DecisionService } from '../features/decision-services/types';
@@ -55,8 +55,9 @@ import {
 } from './home-projections';
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
-import { GatewayCluster } from '../features/GatewayClusterPage';
-import { canViewGatewayCluster } from '../features/gateway-cluster';
+import { ClusterOverviewPage, GatewayCluster, WorkspaceInstancesView } from '../features/GatewayClusterPage';
+import { ArchiveWorkspaceDialog, CreateWorkspaceDialog, WorkloadBindingsDialog } from '../features/ClusterDialogs';
+import { canViewGatewayCluster, readClusterOverview, type ClusterOverviewReply } from '../features/gateway-cluster';
 import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
 import { useDesktopHome } from './use-desktop-home';
@@ -168,6 +169,15 @@ export function DesktopApp() {
   const taskPager = useRef<WorkerTaskPager | null>(null);
   const taskReadGeneration = useRef(0);
   const [sessionIntent, setSessionIntent] = useState<SessionIntent>({ key: 'sessions/default' });
+  const clusterRead = useRef(0);
+  const [clusterMode, setClusterMode] = useState<'probing' | 'multi' | 'legacy'>('probing');
+  const [clusterOverview, setClusterOverview] = useState<ClusterOverviewReply | null>(null);
+  const [clusterLoading, setClusterLoading] = useState(false);
+  const [clusterError, setClusterError] = useState('');
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [workloadDialogWorkspaceId, setWorkloadDialogWorkspaceId] = useState<string | null>(null);
+  const [archiveDialogWorkspaceId, setArchiveDialogWorkspaceId] = useState<string | null>(null);
   const pollingGeneration = useRef(0);
   const supersededPendingKey = useRef<string | null>(null);
 
@@ -228,12 +238,197 @@ export function DesktopApp() {
   const showGatewayCluster = canViewGatewayCluster(
     home.desktopSnapshot?.service.daemon_role, host.host, mutationAllowed && !observationConnectionLost,
   );
-  if (showGatewayCluster) {
-    navigation.push({ id: 'cluster', label: text.pages.cluster, icon: 'activity' });
+  const multiWorkspaceCluster = clusterMode === 'multi'
+    && (showGatewayCluster || (management && testRefreshing && !observationConnectionLost));
+  const selectedWorkspace = selectedWorkspaceId
+    ? clusterOverview?.workspaces.find(ws => ws.workspaceId === selectedWorkspaceId) ?? null
+    : null;
+  const workspaceArchived = selectedWorkspace?.status === 'archived';
+  const effectiveMutationAllowed = mutationAllowed && !workspaceArchived;
+  const effectiveOnlineTest = showOnlineTest && !workspaceArchived;
+  const gatewayTestAvailable = effectiveOnlineTest && (clusterMode !== 'multi'
+    || selectedWorkspace?.testGatewayOriginConfigured === true);
+  const workspaceScopeKey = selectedWorkspaceId ?? 'default';
+
+  async function loadClusterOverview() {
+    const read = ++clusterRead.current;
+    setClusterLoading(true);
+    setClusterError('');
+    try {
+      const reply = readClusterOverview(await invoke<ClusterOverviewReply>('cluster_workspaces_read'));
+      if (read !== clusterRead.current) return;
+      setClusterOverview(reply);
+      setClusterMode('multi');
+    } catch (error) {
+      if (read !== clusterRead.current) return;
+      const code = safeDiagnosticCode(error, 'CLUSTER_WORKSPACES_UNAVAILABLE');
+      if (code === 'COMMAND_UNKNOWN' && clusterMode === 'probing') {
+        setClusterMode('legacy');
+      } else {
+        setClusterMode('multi');
+        setClusterError(code);
+      }
+    } finally {
+      if (read === clusterRead.current) setClusterLoading(false);
+    }
   }
-  if (showGatewayConfiguration) {
-    navigation.push({ id: 'gateway', label: text.pages.gateway, icon: 'plug' });
+
+  useEffect(() => {
+    if (!showGatewayCluster) {
+      // Keep the request scope while refresh temporarily disables cluster access.
+      if (testRefreshing && !observationConnectionLost) return;
+      clusterRead.current++;
+      setClusterLoading(false);
+      setCreateWorkspaceOpen(false);
+      setWorkloadDialogWorkspaceId(null);
+      setArchiveDialogWorkspaceId(null);
+      if (selectedWorkspaceId) {
+        resetWorkspace(null);
+        setPage('home');
+      }
+      return;
+    }
+    if (clusterMode === 'probing') {
+      void loadClusterOverview();
+    }
+  }, [showGatewayCluster, clusterMode, testRefreshing, observationConnectionLost, selectedWorkspaceId]);
+
+  useEffect(() => {
+    if (multiWorkspaceCluster && !selectedWorkspaceId && page === 'home') {
+      setPage('cluster');
+      setVisited(current => new Set([...current, 'cluster']));
+    }
+  }, [multiWorkspaceCluster, selectedWorkspaceId, page]);
+
+  async function enterWorkspace(workspaceId: string) {
+    setNotice('');
+    if (!await leaveTrial() || !await allowPageChange('cluster', true)) return;
+    resetWorkspace(workspaceId);
+    setPage('cluster');
+    void loadClusterOverview();
   }
+
+  function resetWorkspace(workspaceId: string | null) {
+    // Editor targets, pending operations and return callbacks belong to one workspace.
+    pollingGeneration.current++;
+    supersededPendingKey.current = null;
+    setOperation(null);
+    setOperationRecoveryPending(false);
+    setOperationError('');
+    setDismissedOperationId(null);
+    setOperationPresentation({ kind: 'background' });
+    setObserving(true);
+    setModelTab('general');
+    setModelIntent({ key: 'models/default' });
+    setRoutingIntent({ key: 'routing/default' });
+    setSessionIntent({ key: 'sessions/default' });
+    setDecisionIntent(null);
+    decisionReturn.current = null;
+    setDecisionDetour(false);
+    setReturningToRoute(false);
+    setVisited(new Set(workspaceId ? ['cluster'] : ['home', 'cluster']));
+    setActiveConsoleWorkspace(workspaceId);
+    setSelectedWorkspaceId(workspaceId);
+    home.invalidateCatalog();
+    void home.refreshAll();
+    setRefreshVersion(value => value + 1);
+  }
+
+  async function exitWorkspace() {
+    setNotice('');
+    if (!await leaveTrial() || !await allowPageChange('cluster', true)) return;
+    resetWorkspace(null);
+    setPage('cluster');
+    void loadClusterOverview();
+  }
+
+  const activeWorkspaces = (clusterOverview?.workspaces ?? []).filter(ws => ws.status === 'active');
+  const activeNavigation: HomeNavigationItem[] = multiWorkspaceCluster
+    ? selectedWorkspaceId
+      ? [
+          { id: 'cluster', label: language === 'zh' ? '节点实例' : 'Instances', icon: 'activity' },
+          { id: 'models', label: text.pages.models, icon: 'models' },
+          { id: 'routing', label: text.pages.routing, icon: 'route' },
+          { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
+          { id: 'gateway', label: language === 'zh' ? '采集配置' : 'Capture config', icon: 'plug' },
+        ]
+      : [
+          {
+            id: 'cluster',
+            label: language === 'zh' ? '集群管理' : 'Cluster management',
+            icon: 'activity',
+            badge: activeWorkspaces.length,
+          },
+        ]
+    : [
+        ...navigation,
+        ...(showGatewayCluster ? [{ id: 'cluster', label: text.pages.cluster, icon: 'activity' as const }] : []),
+        ...(showGatewayConfiguration ? [{ id: 'gateway', label: text.pages.gateway, icon: 'plug' as const }] : []),
+      ];
+
+  const backToCluster = language === 'zh' ? '返回集群管理' : 'Back to cluster';
+  const workspaceHeaderSlot = multiWorkspaceCluster && selectedWorkspace
+    ? <div className="sidebar-workspace-header">
+        <button type="button" className="sidebar-workspace-back" aria-label={backToCluster} title={backToCluster} onClick={() => void exitWorkspace()}>
+          <UiIcon name="arrowLeft" />
+          <span>{backToCluster}</span>
+        </button>
+        <div className="sidebar-workspace-card">
+          <strong title={selectedWorkspace.displayName}>{selectedWorkspace.displayName}</strong>
+          <div className="sidebar-workspace-card-meta">
+            <code className="mono" title={selectedWorkspace.workspaceId}>{selectedWorkspace.workspaceId}</code>
+            <span className={`badge ${selectedWorkspace.status === 'archived' ? '' : 'good'}`}>
+              {selectedWorkspace.status === 'archived'
+                ? (language === 'zh' ? '已归档' : 'Archived')
+                : (language === 'zh' ? '活跃' : 'Active')}
+            </span>
+          </div>
+        </div>
+      </div>
+    : undefined;
+
+  const workspaceAfterNavSlot = multiWorkspaceCluster
+    ? selectedWorkspace
+      ? <div className="sidebar-cluster-section">
+          <button
+            type="button"
+            className="sidebar-ws-shortcut"
+            onClick={() => setWorkloadDialogWorkspaceId(selectedWorkspace.workspaceId)}
+          >
+            <span>{language === 'zh' ? '工作负载 SA 绑定' : 'Workload SA bindings'}</span>
+            <span className="muted">{selectedWorkspace.workloads.length}</span>
+          </button>
+          {selectedWorkspace.status === 'active' && !selectedWorkspace.isDefault && mutationAllowed && (
+            <button
+              type="button"
+              className="sidebar-ws-shortcut sidebar-ws-danger"
+              onClick={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
+            >
+              <span>{language === 'zh' ? '归档此工作区…' : 'Archive workspace…'}</span>
+            </button>
+          )}
+        </div>
+      : activeWorkspaces.length > 0
+        ? <div className="sidebar-cluster-section">
+            <div className="sidebar-cluster-section-title">{language === 'zh' ? '活跃工作区' : 'Active workspaces'}</div>
+            {activeWorkspaces.map(ws => {
+              const online = ws.instances.filter(i => i.contact === 'recent').length;
+              return (
+                <button
+                  key={ws.workspaceId}
+                  type="button"
+                  className="sidebar-ws-shortcut"
+                  title={`${ws.displayName} (${ws.workspaceId})`}
+                  onClick={() => void enterWorkspace(ws.workspaceId)}
+                >
+                  <span>{ws.displayName}</span>
+                  <span className="muted">{online > 0 ? `${online}` : '0'}</span>
+                </button>
+              );
+            })}
+          </div>
+        : undefined
+    : undefined;
 
   useEffect(() => {
     const refresh = () => {
@@ -434,7 +629,7 @@ export function DesktopApp() {
   }, [page, showGatewayCluster, home.reads.service.status]);
 
   async function navigate(id: string) {
-    if (!navigation.some(item => item.id === id)) return;
+    if (!activeNavigation.some(item => item.id === id)) return;
     setNotice('');
     if (!await leaveTrial()) return;
     await openPageSafely(id as Page);
@@ -836,12 +1031,14 @@ export function DesktopApp() {
       </header>}
       <HomeNavigation
         language={language}
-        items={navigation}
+        items={activeNavigation}
         current={page}
         routingAttention={trustSuggestions.plans.length > 0}
         serviceLabel={navigationLabel}
         serviceReady={servicePresentation.state === 'ready'}
         serviceCheckFailed={servicePresentation.checkFailed}
+        headerSlot={workspaceHeaderSlot}
+        afterNavSlot={workspaceAfterNavSlot}
         onRetryService={() => void home.refreshDesktop()}
         onNavigate={id => void navigate(id)}
         onOpenSettings={() => void openSettings()}
@@ -850,6 +1047,14 @@ export function DesktopApp() {
       />
       <main className="main">
         <HostNotices language={language} />
+        {workspaceArchived && page !== 'settings' && (
+          <div className="callout warn cluster-readonly-banner" role="status">
+            <UiIcon name="info" />
+            <span>{language === 'zh'
+              ? '此工作区已归档，配置、会话与审计记录仅供查看。'
+              : 'This workspace is archived. Configuration, sessions, and audit records are read-only.'}</span>
+          </div>
+        )}
         {notice && <div className="toast-stack" aria-live="polite"><div className="toast" role="status"><UiIcon name="info" /><span>{notice}</span></div></div>}
         {upgradePhaseText && <div className="callout" role="status" aria-live="polite"><UiIcon name="info" /><div><strong>{upgradePhaseText}</strong><p>{language === 'zh' ? '请等待升级完成；请保留原数据与完整安装包。' : 'Wait for the upgrade to finish. Keep the original data and complete installation package.'}</p></div></div>}
         <NativeConnectionRecovery status={home.desktopSnapshot?.native_connection} language={language} serviceResponsive={home.reads.service.status === 'ready'} onRefresh={home.refreshDesktop} onRecovered={async () => {
@@ -918,16 +1123,16 @@ export function DesktopApp() {
           /></div>
         {trialIntent && trialModelsOpen && page === 'models' && <div className="trial-model-return" role="status"><span>{language === 'zh' ? '试用设置已保留，添加模型后可返回继续。' : 'Your trial setup is retained. Return after adding a model.'}</span><button type="button" className="btn" onClick={() => void returnToTrial()}>{language === 'zh' ? '返回试用' : 'Back to trial'}</button></div>}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'general'}><ModelManagementPage
-            key={modelIntent.key}
+            key={`${workspaceScopeKey}/${modelIntent.key}`}
             language={language}
             workstationModelTools={!workspaceConsole}
             active={!trialOpen && page === 'models' && modelTab === 'general'}
             tabs={<>{modelTabs}{decisionDetour && <div className="decision-detour" role="note"><button type="button" className="btn" onClick={() => void switchModelTab('decisions')}><UiIcon name="arrowLeft" />{language === 'zh' ? '返回决策模型 — 草稿已保留' : 'Back to decision model — draft retained'}</button></div>}</>}
-            trustedAuthority={mutationAllowed}
+            trustedAuthority={effectiveMutationAllowed}
             refreshVersion={refreshVersion}
             initialSourceId={modelIntent.sourceId}
             initialModelRef={modelIntent.modelRef}
-            onlineTest={showOnlineTest}
+            onlineTest={effectiveOnlineTest}
             startAdding={modelIntent.startAdding}
             startScanning={modelIntent.startScanning}
             notice={modelIntent.notice}
@@ -939,14 +1144,15 @@ export function DesktopApp() {
             onOpenPlan={openModelPlan}
             onCreatePlan={request => void showRouting({ key: `routing/${randomId()}`, plan: request.plan, initialModelRoute: request, initialView: 'configuration' })}
           /></div>}
-        {management && !trialOpen && page === 'models' && modelTab === 'mappings' && <RouteMappings onlineTest={showOnlineTest}
+        {management && !trialOpen && page === 'models' && modelTab === 'mappings' && <RouteMappings key={`${workspaceScopeKey}/mappings`} onlineTest={gatewayTestAvailable}
           tabs={modelTabs} language={language} plans={home.desktopSnapshot!.catalog.plans} drafts={home.desktopSnapshot!.catalog.drafts}
-          catalogError={!!home.desktopSnapshot?.catalog_error} mutable={mutationAllowed}
+          catalogError={!!home.desktopSnapshot?.catalog_error} mutable={effectiveMutationAllowed}
           onRefresh={async () => { await home.refreshDesktop(); }} onOpenPlan={openModelPlan} onOpenModel={openMappedModel} />}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'decisions'}><DecisionServicesPage
+          key={`${workspaceScopeKey}/decisions`}
           language={language} active={!trialOpen && page === 'models' && modelTab === 'decisions'}
           workstationModelTools={!workspaceConsole}
-          mutable={mutationAllowed}
+          mutable={effectiveMutationAllowed}
           tabs={modelTabs} intent={decisionIntent}
           plans={home.desktopSnapshot?.catalog.plans} drafts={home.desktopSnapshot?.catalog.drafts}
           onChanged={() => void home.refreshDesktop()}
@@ -956,12 +1162,12 @@ export function DesktopApp() {
           sourceRefreshKey={sourceRefreshKey} onManageSource={sourceId => void manageDecisionSource(sourceId)}
         /></div>}
         {visited.has('routing') && <div hidden={trialOpen || page !== 'routing'}><RoutingPage
-            key={routingIntent.key}
+            key={`${workspaceScopeKey}/${routingIntent.key}`}
             language={language}
             active={!trialOpen && page === 'routing'}
             refreshVersion={refreshVersion}
             snapshot={home.desktopSnapshot}
-            mutationAllowed={mutationAllowed}
+            mutationAllowed={effectiveMutationAllowed}
             operation={operation}
             loading={home.reads.plans.status === 'loading'}
             busy={refreshing}
@@ -1017,7 +1223,7 @@ export function DesktopApp() {
           ? <ProductPage title={text.pages.sessions}><p className="oc-meta" role="status">{nativeConnectionReadText('TRUSTED_AUTHORITY_UNAVAILABLE', language)}</p></ProductPage>
           : <Sessions
             management={management}
-            key={sessionIntent.key}
+            key={`${workspaceScopeKey}/${sessionIntent.key}`}
             active={!trialOpen && page === 'sessions'}
             initialSession={sessionIntent.sessionId ?? null}
             initialRequest={sessionIntent.requestId ?? null}
@@ -1027,13 +1233,39 @@ export function DesktopApp() {
             onOpenAgents={() => void openPageSafely('agents')}
           />}</div>}
         {!trialOpen && page === 'cluster' && <div>{showGatewayCluster
-          ? <GatewayCluster title={text.pages.cluster} language={language} />
+          ? multiWorkspaceCluster
+            ? selectedWorkspace
+              ? <WorkspaceInstancesView
+                  key={selectedWorkspace.workspaceId}
+                  workspace={selectedWorkspace}
+                  loading={clusterLoading}
+                  error={clusterError}
+                  language={language}
+                  mutable={mutationAllowed}
+                  onRefresh={() => void loadClusterOverview()}
+                  onManageWorkloads={() => setWorkloadDialogWorkspaceId(selectedWorkspace.workspaceId)}
+                  onArchive={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
+                  onRenamed={() => void loadClusterOverview()}
+                />
+              : <ClusterOverviewPage
+                  language={language}
+                  overview={clusterOverview}
+                  loading={clusterLoading}
+                  error={clusterError}
+                  mutable={mutationAllowed}
+                  onRefresh={() => void loadClusterOverview()}
+                  onOpenCreate={() => setCreateWorkspaceOpen(true)}
+                  onEnterWorkspace={wsId => void enterWorkspace(wsId)}
+                  onManageWorkloads={ws => setWorkloadDialogWorkspaceId(ws.workspaceId)}
+                  onArchiveWorkspace={ws => setArchiveDialogWorkspaceId(ws.workspaceId)}
+                />
+            : <GatewayCluster title={text.pages.cluster} language={language} />
           : <p role="status">{text.checkingRole}</p>}
         </div>}
         {!trialOpen && page === 'gateway' && <div>
-          <ProductPage title={text.pages.gateway} className="settings-page">
+          <ProductPage title={multiWorkspaceCluster ? (language === 'zh' ? '采集配置' : 'Capture config') : text.pages.gateway} className="settings-page">
             <div className="settings-wrap">{showGatewayConfiguration
-              ? <WorkspaceContentCaptureSettings language={language} />
+              ? <WorkspaceContentCaptureSettings key={workspaceScopeKey} language={language} readOnly={workspaceArchived} />
               : <p role="status">{servicePresentation.checkFailed ? navigationLabel : text.checkingRole}</p>}
             </div>
           </ProductPage>
@@ -1074,5 +1306,44 @@ export function DesktopApp() {
       </main>
     </div>
     <WebConfirmationHost />
+    {multiWorkspaceCluster && <>
+      <CreateWorkspaceDialog
+        open={createWorkspaceOpen}
+        language={language}
+        onClose={() => setCreateWorkspaceOpen(false)}
+        onCreated={wsId => {
+          setCreateWorkspaceOpen(false);
+          setNotice(language === 'zh' ? `已创建工作区 ${wsId}` : `Workspace created: ${wsId}`);
+          void loadClusterOverview();
+        }}
+      />
+      <WorkloadBindingsDialog
+        key={`bind/${workloadDialogWorkspaceId}`}
+        workspace={workloadDialogWorkspaceId
+          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === workloadDialogWorkspaceId) ?? null
+          : null}
+        language={language}
+        mutable={mutationAllowed}
+        onClose={() => setWorkloadDialogWorkspaceId(null)}
+        onChanged={() => void loadClusterOverview()}
+      />
+      <ArchiveWorkspaceDialog
+        key={`archive/${archiveDialogWorkspaceId}`}
+        workspace={archiveDialogWorkspaceId
+          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === archiveDialogWorkspaceId) ?? null
+          : null}
+        language={language}
+        onClose={() => setArchiveDialogWorkspaceId(null)}
+        onArchived={() => {
+          if (selectedWorkspaceId === archiveDialogWorkspaceId) {
+            resetWorkspace(null);
+            setPage('cluster');
+          }
+          setArchiveDialogWorkspaceId(null);
+          setNotice(language === 'zh' ? '工作区已归档，已解除全部服务账号绑定。' : 'Workspace archived and workload SAs unbound.');
+          void loadClusterOverview();
+        }}
+      />
+    </>}
   </PresentationRoot>;
 }

@@ -34,9 +34,24 @@ a deployer command.
 
 Management caches only successful, fully validated TokenReview identities. Each
 entry is keyed by a length-framed SHA-256 digest of the opaque token, audience,
-allowed namespace/ServiceAccount and declared Pod namespace, account, name and
-UID. Process epochs remain inputs to the PG admission fences. A cache
-hit still requires the RPC deadline to be live. Failures are never cached.
+allowed namespace/ServiceAccount, bound `workspace_id`, `binding_generation`, and
+declared Pod namespace, account, name and UID. Process epochs remain inputs to
+the PG admission fences. A cache hit still requires the RPC deadline to be live.
+Failures are never cached.
+
+In multi-workspace deployments, Management resolves `(namespace, service_account)`
+against PostgreSQL (`enterprise_workspaces` and `enterprise_workspace_workloads`,
+with the startup `workspace` and default `(gateway_namespace, gateway_service_account)`
+backfilled automatically). Each active `(namespace, service_account)` maps to at
+most one `active` workspace. Unbinding, rebinding, or archiving increments
+`binding_generation` and invalidates the local workload binding cache; because
+`binding_generation` is encoded into both TokenReview `CacheKey` and Tier 2
+`DirectGrantKey`, revocation takes effect immediately even when positive caching
+is enabled. `SyncConfig`, `ReportUsageBatch`, `Tier2`, and `UpstreamWireCapture`
+each enforce that caller requests and usage records match the bound `workspace_id`
+and refuse `archived` workspaces. Background observation retention, shared
+deletion, and retired quota cleanup iterate across all `active` workspaces with
+per-workspace error isolation.
 The fixed lifetime starts when the review begins and never slides on use;
 unverified JWT claims, including `exp`, do not participate.
 
@@ -124,7 +139,8 @@ JSON object requires every field below; all filesystem paths must be absolute:
 | `tls_reload_interval_ms` | Positive certificate polling interval |
 | `kube_api_server` | Explicit HTTPS Kubernetes API origin |
 | `kube_ca_file`, `kube_bearer_token_file` | Mounted cluster CA and management SA token |
-| `gateway_namespace`, `gateway_service_account` | One allowed Gateway workload scope |
+| `gateway_namespace`, `gateway_service_account` | Default Gateway workload scope auto-registered for the startup workspace |
+| `test_gateway_origins` | Optional map of `{workspace_id: origin}` used by Console online Gateway route tests |
 | `token_review_timeout_ms`, `token_review_concurrency` | Positive review deadline/capacity |
 | `token_review_cache.positive_ttl_ms` | API-verified positive identity lifetime, 0–60000 ms, default 15000; zero disables decision reuse |
 | `token_review_cache.capacity` | Positive identity entries, 1–65536, default 1024 |

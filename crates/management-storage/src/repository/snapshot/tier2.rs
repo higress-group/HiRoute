@@ -9,10 +9,11 @@ use hiroute_observation::DigestAuthority;
 use std::collections::{BTreeMap, VecDeque};
 use zeroize::Zeroizing;
 
-const AUTHORITY_CACHE_CAPACITY: usize = 64;
+const AUTHORITY_CACHE_CAPACITY: usize = 256;
 
-#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct AuthorityCacheKey {
+    workspace_id: String,
     control_epoch: String,
     bundle_revision: u64,
     bundle_sha256: [u8; 32],
@@ -21,6 +22,7 @@ struct AuthorityCacheKey {
 fn cache_key(version: &BundleVersion) -> Option<AuthorityCacheKey> {
     let bundle_sha256 = <[u8; 32]>::try_from(version.bundle_sha256.as_slice()).ok()?;
     Some(AuthorityCacheKey {
+        workspace_id: version.workspace_id.clone(),
         control_epoch: version.control_epoch.clone(),
         bundle_revision: version.bundle_revision,
         bundle_sha256,
@@ -283,5 +285,36 @@ impl PgGatewaySnapshots {
             tx.commit().await.map_err(database)?;
             Ok((content_enabled, upstream_enabled, Some(authority)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authority_cache_key_isolates_workspaces_with_identical_epoch_and_digest() {
+        let a = BundleVersion {
+            workspace_id: "enterprise/dev".into(),
+            control_epoch: "epoch-1".into(),
+            bundle_revision: 1,
+            bundle_sha256: vec![9; 32],
+        };
+        let mut b = a.clone();
+        b.workspace_id = "enterprise/support".into();
+        let key_a = cache_key(&a).unwrap();
+        let key_b = cache_key(&b).unwrap();
+        assert_ne!(key_a, key_b);
+        let mut cache = AuthorityCache::default();
+        cache.insert(
+            key_a.clone(),
+            CachedAuthority {
+                content_enabled: false,
+                upstream_enabled: false,
+                authority: None,
+            },
+        );
+        assert!(cache.lookup(&key_a, true, false).is_some());
+        assert!(cache.lookup(&key_b, true, false).is_none());
     }
 }

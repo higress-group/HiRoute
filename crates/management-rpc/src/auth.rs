@@ -21,16 +21,47 @@ pub(crate) fn stamp_arrival<B>(mut req: http::Request<B>) -> http::Request<B> {
     req
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthorizedWorkload {
+    pub workspace_id: String,
+    pub binding_generation: u64,
+}
+
+/// Dynamic resolution of a Kubernetes ServiceAccount to an active Workspace and
+/// monotonic binding generation. Unbound or archived workspaces must return
+/// `Status::permission_denied`.
+#[tonic::async_trait]
+pub trait WorkloadAuthorizer: Send + Sync + 'static {
+    async fn resolve_workload(
+        &self,
+        namespace: &str,
+        service_account: &str,
+    ) -> Result<AuthorizedWorkload, Status>;
+}
+
+enum AuthPolicy {
+    Static(AllowedServiceAccount),
+    Dynamic(Arc<dyn WorkloadAuthorizer>),
+}
+
 #[derive(Clone)]
 pub struct AuthBoundary(Arc<Config>);
 
 struct Config {
     reviewer: KubeTokenReviewer,
-    allowed: AllowedServiceAccount,
+    policy: AuthPolicy,
     timeout: Duration,
     capacity: usize,
     permits: Semaphore,
     flights: Flights,
+}
+
+fn valid_account_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
 }
 
 impl AuthBoundary {
@@ -50,12 +81,7 @@ impl AuthBoundary {
         }
         if [&allowed.namespace, &allowed.service_account]
             .into_iter()
-            .any(|s| {
-                s.is_empty()
-                    || !s.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')
-                    })
-            })
+            .any(|s| !valid_account_name(s))
         {
             return Err(io::Error::other(
                 "invalid allowed Gateway namespace or service account",
@@ -63,7 +89,31 @@ impl AuthBoundary {
         }
         Ok(Self(Arc::new(Config {
             reviewer,
-            allowed,
+            policy: AuthPolicy::Static(allowed),
+            timeout,
+            capacity: max_in_flight,
+            permits: Semaphore::new(max_in_flight),
+            flights: Flights::default(),
+        })))
+    }
+
+    pub fn new_dynamic(
+        reviewer: KubeTokenReviewer,
+        authorizer: Arc<dyn WorkloadAuthorizer>,
+        timeout: Duration,
+        max_in_flight: usize,
+    ) -> io::Result<Self> {
+        if timeout.is_zero()
+            || Instant::now().checked_add(timeout).is_none()
+            || !(1..=Semaphore::MAX_PERMITS).contains(&max_in_flight)
+        {
+            return Err(io::Error::other(
+                "invalid TokenReview timeout or concurrency",
+            ));
+        }
+        Ok(Self(Arc::new(Config {
+            reviewer,
+            policy: AuthPolicy::Dynamic(authorizer),
             timeout,
             capacity: max_in_flight,
             permits: Semaphore::new(max_in_flight),
@@ -86,9 +136,56 @@ impl AuthBoundary {
         if Instant::now() >= deadline {
             return Err(review_timeout());
         }
+        let (allowed, bound_workspace, binding_generation) = match &self.0.policy {
+            AuthPolicy::Static(allowed) => (allowed.clone(), None, 0),
+            AuthPolicy::Dynamic(authorizer) => {
+                let claimed_instance =
+                    claimed.ok_or_else(|| Status::unauthenticated("workload identity required"))?;
+                if !valid_account_name(&claimed_instance.namespace)
+                    || !valid_account_name(&claimed_instance.service_account)
+                {
+                    return Err(Status::permission_denied(
+                        "Gateway service account rejected",
+                    ));
+                }
+                let authorized = timeout_at(
+                    deadline,
+                    authorizer.resolve_workload(
+                        &claimed_instance.namespace,
+                        &claimed_instance.service_account,
+                    ),
+                )
+                .await
+                .map_err(|_| review_timeout())??;
+                if Instant::now() >= deadline {
+                    return Err(review_timeout());
+                }
+                if authorized.workspace_id.is_empty() || authorized.binding_generation == 0 {
+                    return Err(Status::permission_denied(
+                        "Gateway workload binding is invalid",
+                    ));
+                }
+                (
+                    AllowedServiceAccount {
+                        namespace: claimed_instance.namespace.clone(),
+                        service_account: claimed_instance.service_account.clone(),
+                    },
+                    Some(authorized.workspace_id),
+                    authorized.binding_generation,
+                )
+            }
+        };
         let reviewer = &self.0.reviewer;
-        let key = reviewer.decision_key(token, &self.0.allowed, claimed)?;
-        let review = reviewer.authenticate(token, &self.0.allowed, claimed, key, deadline);
+        let key = reviewer.decision_key(token, &allowed, binding_generation, claimed)?;
+        let review = reviewer.authenticate(
+            token,
+            &allowed,
+            bound_workspace.as_deref(),
+            binding_generation,
+            claimed,
+            key,
+            deadline,
+        );
         bounded_review(
             &self.0.permits,
             deadline,

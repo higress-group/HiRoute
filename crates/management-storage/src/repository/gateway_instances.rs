@@ -9,14 +9,14 @@ const MAX_INSTANCES: usize = 100;
 // Display threshold only. Never retire a session or infer readiness from it.
 const CONTACT_WINDOW_MS: u64 = 60_000;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayInstances {
     instances: Vec<Observation>,
     truncated: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Observation {
     instance: String,
@@ -29,7 +29,7 @@ struct Observation {
     contact: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Version {
     control_epoch: String,

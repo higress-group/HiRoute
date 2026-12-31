@@ -105,24 +105,25 @@ struct Entry {
 }
 #[derive(Default)]
 pub(super) struct Contexts {
-    entries: Mutex<BTreeMap<(String, String), Entry>>,
+    entries: Mutex<BTreeMap<(String, String, String), Entry>>,
 }
 impl Contexts {
     pub fn acquire(
         &self,
         session: &str,
         context: &str,
+        workspace: &str,
         client: Client,
         authority: Arc<dyn HostAuthority>,
         diagnostics: DiagnosticHandle,
     ) -> Result<Arc<Context>, AuthError> {
         let mut entries = self.entries.lock().map_err(|_| AuthError::Unavailable)?;
-        let key = (session.to_owned(), context.to_owned());
+        let key = (session.to_owned(), context.to_owned(), workspace.to_owned());
         if let Some(entry) = entries.get_mut(&key) {
             entry.last = Instant::now();
             return Ok(entry.context.clone());
         }
-        if entries.len() >= 32 || entries.keys().filter(|(s, _)| s == session).count() >= 8 {
+        if entries.len() >= 64 || entries.keys().filter(|(s, _, _)| s == session).count() >= 16 {
             return Err(AuthError::Capacity);
         }
         let value = Arc::new(Context::new(
@@ -264,6 +265,7 @@ mod tests {
             .acquire(
                 &identity.id,
                 "1234567890abcdef",
+                "default",
                 client(),
                 authority.clone(),
                 DiagnosticHandle::noop(),
@@ -273,11 +275,23 @@ mod tests {
             .acquire(
                 &identity.id,
                 "abcdef1234567890",
+                "default",
                 client(),
                 authority.clone(),
                 DiagnosticHandle::noop(),
             )
             .unwrap();
+        let other_ws = contexts
+            .acquire(
+                &identity.id,
+                "1234567890abcdef",
+                "ws-secondary",
+                client(),
+                authority.clone(),
+                DiagnosticHandle::noop(),
+            )
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old, &other_ws));
         old.session
             .lock()
             .await
@@ -311,7 +325,7 @@ mod tests {
             .entries
             .lock()
             .unwrap()
-            .get_mut(&(identity.id.clone(), old.id.clone()))
+            .get_mut(&(identity.id.clone(), old.id.clone(), "default".into()))
             .unwrap()
             .last = Instant::now() - Duration::from_secs(1801);
         let expired = contexts.retire(&auth, false);

@@ -39,6 +39,8 @@ impl Replica {
             service_account: instance.service_account.clone(),
             pod_name: instance.pod_name.clone(),
             pod_uid: instance.pod_uid.clone(),
+            workspace_id: None,
+            binding_generation: 0,
         };
         let service = ManagementSync::open_with_clock(
             repository,

@@ -5,7 +5,7 @@ mod inputs;
 mod refresh;
 
 use hiroute_control_protocol::v1::{self, SyncConfigRequest, SyncConfigResponse};
-use hiroute_domain::{PortError, PortErrorCode, PortResult};
+use hiroute_domain::{PortError, PortErrorCode, PortResult, WorkspaceId};
 use hiroute_gateway::server::remote::bundle::{BundleClock, SystemBundleClock};
 use hiroute_integrations::TrustedReleaseCatalog;
 use hiroute_management_rpc::WorkloadIdentity;
@@ -17,7 +17,8 @@ use hiroute_management_storage::{
     },
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
 use tonic::Status;
@@ -55,6 +56,7 @@ pub struct ManagementSync {
     catalog: Arc<TrustedReleaseCatalog>,
     clock: Arc<dyn BundleClock>,
     policy: GatewaySyncPolicy,
+    initialized_workspaces: Arc<RwLock<HashSet<WorkspaceId>>>,
     #[cfg(test)]
     pub(crate) refresh_checkpoint: Option<Arc<dyn Fn(refresh::RefreshCheckpoint) + Send + Sync>>,
 }
@@ -94,14 +96,45 @@ impl ManagementSync {
         policy.validate()?;
         let store = PgGatewaySnapshots::open(repository, key)?;
         store.initialize_workspace()?;
+        let mut initialized = HashSet::new();
+        initialized.insert(store.workspace().clone());
         Ok(Self {
             store,
             catalog,
             clock,
             policy,
+            initialized_workspaces: Arc::new(RwLock::new(initialized)),
             #[cfg(test)]
             refresh_checkpoint: None,
         })
+    }
+
+    /// Return a workspace-scoped view sharing the underlying database pool,
+    /// protection key, release catalog, clock, policy, and snapshot caches.
+    pub fn for_workspace(&self, workspace: WorkspaceId) -> Self {
+        Self {
+            store: self.store.for_workspace(workspace),
+            catalog: Arc::clone(&self.catalog),
+            clock: Arc::clone(&self.clock),
+            policy: self.policy.clone(),
+            initialized_workspaces: Arc::clone(&self.initialized_workspaces),
+            #[cfg(test)]
+            refresh_checkpoint: self.refresh_checkpoint.clone(),
+        }
+    }
+
+    fn ensure_workspace_initialized(&self) -> PortResult<()> {
+        let workspace = self.store.workspace();
+        if let Ok(set) = self.initialized_workspaces.read()
+            && set.contains(workspace)
+        {
+            return Ok(());
+        }
+        self.store.initialize_workspace()?;
+        if let Ok(mut set) = self.initialized_workspaces.write() {
+            set.insert(workspace.clone());
+        }
+        Ok(())
     }
 
     pub fn snapshots(&self) -> &PgGatewaySnapshots {
@@ -169,18 +202,43 @@ impl ManagementSync {
             report_sync_failure("identity", &invalid("snapshot.instance.missing"));
             Status::invalid_argument("missing process identity")
         })?;
-        if caller.namespace != instance.namespace
-            || caller.service_account != instance.service_account
-            || caller.pod_name != instance.pod_name
-            || caller.pod_uid != instance.pod_uid
-            || request.workspace_id != self.store.workspace().as_str()
-        {
-            report_sync_failure(
-                "identity",
-                &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
-            );
-            return Err(Status::permission_denied("workload/workspace mismatch"));
-        }
+        let target = if let Some(bound_workspace) = &caller.workspace_id {
+            if caller.namespace != instance.namespace
+                || caller.service_account != instance.service_account
+                || caller.pod_name != instance.pod_name
+                || caller.pod_uid != instance.pod_uid
+                || request.workspace_id != *bound_workspace
+            {
+                report_sync_failure(
+                    "identity",
+                    &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
+                );
+                return Err(Status::permission_denied("workload/workspace mismatch"));
+            }
+            if bound_workspace == self.store.workspace().as_str() {
+                self.clone()
+            } else {
+                let workspace = WorkspaceId::parse(bound_workspace.clone()).map_err(|_| {
+                    report_sync_failure("identity", &invalid("snapshot.workspace.invalid"));
+                    Status::invalid_argument("invalid workspace_id")
+                })?;
+                self.for_workspace(workspace)
+            }
+        } else {
+            if caller.namespace != instance.namespace
+                || caller.service_account != instance.service_account
+                || caller.pod_name != instance.pod_name
+                || caller.pod_uid != instance.pod_uid
+                || request.workspace_id != self.store.workspace().as_str()
+            {
+                report_sync_failure(
+                    "identity",
+                    &failure(PortErrorCode::PermissionDenied, "snapshot.instance.scope"),
+                );
+                return Err(Status::permission_denied("workload/workspace mismatch"));
+            }
+            self.clone()
+        };
         // Leave headroom in the Gateway's five-second RPC timeout. Never hold a
         // blocking worker or a database transaction across the backoff.
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -188,10 +246,13 @@ impl ManagementSync {
         let mut retries = 0;
         let request = Arc::new(request);
         loop {
-            let service = self.clone();
+            let service = target.clone();
             let request = request.clone();
             let pod_uid = caller.pod_uid.clone();
             let result = tokio::task::spawn_blocking(move || {
+                service
+                    .ensure_workspace_initialized()
+                    .map_err(|error| ("initialize", error))?;
                 let result = service.sync_attempt(&request, &pod_uid);
                 #[cfg(test)]
                 if matches!(&result, Err((_, error)) if writer_pending(error)) {

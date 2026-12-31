@@ -9,6 +9,7 @@ pub(super) mod announce;
 mod capacity;
 mod content;
 mod coverage;
+mod legacy_registration;
 mod publish;
 mod receipt;
 pub(super) mod receive;
@@ -277,6 +278,25 @@ impl PgTier2Store {
         store.managed_capture = true;
         Ok(store)
     }
+    /// Construct a workspace-bound Tier 2 store using an already-resolved active
+    /// control epoch and shared PG pool without an additional blocking roundtrip.
+    pub fn new_managed_with_epoch(
+        pool: PgPool,
+        snapshots: PgGatewaySnapshots,
+        epoch: String,
+    ) -> Result<Self, Error> {
+        if epoch.is_empty() || epoch.len() > 256 {
+            return Err(Error::InvalidQuery);
+        }
+        Ok(Self {
+            pool,
+            workspace: snapshots.workspace().clone(),
+            snapshots,
+            epoch,
+            content_enabled: true,
+            managed_capture: true,
+        })
+    }
     pub fn workspace(&self) -> &WorkspaceId {
         &self.workspace
     }
@@ -300,10 +320,14 @@ impl PgTier2Store {
     }
 }
 
-pub(crate) async fn install(tx: &deadpool_postgres::Transaction<'_>) -> Result<(), PgError> {
+pub(crate) async fn install(
+    tx: &deadpool_postgres::Transaction<'_>,
+    schema: &str,
+) -> Result<(), PgError> {
     tx.batch_execute(include_str!("schema.sql"))
         .await
-        .map_err(PgError::database)
+        .map_err(PgError::database)?;
+    legacy_registration::install(tx, schema).await
 }
 
 /// Invoked in the original deletion/retention transaction; a staged body must

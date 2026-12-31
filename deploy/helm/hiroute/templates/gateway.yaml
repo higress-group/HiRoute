@@ -1,52 +1,82 @@
 {{- $phase := .Values.phase | default "database" -}}
 {{- if has $phase (list "gateway" "serving") }}
 {{- $contentSecret := include "hiroute.redisContentSecret" . }}
+{{- $entries := .Values.gateways | default list -}}
+{{- $multi := gt (len $entries) 0 -}}
+{{- if not $multi -}}
+  {{- $entries = list (dict "name" "" "workspace" .Values.workspace) -}}
+{{- end -}}
+{{- range $idx, $entry := $entries }}
+{{- if gt $idx 0 }}
+---
+{{- end }}
+{{- $resName := ternary (printf "hiroute-gateway-%s" $entry.name) "hiroute-gateway" $multi -}}
+{{- $saName := ternary ($entry.serviceAccount | default $resName) "hiroute-gateway" $multi -}}
+{{- $image := $entry.image | default $.Values.gateway.image -}}
+{{- $pullPolicy := $entry.imagePullPolicy | default $.Values.gateway.imagePullPolicy -}}
+{{- $replicas := $entry.replicas | default ($.Values.gateway.replicas | default 2) -}}
+{{- $resources := $entry.resources | default $.Values.gateway.resources -}}
+{{- $entryRedis := $entry.redis | default dict -}}
+{{- $redisUser := $entryRedis.username | default $.Values.redis.username -}}
+{{- $redisSecret := $entryRedis.existingSecret | default $.Values.redis.existingSecret -}}
+{{- $defaultTraffic := ternary "accepted" "closed" (eq $phase "serving") -}}
+{{- $traffic := $entry.traffic | default $defaultTraffic -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: hiroute-gateway
-  namespace: {{ .Release.Namespace | quote }}
+  name: {{ $saName }}
+  namespace: {{ $.Release.Namespace | quote }}
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: hiroute-gateway
-  namespace: {{ .Release.Namespace | quote }}
+  name: {{ $resName }}
+  namespace: {{ $.Release.Namespace | quote }}
 spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: hiroute-gateway
-    hiroute.io/traffic: {{ ternary "accepted" "closed" (eq $phase "serving") }}
+    {{- if $multi }}
+    app.kubernetes.io/instance: {{ $resName }}
+    {{- end }}
+    hiroute.io/traffic: {{ $traffic }}
   ports:
     - {name: http, port: 8317, targetPort: http}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: hiroute-gateway
-  namespace: {{ .Release.Namespace | quote }}
+  name: {{ $resName }}
+  namespace: {{ $.Release.Namespace | quote }}
 spec:
   {{- /* A paused Management cannot refresh Gateway leases. Keep the configured count for resume. */}}
-  replicas: {{ ternary 0 (.Values.gateway.replicas | default 2) .Values.management.paused }}
+  replicas: {{ ternary 0 $replicas $.Values.management.paused }}
   strategy: {type: RollingUpdate}
   selector:
     matchLabels:
       app.kubernetes.io/name: hiroute-gateway
+      {{- if $multi }}
+      app.kubernetes.io/instance: {{ $resName }}
+      {{- end }}
   template:
     metadata:
       labels:
         app.kubernetes.io/name: hiroute-gateway
-        {{- if eq $phase "serving" }}
+        {{- if $multi }}
+        app.kubernetes.io/instance: {{ $resName }}
+        hiroute.io/gateway: {{ $entry.name }}
+        {{- end }}
+        {{- if eq $traffic "accepted" }}
         hiroute.io/traffic: accepted
         {{- end }}
     spec:
-      serviceAccountName: hiroute-gateway
+      serviceAccountName: {{ $saName }}
       automountServiceAccountToken: false
       securityContext:
-        {{- include "hiroute.appPodSecurity" . | nindent 8 }}
+        {{- include "hiroute.appPodSecurity" $ | nindent 8 }}
       terminationGracePeriodSeconds: 130
-      {{- include "hiroute.imagePullSecrets" . | trim | nindent 6 }}
+      {{- include "hiroute.imagePullSecrets" $ | trim | nindent 6 }}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -55,13 +85,16 @@ spec:
                 labelSelector:
                   matchLabels:
                     app.kubernetes.io/name: hiroute-gateway
+                    {{- if $multi }}
+                    app.kubernetes.io/instance: {{ $resName }}
+                    {{- end }}
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: gateway
-          image: {{ .Values.gateway.image | quote }}
-          imagePullPolicy: {{ .Values.gateway.imagePullPolicy }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
           securityContext:
-            {{- include "hiroute.containerSecurity" . | nindent 12 }}
+            {{- include "hiroute.containerSecurity" $ | nindent 12 }}
           command: [/usr/local/bin/hirouted]
           args:
             - --role
@@ -69,7 +102,7 @@ spec:
             - --listen
             - 0.0.0.0:8317
             - --control-plane
-            - {{ printf "https://management.%s.svc:7443" .Release.Namespace | quote }}
+            - {{ printf "https://management.%s.svc:7443" $.Release.Namespace | quote }}
             - --control-plane-ca-file
             - /var/run/hiroute/control/ca.pem
             - --control-plane-token-file
@@ -83,16 +116,16 @@ spec:
             - --pod-uid
             - $(POD_UID)
             - --sync-workspace
-            - {{ .Values.workspace | quote }}
+            - {{ $entry.workspace | quote }}
             - --tier2-managed-content
             - --tier2-content-directory
             - /run/hiroute-content/spill
             - --tier2-timeout-ms
             - "5000"
             - --redis-url
-            - {{ .Values.redis.url | quote }}
+            - {{ $.Values.redis.url | quote }}
             - --redis-username
-            - {{ .Values.redis.username | quote }}
+            - {{ $redisUser | quote }}
             - --redis-password-file
             - /var/run/hiroute/redis/password
             - --redis-ca-file
@@ -102,7 +135,7 @@ spec:
             - /var/run/hiroute/redis-content/content.key
             {{- end }}
             - --redis-prefix
-            - {{ .Values.redis.prefix | quote }}
+            - {{ $.Values.redis.prefix | quote }}
           env:
             - {name: HIROUTE_REPLAY_ROOT, value: /var/run/hiroute-replay/requests}
             - name: POD_NAMESPACE
@@ -135,7 +168,7 @@ spec:
             timeoutSeconds: 1
             failureThreshold: 1
           resources:
-            {{- toYaml .Values.gateway.resources | nindent 12 }}
+            {{- toYaml $resources | nindent 12 }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: replay, mountPath: /var/run/hiroute-replay}
@@ -157,7 +190,7 @@ spec:
             defaultMode: 0440
             sources:
               - configMap:
-                  name: {{ .Values.management.caConfigMap | quote }}
+                  name: {{ $.Values.management.caConfigMap | quote }}
                   items: [{key: ca.pem, path: ca.pem}]
               - serviceAccountToken:
                   audience: hiroute-control-v1
@@ -172,18 +205,22 @@ spec:
         {{- end }}
         - name: redis-credentials
           secret:
-            secretName: {{ .Values.redis.existingSecret | quote }}
+            secretName: {{ $redisSecret | quote }}
             defaultMode: 0440
             items: [{key: password, path: password}, {key: ca.pem, path: ca.pem}]
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: hiroute-gateway
-  namespace: {{ .Release.Namespace | quote }}
+  name: {{ $resName }}
+  namespace: {{ $.Release.Namespace | quote }}
 spec:
   minAvailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: hiroute-gateway
+      {{- if $multi }}
+      app.kubernetes.io/instance: {{ $resName }}
+      {{- end }}
+{{- end }}
 {{- end }}

@@ -131,7 +131,7 @@ k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
 
 ### 继续已经写入的阶段
 
-阶段命令报错后，先保持外部入口关闭。用 `h history "$RELEASE"` 确认目标修订号和状态，`h get values "$RELEASE" --revision <修订号> --all` 核对 phase、Management 暂停状态和 bootstrap 开关，再检查 Deployment、Service selector 及 EndpointSlice。仅由一个执行者操作该 release。继续时使用匹配的 Chart 版本和原候选镜像。阶段命令需要读取目标 namespace 的 Job、Deployment、Service 和 EndpointSlice。
+阶段命令报错后，先保持外部入口关闭。用 `h history "$RELEASE"` 确认目标修订号和状态，`h get values "$RELEASE" --revision <修订号> --all` 核对 phase、Management 暂停状态和 bootstrap 开关，再检查 Deployment、Service selector 及 EndpointSlice。仅由一个执行者操作该 release。继续时使用匹配的 Chart 版本和原候选镜像。阶段命令需要读取目标 namespace 的 Job、Deployment、ReplicaSet、Pod、Service 和 EndpointSlice。
 
 - 最新修订为 `deployed` 且已处在命令的目标阶段时，重跑原命令即可。脚本以只读方式复核 release、bootstrap、Deployment rollout 和 Service。`gateway` 要求 selector 关闭且无 endpoint，`serve --accepted` 要求 selector 已开且所有配置的 Gateway 副本均有 Ready endpoint。
 - 最新修订为 `failed` 且已记录目标阶段时，先排除故障，再显式执行 `deploy_hiroute gateway --recover` 或 `deploy_hiroute serve --accepted --recover`。脚本以该失败修订的有效 values 重试同一阶段。恢复 `gateway` 时，保留入口关闭，允许补建尚未创建的 Gateway 资源。恢复 `serving` 时，selector 已切换的 Service 允许等待部分完成的 rollout。如果 selector 仍关闭，则先通过完整 rollout 和无 endpoint 检查。
@@ -141,7 +141,7 @@ k get endpointslices -l kubernetes.io/service-name=hiroute-gateway -o wide
 
 ### Gateway 资源
 
-常规配置只需镜像、拉取策略、副本数和资源。此例沿用默认资源，可省略除镜像之外的字段。
+常规单工作区配置只需镜像、拉取策略、副本数和资源。此例沿用默认资源，可省略除镜像之外的字段。
 
 ```yaml
 gateway:
@@ -152,6 +152,41 @@ gateway:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "2", memory: 1Gi}
 ```
+
+### 多业务网关与多 Workspace 编排
+
+在「集群管理」中选择工作区，进入「模型」配置该网关使用的上游模型和端点。节点实例页会显示是否已配置网关测试端点。未配置时仍可测试上游接入，「模型映射」中不会显示网关测试按钮。总览按最近 60 秒联系的节点计数，滚动更新期间可能短暂包含旧 Pod，开流前仍需核对 Kubernetes 就绪状态。
+
+创建工作区时可一并绑定服务账号。绑定冲突会回滚创建，解决冲突后可以用原 ID 重试。解绑前先停止新流量并排空请求。在确认期间如账号已重新绑定，控制台会保留新绑定并提示重新核对。
+
+同一套 Management 和 PostgreSQL 可以通过顶层列表 `gateways` 管理多个相互隔离的业务网关（1 个业务网关 = 1 个 `Workspace` = 1 组独立的 `ServiceAccount`、`Service`、`Deployment` 和 `PodDisruptionBudget`，命名为 `hiroute-gateway-<name>`）。`gateways` 为空或省略时保持原有单 `hiroute-gateway` 渲染不变。
+
+```yaml
+workspace: enterprise/main
+postgresql:
+  poolMaxSize: 16
+gateways:
+  - name: main
+    workspace: enterprise/main
+    replicas: 2
+    redis:
+      username: hiroute-gw-main
+      existingSecret: hiroute-redis-main
+  - name: support
+    workspace: enterprise/support
+    replicas: 2
+    traffic: closed # 新接入网关可在 phase=serving 下独立保持闭流验收，通过后移除此项或改为 accepted
+    redis:
+      username: hiroute-gw-support
+      existingSecret: hiroute-redis-support
+```
+
+- **统一 Redis 根前缀与分域 ACL**：所有网关共用顶层 `redis.prefix`（如 `hiroute:enterprise:main:`），由 `workspace_id` 派生键域配合各网关独立的 `redis.username` / `redis.existingSecret` 实现隔离，确保 Management 的共享删除与过期额度清理覆盖全部活跃 Workspace。
+- **动态工作负载绑定**：Chart 为每个条目创建独立 ServiceAccount（默认 `hiroute-gateway-<name>`，也可通过 `serviceAccount` 指定），并将与顶层 `workspace` 匹配的条目写入 `sync.json` 的 `gateway_service_account` 供启动自动回填。新增的非默认 Workspace 需在 Console「集群管理」中创建并绑定对应的 `(namespace, service_account)`。
+- **在线网关测试与监控**：Chart 自动在 `sync.json` 生成 `test_gateway_origins`（`workspace -> http://hiroute-gateway-<name>.<namespace>.svc:8317`，设 `testGatewayOrigin: ""` 可显式关闭），并为 Pod 打上 `hiroute.io/gateway: <name>` 标签，Prometheus 发现规则自动将其附加为 `gateway` 标签。
+- **安全约束**：渲染时强制校验 `name`、`workspace` 与 `serviceAccount` 唯一、禁止在 `phase=gateway` 下将单组 `traffic` 设为 `accepted`，并禁止复用 PG、Management 或删除凭据 Secret。网关不能使用管理端的 `hiroute-management` ServiceAccount。新增业务网关与扩缩容由 Helm 编排。下线某一组时，先将该项设为 `traffic: closed` 并单独升级，验证该 Service 已无 endpoint，确认在途请求和待投递用量已排空后再从列表移除该项、等待旧 Pod 退出，最后在 Console 解绑 SA 并归档 Workspace。列表为空会恢复单网关部署，不能用清空列表表示全部网关停机。
+
+`serve --accepted` 会逐组核对 release 中的 Workspace、ServiceAccount、镜像、副本数和 selector，并验证每个 Ready Pod 的 ReplicaSet 属于该 Deployment。Service 开流后的 Ready endpoint UID 必须与这些 Pod 完全一致，数量相同但指向另一组节点也不能通过。`traffic: closed` 的网关继续保持无 endpoint，脚本按网关名称分别报告开流与闭流状态。若核验失败，先修正实际资源与保存的 values，再按当前阶段重试。
 
 认证控制面模式在启动时用 Rust `available_parallelism()` 读取进程可用并行度，考虑操作系统可见的 CPU 限制，最多 255 个 HTTP 监听线程。探测失败回退到 2。CPU request 不是线程数。未设置 CPU limit 时可能使用节点可见并行度。资源变化后重启进程重新计算。
 
@@ -199,12 +234,31 @@ h upgrade "$RELEASE" "$CHART" -f "$PG_VALUES" -f "$CHART/examples/workloads.yaml
   --set phase=management,bootstrap.enabled=false --wait --timeout 15m
 ```
 
-已有工作区升级时按下列顺序操作。
+已有工作区升级时按下列顺序操作。多 Workspace 版本对已有数据库先执行完整的暂停迁移流程，不能只替换 Management 镜像后直接开流。准备一份 `UPGRADE_VALUES` 文件，逐项保留已部署的数据库地址、database/schema、角色、Secret/CA 引用、工作区、网关列表、副本数、资源、Redis 前缀、内容密钥和卷引用，并填入本次匹配的镜像。移除旧 schema 不接受的字段。需要在最终阶段恢复开流的条目应省略显式 `traffic: accepted`，由阶段决定入口状态，原本需要闭流的条目保留 `traffic: closed`。此完整配置替代新装示例文件，避免从示例或 Chart 默认值覆盖现有设置。
 
 1. 保存匹配的旧镜像 digest、部署 values、PG 备份和 Management 持久卷信息。先关闭外部入口及其他业务入流，保留当前 Pod。排空在途请求和 Direct 队列并核对 PG 回执，然后单独升级到 `phase=gateway`，保持 Management 运行和 bootstrap 关闭。核对 ClusterIP 的关闭 selector 和空 EndpointSlice，确认 Gateway 无剩余业务请求或待投递用量。Management 不可达时，以实际回执为准。
-2. 确认关流和排空后，用一次独立 Helm upgrade 设置 `phase=gateway,management.paused=true,management.gatewayDrained=true,bootstrap.enabled=false`。这个确认仅用于本次维护。Chart 在暂停期间将两个 Deployment 的目标副本数设为零，保留 Service、持久卷和配置中的 `gateway.replicas`。等待旧 Gateway、Management Pod 和数据库会话全部退出。
-3. 用新候选 Management 镜像和同样的暂停参数执行下一次 upgrade，改为 `bootstrap.enabled=true` 并使用 `--wait --wait-for-jobs`。按迁移时长设置 `bootstrap.activeDeadlineSeconds`，Helm 的 `--timeout` 应留出更长时间供资源更新和等待。两个 Deployment 在引导期间均无需 Ready Pod，Job 即使超过 300 秒的 Gateway 快照租约也可完成。以当前修订号的 Job Complete 和运行身份 probe 为迁移关卡。失败后保持停流和暂停，确认失败原因及 Job、数据库会话状态后再决定重试。
+2. 确认关流和排空后，用一次独立 Helm upgrade 设置 `phase=gateway,management.paused=true,management.gatewayDrained=true,bootstrap.enabled=false`。这个确认仅用于本次维护。Chart 在暂停期间将 Management 和全部 Gateway Deployment 的目标副本数设为零，保留 Service、持久卷和配置中的单组或各组 `replicas`。等待旧 Gateway、Management Pod 和数据库会话全部退出。
+3. 用新候选 Management 镜像和同样的暂停参数执行下一次 upgrade，改为 `bootstrap.enabled=true` 并使用 `--wait --wait-for-jobs`。按迁移时长设置 `bootstrap.activeDeadlineSeconds`，Helm 的 `--timeout` 应留出更长时间供资源更新和等待。Management 和全部 Gateway Deployment 在引导期间均无需 Ready Pod，Job 即使超过 300 秒的 Gateway 快照租约也可完成。以当前修订号的 Job Complete 和运行身份 probe 为迁移关卡。失败后保持停流和暂停，确认失败原因及 Job、数据库会话状态后再决定重试。
 4. 以 `phase=gateway,management.paused=false,management.gatewayDrained=false,bootstrap.enabled=false` 恢复 Management 和配置中的 Gateway 副本数。Gateway 等 Management 发出有效租约后恢复 Ready。核对配置、TLS、发布和用量接收，必要时在关闭阶段滚动更新 Gateway。重验每个副本的新请求、计费及 PG 回执，通过后执行 `deploy_hiroute serve --accepted`，复核 Service 后再开放外部入口。
+
+完成上述第 1 步的入口关闭和业务排空后，可以使用下面的维护命令。`UPGRADE_VALUES` 必须是已核对的完整配置；每次命令都覆盖当前阶段的暂停和 bootstrap 开关。第一个命令完成后先确认所有旧 Pod 和数据库写会话已退出，再执行第二个命令。
+
+```sh
+: "${UPGRADE_VALUES:?}"
+h upgrade "$RELEASE" "$CHART" --reset-values -f "$UPGRADE_VALUES" \
+  --set phase=gateway,management.paused=true,management.gatewayDrained=true,bootstrap.enabled=false \
+  --wait --timeout 15m
+# 核对旧 Management 和全部 Gateway Pod 已退出，再执行迁移。
+h upgrade "$RELEASE" "$CHART" --reset-values -f "$UPGRADE_VALUES" \
+  --set phase=gateway,management.paused=true,management.gatewayDrained=true,bootstrap.enabled=true \
+  --wait --wait-for-jobs --timeout 15m
+# 核对本修订 bootstrap Job Complete 和运行身份 probe 成功后，恢复闭流工作负载。
+h upgrade "$RELEASE" "$CHART" --reset-values -f "$UPGRADE_VALUES" \
+  --set phase=gateway,management.paused=false,management.gatewayDrained=false,bootstrap.enabled=false \
+  --wait --timeout 15m
+```
+
+迁移 Job 使用本次 Management 镜像中的数据库工具，依次执行 `bootstrap-control --runtime-role <运行角色>`、`bootstrap-observation --runtime-role <运行角色>`，最后使用已有运行身份执行 `probe`。控制库引导负责工作区目录等控制面 schema，观测库引导负责观测 schema 和受支持的旧 Tier 2 登记兼容。已有手工兼容记录同样走此入口核验，不能以未报错的旧运行进程代替迁移结果。任一步失败都会阻止 Job 完成，维持暂停状态排查并保留数据库、卷和备份。闭流恢复后，按第 4 步验收每一组，再运行 `deploy_hiroute serve --accepted`。
 
 回退镜像前，以运行身份执行[目标版本检查](management-postgres.md#roles-and-schema-bootstrap)，使用目标二进制的实际控制 schema 版本。Helm revision 不会回退 PG 或 Redis 数据。兼容性检查失败时维持停流，按[备份恢复手册](management-pg-recovery.md)协调恢复和重新授权。避免 Helm 自动回滚跨过迁移和开流步骤。
 

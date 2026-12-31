@@ -5,8 +5,10 @@ use hiroute_management_storage::{
     observation_query::PgObservationStore,
     repository::PgControlRepository,
     snapshot::{PgGatewaySnapshots, SnapshotProtectionKey},
+    workspace_directory::{PgWorkspaceDirectory, WorkspaceStatus},
 };
 use std::{
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, mpsc},
     thread::JoinHandle,
@@ -42,6 +44,10 @@ impl Keys {
         })
     }
 
+    pub(super) fn protection_key(&self) -> SnapshotProtectionKey {
+        self.protection.clone()
+    }
+
     pub(super) fn open(
         self,
         repository: &PgControlRepository,
@@ -72,19 +78,23 @@ pub(crate) struct Maintenance {
     cancellation: tokio_util::sync::CancellationToken,
 }
 
+#[derive(Default)]
+struct WorkspaceMaintenanceState {
+    deletion_sweep: super::deletion_worker::Sweep,
+    retention_schedule: retention_schedule::RetentionSchedule,
+    scoped_store: Option<(String, Arc<PgObservationStore>)>,
+}
+
 impl Maintenance {
     pub(crate) fn start(
         store: Arc<PgObservationStore>,
-        workspace: WorkspaceId,
+        repository: PgControlRepository,
+        default_workspace: WorkspaceId,
         shared_deletion: Option<crate::management::deletion::SharedDeletion>,
         runtime: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        let principal = ObservationPrincipalV1 {
-            workspace_id: workspace,
-            capabilities: [ObservationCapabilityV1::ManageRetention]
-                .into_iter()
-                .collect(),
-        };
+        let directory = PgWorkspaceDirectory::new(repository.clone());
+        let usage_pool = repository.usage_pool().ok();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let worker_cancellation = cancellation.clone();
         let (stop, receiver) = mpsc::channel();
@@ -93,8 +103,7 @@ impl Maintenance {
             .spawn(move || {
                 let normal = Duration::from_secs(1);
                 let mut interval = normal;
-                let mut deletion_sweep = super::deletion_worker::Sweep::default();
-                let mut retention_schedule = retention_schedule::RetentionSchedule::default();
+                let mut states: HashMap<WorkspaceId, WorkspaceMaintenanceState> = HashMap::new();
                 while matches!(
                     receiver.recv_timeout(interval),
                     Err(mpsc::RecvTimeoutError::Timeout)
@@ -106,36 +115,110 @@ impl Maintenance {
                     else {
                         continue;
                     };
-                    let retention = if retention_schedule.must_wait(std::time::Instant::now()) {
-                        store.run_retention(&principal, now)
-                    } else {
-                        store.try_run_retention(&principal, now)
-                    };
-                    let busy = matches!(
-                        retention,
-                        Err(hiroute_domain::ObservationQueryError::ReaderBusy)
-                    );
-                    retention_schedule.observe(busy, std::time::Instant::now());
-                    let retention_idle = matches!(retention, Ok(0));
-                    let retention_ok = retention.is_ok() || busy;
-                    let shared_ok = shared_deletion.as_ref().is_none_or(|shared| {
-                        super::deletion_worker::step(
-                            &runtime,
-                            &store,
-                            &principal,
-                            shared,
-                            &worker_cancellation,
-                            &mut deletion_sweep,
-                        )
-                    });
+                    let mut workspaces = directory
+                        .list_active_workspace_ids()
+                        .ok()
+                        .filter(|list| !list.is_empty())
+                        .unwrap_or_else(|| vec![default_workspace.clone()]);
+                    if !workspaces.contains(&default_workspace) {
+                        workspaces.push(default_workspace.clone());
+                    }
+                    let active_set: HashSet<WorkspaceId> = workspaces.iter().cloned().collect();
+                    states.retain(|ws, _| active_set.contains(ws));
+
+                    let mut all_ok = true;
+                    let mut all_idle = true;
+                    for workspace in workspaces {
+                        if worker_cancellation.is_cancelled() {
+                            break;
+                        }
+                        let state = states.entry(workspace.clone()).or_default();
+                        let ws_store = if workspace == default_workspace {
+                            Arc::clone(&store)
+                        } else {
+                            let Some(pool) = &usage_pool else {
+                                continue;
+                            };
+                            let epoch = match runtime
+                                .block_on(pool.active_workspace_epoch(workspace.as_str()))
+                            {
+                                Ok(Some((WorkspaceStatus::Active, Some(epoch)))) => epoch,
+                                Ok(_) => continue,
+                                Err(_) => {
+                                    all_ok = false;
+                                    continue;
+                                }
+                            };
+                            match &state.scoped_store {
+                                Some((cached_epoch, cached)) if *cached_epoch == epoch => {
+                                    Arc::clone(cached)
+                                }
+                                _ => match store.for_workspace(
+                                    workspace.clone(),
+                                    epoch.clone(),
+                                    store.distributed_deletions_enabled(),
+                                ) {
+                                    Ok(scoped) => {
+                                        let scoped = Arc::new(scoped);
+                                        state.scoped_store = Some((epoch, Arc::clone(&scoped)));
+                                        scoped
+                                    }
+                                    Err(_) => {
+                                        all_ok = false;
+                                        continue;
+                                    }
+                                },
+                            }
+                        };
+                        let principal = ObservationPrincipalV1 {
+                            workspace_id: workspace,
+                            capabilities: [ObservationCapabilityV1::ManageRetention]
+                                .into_iter()
+                                .collect(),
+                        };
+                        let retention = if state
+                            .retention_schedule
+                            .must_wait(std::time::Instant::now())
+                        {
+                            ws_store.run_retention(&principal, now)
+                        } else {
+                            ws_store.try_run_retention(&principal, now)
+                        };
+                        let busy = matches!(
+                            retention,
+                            Err(hiroute_domain::ObservationQueryError::ReaderBusy)
+                        );
+                        state
+                            .retention_schedule
+                            .observe(busy, std::time::Instant::now());
+                        if !matches!(retention, Ok(0)) {
+                            all_idle = false;
+                        }
+                        if !(retention.is_ok() || busy) {
+                            all_ok = false;
+                        }
+                        let shared_ok = shared_deletion.as_ref().is_none_or(|shared| {
+                            super::deletion_worker::step(
+                                &runtime,
+                                &ws_store,
+                                &principal,
+                                shared,
+                                &worker_cancellation,
+                                &mut state.deletion_sweep,
+                            )
+                        });
+                        if !shared_ok {
+                            all_ok = false;
+                        }
+                    }
                     let idle_cap = if shared_deletion.is_some() {
                         Duration::from_secs(5)
                     } else {
                         Duration::from_secs(15)
                     };
-                    interval = if !retention_ok || !shared_ok {
+                    interval = if !all_ok {
                         interval.saturating_mul(2).min(Duration::from_secs(60))
-                    } else if retention_idle {
+                    } else if all_idle {
                         interval.saturating_mul(2).min(idle_cap)
                     } else {
                         normal

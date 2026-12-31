@@ -9,7 +9,7 @@ use super::{
     server::Server,
 };
 use bytes::Bytes;
-use hiroute_domain::{LogicalRequestId, ObservationQueryError};
+use hiroute_domain::{LogicalRequestId, ObservationQueryError, WorkspaceId};
 use http::StatusCode;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -53,6 +53,7 @@ pub(super) async fn read(
     server: Arc<Server>,
     identity: SessionIdentity,
     context: Arc<Context>,
+    workspace: WorkspaceId,
     body: &[u8],
 ) -> Result<Bytes, Failure> {
     let input: Input = parse_json_object(body)?;
@@ -72,11 +73,13 @@ pub(super) async fn read(
         if server.stop.is_cancelled() {
             return Err(UNAVAILABLE);
         }
-        let store = capture.upstream_captures.get().ok_or(UNAVAILABLE)?;
+        let store = capture
+            .workspace_observation_store(&workspace)?
+            .ok_or(UNAVAILABLE)?;
         let now_ms = now_unix_ms(UNAVAILABLE)?;
         // Scope and permission come exclusively from the authenticated owner
         // session and the management process; neither can be supplied by JSON.
-        let reader = owner_reader_context(capture, &identity, UNAVAILABLE, query_failure)?;
+        let reader = owner_reader_context(&workspace, &identity, UNAVAILABLE, query_failure)?;
         let page = store
             .upstream_wire_captures_json(
                 &reader,

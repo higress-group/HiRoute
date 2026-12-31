@@ -35,7 +35,11 @@ same required product scenarios through the browser host seam. `--console-only`
 checks the production login/session pages with synthetic HTTP, Bearer/context
 headers, plaintext warnings and host capabilities, and captures zh/en light/dark
 at 1200×813 and 755×600. These component scenarios do not establish real daemon,
-native authorization or installation acceptance.
+native authorization or installation acceptance. The Console session cases
+also hold server revocation open while signing out, check that background polls
+stop, and sign in again before releasing the old revocation response.
+`console-session.test.mjs` checks that delayed reads and credential exchanges from
+a previous session cannot return data or expire the current session.
 
 `--shell-host-only` adds the actual Windows startup HTML/styles and production
 shell settings/update states, host-only command routing and credential-free

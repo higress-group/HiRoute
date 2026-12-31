@@ -23,6 +23,7 @@ const UPLOAD_DEADLINE: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct UpstreamWireReceiver {
     store: Arc<PgUpstreamWireStore>,
+    multi_workspace: bool,
     permits: Arc<Semaphore>,
     usage: crate::usage::UsageReceiver,
 }
@@ -30,6 +31,19 @@ impl UpstreamWireReceiver {
     pub fn new(store: PgUpstreamWireStore, usage: crate::usage::UsageReceiver) -> Self {
         Self {
             store: Arc::new(store),
+            multi_workspace: false,
+            permits: Arc::new(Semaphore::new(4)),
+            usage,
+        }
+    }
+
+    pub fn new_multi_workspace(
+        store: PgUpstreamWireStore,
+        usage: crate::usage::UsageReceiver,
+    ) -> Self {
+        Self {
+            store: Arc::new(store),
+            multi_workspace: true,
             permits: Arc::new(Semaphore::new(4)),
             usage,
         }
@@ -132,7 +146,23 @@ impl GatewayWireCapture for UpstreamWireRpc {
         let source = value
             .source
             .ok_or_else(|| Status::invalid_argument("missing upstream capture source"))?;
-        self.receiver.usage.authorize_wire_source(&source)?;
+        let active_epoch = self
+            .receiver
+            .usage
+            .authorize_wire_source(&caller, &source)
+            .await?;
+        let store = if self.receiver.multi_workspace {
+            let workspace = hiroute_domain::WorkspaceId::parse(&source.workspace_id)
+                .map_err(|_| Status::permission_denied("invalid upstream capture workspace"))?;
+            Arc::new(
+                self.receiver
+                    .store
+                    .for_workspace(workspace, active_epoch)
+                    .map_err(status)?,
+            )
+        } else {
+            Arc::clone(&self.receiver.store)
+        };
         let authorize_origin = |record: &hiroute_control_protocol::v1::UsageRecord| {
             record.bundle_version.as_ref().is_some_and(|version| {
                 version.workspace_id == source.workspace_id
@@ -141,7 +171,7 @@ impl GatewayWireCapture for UpstreamWireRpc {
         };
         let duplicate = tokio::time::timeout_at(
             deadline,
-            self.receiver.store.receive(
+            store.receive(
                 &instance,
                 &source,
                 &value.capture_id,

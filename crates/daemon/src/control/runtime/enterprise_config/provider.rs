@@ -33,7 +33,7 @@ pub(in crate::control::runtime) mod saved_check;
 pub(crate) struct EnterpriseProvider {
     pub(super) config: Arc<EnterpriseConfig>,
     pub(crate) secrets: Option<PgProviderSecrets>,
-    budget_read: Option<crate::management::budget::ManagementBudgetReader>,
+    budget_read: Option<Arc<crate::management::budget::ManagementBudgetReader>>,
     checks: Arc<ProviderChecks>,
     saved_check_proofs: Mutex<BTreeMap<String, save::SavedCheckProof>>,
     inputs: inputs::ProviderInputs,
@@ -47,7 +47,7 @@ impl EnterpriseProvider {
     pub(crate) fn new(
         config: Arc<EnterpriseConfig>,
         secrets: Option<PgProviderSecrets>,
-        budget_read: Option<crate::management::budget::ManagementBudgetReader>,
+        budget_read: Option<Arc<crate::management::budget::ManagementBudgetReader>>,
     ) -> Self {
         Self {
             config,

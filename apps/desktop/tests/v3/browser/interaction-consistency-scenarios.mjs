@@ -383,6 +383,61 @@ export const interactionConsistencyScenarios = [
       assert(!c.commands.some(({command}) => /^(apply_|save_|preview_compute_save)/.test(command)), 'Review submitted changes');
     }
   }),
+  scenario('desktop.interactions.cluster-workspaces', ['interaction-consistency'], 'Workspace drill-down, stale binding protection and scoped return', async () => {
+    if (window.fixtureTransport !== 'console') return;
+    const c = window.productShell;
+    const { getActiveConsoleWorkspace } = await import('../../../src/host/console.ts');
+    const { instances } = await import('./gateway-cluster-fixture.mjs');
+    for (const language of ['zh', 'en']) {
+      await seedInteractionAudit(c, { state: 'home', language });
+      c.desktop.service.daemon_role = 'management';
+      const workspaces = ['team/main', 'team/qa'].map((workspaceId, i) => ({
+        workspaceId, displayName: i ? 'QA' : 'Main', isDefault: !i, status: 'active',
+        createdAtMs: 1, updatedAtMs: 2, target: instances[0].target,
+        instances, truncated: false, testGatewayOriginConfigured: !i,
+        workloads: [{ workspaceId, namespace: 'qa', serviceAccount: 'gateway-' + i,
+          active: true, bindingGeneration: 7, updatedAtMs: 1 }],
+      }));
+      let fail = true;
+      c.handlers.cluster_workspaces_read = () => {
+        if (fail) throw { code: 'CLUSTER_WORKSPACES_UNAVAILABLE' };
+        return { defaultWorkspaceId: 'team/main', workspaces };
+      };
+      c.remount();
+      await until(() => all('.cluster-overview [role="alert"]').length, 'Initial cluster failure must allow retry');
+      fail = false;
+      all('.cluster-overview .btn-quiet')[0].click();
+      await until(() => all('.cluster-workspace-card').length === 2, 'Cluster retry');
+      assert(!all('.cluster-workspace-card li').length, 'Instance rows initially crowded the overview');
+      all('.cluster-workspace-card .btn-primary')[1].click();
+      await until(() => all('.sidebar-workspace-back').length && all('.gateway-cluster li').length,
+        'Workspace did not survive the initial snapshot refresh');
+      assert(getActiveConsoleWorkspace() === 'team/qa' && all('.nav button').length === 5,
+        'Unexpected workspace scope or secondary navigation');
+      assert(document.documentElement.scrollWidth <= innerWidth + 1, 'Workspace exceeds viewport');
+      const bindings = all('.gateway-cluster button').find(button => button.textContent.includes('SA'));
+      bindings.click();
+      const unbind = () => all('.cluster-binding-row button')[0];
+      const unbinds = () => c.commands.filter(item => item.command === 'cluster_workload_unbind');
+      await until(unbind, 'Open bindings');
+      unbind().click();
+      await until(() => all('.cluster-unbind-confirm').length, 'Unbind confirmation missing');
+      all('.cluster-unbind-confirm .btn-quiet')[0].click();
+      await until(() => !all('.cluster-unbind-confirm').length, 'Cancel unbind');
+      assert(!unbinds().length, 'Cancelling an unbind changed the binding');
+      c.handlers.cluster_workload_unbind = () => { throw { code: 'WORKLOAD_BINDING_CHANGED' }; };
+      unbind().click();
+      await until(() => all('.cluster-unbind-confirm .btn-danger').length, 'Confirmation unavailable');
+      all('.cluster-unbind-confirm .btn-danger')[0].click();
+      await until(() => all('.cluster-dialog .callout.bad').length, 'Stale binding error missing');
+      assert(unbinds().length === 1 && unbinds()[0].payload.workspace_id === 'team/qa'
+        && unbinds()[0].payload.binding_generation === 7, 'Missing workspace or observed grant generation');
+      all('.cluster-dialog .modal-foot button')[0].click();
+      await until(() => !all('.cluster-dialog').length, 'Close bindings');
+      all('.sidebar-workspace-back')[0].click();
+      await until(() => all('.cluster-overview').length && getActiveConsoleWorkspace() === null, 'Return to cluster');
+    }
+  }),
   scenario('desktop.interactions.gateway-cluster', ['interaction-consistency'], 'Gateway cluster requires a trusted management console throughout navigation', async () => {
     const c = window.productShell;
     for (const language of ['zh', 'en']) {
@@ -392,6 +447,7 @@ export const interactionConsistencyScenarios = [
       await until(() => all('.sidebar-health .good').length, 'Ready workstation');
       assert(!entry(), 'Workstation exposed the cluster');
       c.desktop.service.daemon_role = 'management';
+      c.handlers.cluster_workspaces_read = () => { throw { code: 'COMMAND_UNKNOWN' }; };
       c.remount();
       await until(() => all('.sidebar-health .good').length, 'Ready management service');
       if (window.fixtureTransport !== 'console') {

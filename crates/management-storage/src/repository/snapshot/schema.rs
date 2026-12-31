@@ -68,6 +68,7 @@ impl PgPool {
             require(&tx, &self.config.schema).await?;
         }
         self.install_provider_secrets_in(&tx, runtime_role).await?;
+        crate::workspace_directory::install_in(&tx, &self.config.schema, runtime_role).await?;
         crate::quota_provision::read_install::install_reader(
             &tx,
             &self.config.schema,

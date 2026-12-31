@@ -1,8 +1,6 @@
 //! Managed optional observations admitted through the authenticated workload.
 use hiroute_management_rpc::tier2::{Tier2Receiver, Tier2ReceiverLimits};
-use hiroute_management_storage::{
-    observation_query::tier2::PgTier2Store, snapshot::PgGatewaySnapshots,
-};
+use hiroute_management_storage::snapshot::PgGatewaySnapshots;
 use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
@@ -24,16 +22,17 @@ fn limits(config: &Tier2Deployment) -> Tier2ReceiverLimits {
     }
 }
 
-pub(super) fn read_direct_receiver(
+pub(super) fn read_multi_workspace_receiver(
     config: &Tier2Deployment,
+    pool: hiroute_management_storage::PgPool,
     snapshots: PgGatewaySnapshots,
 ) -> Result<Tier2Receiver, String> {
     if !config.managed_capture {
         return Err("Tier2 requires managed_capture".into());
     }
-    let store = Arc::new(
-        PgTier2Store::new_managed(snapshots).map_err(|_| "management Tier2 storage unavailable")?,
-    );
-    Tier2Receiver::new_direct_managed(store, limits(config))
-        .map_err(|_| "management Tier2 direct policy invalid".into())
+    let resolver = Arc::new(super::workload_auth::MultiWorkspaceTier2Resolver::new(
+        pool, snapshots,
+    ));
+    Tier2Receiver::new_multi_workspace(resolver, limits(config))
+        .map_err(|_| "management Tier2 multi-workspace policy invalid".into())
 }

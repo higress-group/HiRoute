@@ -8,12 +8,31 @@ export const CONSOLE_EXPIRED_EVENT = 'hiroute-console-expired';
 export const CONSOLE_UNAVAILABLE_EVENT = 'hiroute-console-unavailable';
 let context: string | undefined;
 let nativeBearer: string | null = null;
+let activeWorkspace: string | null = null;
+let sessionLifetime = new AbortController();
+let workspaceLifetime = new AbortController();
 let capabilities: HostCapabilities = browserCapabilities;
 let transport: ConsoleIdentity['transport'] = 'loopback';
 const failure = (code: string) => ({ kind: 'native', code });
 function storage(): Storage { try { return window.sessionStorage; } catch { throw failure('CONSOLE_STORAGE_UNAVAILABLE'); } }
+export function getActiveConsoleWorkspace(): string | null { return activeWorkspace; }
+export function setActiveConsoleWorkspace(workspaceId: string | null): void {
+  const next = workspaceId?.trim() || null;
+  if (next === activeWorkspace) return;
+  const previous = workspaceLifetime;
+  activeWorkspace = next;
+  workspaceLifetime = new AbortController();
+  previous.abort();
+}
 export function sessionBearer(): string | null { if (linuxShellWindow()) return nativeBearer; try { return storage().getItem(SESSION_KEY); } catch { return null; } }
-export function clearConsoleSession(): void { nativeBearer = null; try { storage().removeItem(SESSION_KEY); } catch { /* Read-only/denied storage has no usable session. */ } }
+export function clearConsoleSession(): void {
+  const previous = sessionLifetime;
+  sessionLifetime = new AbortController();
+  nativeBearer = null;
+  activeWorkspace = null;
+  try { storage().removeItem(SESSION_KEY); } catch { /* Read-only/denied storage has no usable session. */ }
+  previous.abort();
+}
 function contextId(): string {
   if (context) return context;
   // Reload reuses this tab's context. A new document/tab gets its own random id,
@@ -25,7 +44,14 @@ function contextId(): string {
   storage().setItem(CONTEXT_KEY, context);
   return context;
 }
-async function request<T>(path: string, options: RequestInit = {}, authenticated = true, notifyUnavailable = true): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}, authenticated = true, notifyUnavailable = true, trackSession = true): Promise<T> {
+  const lifetime = sessionLifetime;
+  const scope = authenticated && (path.startsWith('/workspace/') || path.startsWith('/command/'))
+    ? workspaceLifetime : null;
+  const requireCurrentSession = () => {
+    if (trackSession && lifetime !== sessionLifetime) throw failure('CONSOLE_AUTH_REQUIRED');
+    if (scope && scope !== workspaceLifetime) throw failure('WORKSPACE_CHANGED');
+  };
   const headers = new Headers(options.headers);
   headers.set('Content-Type', 'application/json');
   if (authenticated) {
@@ -33,18 +59,28 @@ async function request<T>(path: string, options: RequestInit = {}, authenticated
     if (!bearer) throw failure('CONSOLE_AUTH_REQUIRED');
     headers.set('Authorization', `Bearer ${bearer}`);
     headers.set('X-HiRoute-Context', contextId());
+    if (activeWorkspace && scope) {
+      headers.set('X-HiRoute-Workspace', activeWorkspace);
+    }
   }
   let response: Response;
   const timeout = AbortSignal.timeout(90_000);
+  const signals = [timeout];
+  if (options.signal) signals.push(options.signal);
+  if (trackSession) signals.push(lifetime.signal);
+  if (scope) signals.push(scope.signal);
   try {
-    response = await fetch(`${API}${path}`, { ...options, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
+    response = await fetch(`${API}${path}`, { ...options, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.any(signals) });
   } catch {
+    requireCurrentSession();
     if (options.signal && timeout.aborted) throw failure('MODEL_TEST_TIMEOUT');
     if (notifyUnavailable) window.dispatchEvent(new Event(CONSOLE_UNAVAILABLE_EVENT));
     throw failure('CONSOLE_UNAVAILABLE');
   }
+  requireCurrentSession();
   let value: unknown;
-  try { value = await response.json(); } catch { throw failure('RESPONSE_DATA_INVALID'); }
+  try { value = await response.json(); } catch { requireCurrentSession(); throw failure('RESPONSE_DATA_INVALID'); }
+  requireCurrentSession();
   if (!response.ok) {
     if (response.status === 401 && authenticated) { clearConsoleSession(); window.dispatchEvent(new Event(CONSOLE_EXPIRED_EVENT)); }
     throw value;
@@ -52,6 +88,7 @@ async function request<T>(path: string, options: RequestInit = {}, authenticated
   return value as T;
 }
 export async function exchangeConsoleCredential(kind: 'launch' | 'token', value: string): Promise<ConsoleIdentity> {
+  clearConsoleSession();
   const exchange = await request<{ bearer: string }>(`/session/${kind}`, { method: 'POST', body: JSON.stringify(kind === 'launch' ? { code: value } : { token: value }) }, false);
   if (!/^[a-f0-9]{64}$/.test(exchange.bearer)) throw failure('RESPONSE_DATA_INVALID');
   if (linuxShellWindow()) nativeBearer = exchange.bearer;
@@ -65,7 +102,18 @@ export async function readConsoleSession(): Promise<ConsoleIdentity> {
   capabilities = { ...browserCapabilities, platform: typeof identity.capabilities?.platform === 'string' ? identity.capabilities.platform : 'browser', diagnostic_directory: identity.capabilities?.diagnostic_directory, recovery_directory: identity.capabilities?.recovery_directory, workstation_model_tools: identity.capabilities?.workstation_model_tools };
   return identity;
 }
-export async function logoutConsole(): Promise<void> { try { await request('/session', { method: 'DELETE' }); } finally { clearConsoleSession(); window.dispatchEvent(new Event(CONSOLE_EXPIRED_EVENT)); } }
+export async function logoutConsole(): Promise<void> {
+  const bearer = sessionBearer();
+  const headers = bearer ? { Authorization: `Bearer ${bearer}`, 'X-HiRoute-Context': contextId() } : undefined;
+  // End local access immediately, including in-flight reads and confirmation polls.
+  clearConsoleSession();
+  window.dispatchEvent(new Event(CONSOLE_EXPIRED_EVENT));
+  if (!headers) return;
+  try {
+    // Revocation belongs to the captured session and cannot expire a later login.
+    await request('/session', { method: 'DELETE', headers }, false, false, false);
+  } catch { /* Local sign-out is complete even when server revocation is unavailable. */ }
+}
 export const plaintextConsole = () => transport === 'network_plaintext';
 export const consoleCapabilities = () => capabilities;
 export const consoleTransport: HostTransport = {
@@ -84,6 +132,17 @@ export const consoleTransport: HostTransport = {
     }
     if (command === 'workspace_gateway_instances_read') {
       return request<T>('/workspace/gateway-instances/read', { method: 'POST', body: JSON.stringify(args) }, true, false);
+    }
+    const clusterPaths: Record<string, string> = {
+      cluster_workspaces_read: '/cluster/workspaces/read',
+      cluster_workspace_create: '/cluster/workspaces/create',
+      cluster_workspace_update: '/cluster/workspaces/update',
+      cluster_workspace_archive: '/cluster/workspaces/archive',
+      cluster_workload_bind: '/cluster/workloads/bind',
+      cluster_workload_unbind: '/cluster/workloads/unbind',
+    };
+    if (command in clusterPaths) {
+      return request<T>(clusterPaths[command], { method: 'POST', body: JSON.stringify(args) }, true, false);
     }
     if (['workspace_content_capture_read', 'workspace_content_capture_set', 'workspace_upstream_capture_read', 'workspace_upstream_capture_set'].includes(command)) {
       const action = command.endsWith('_read') ? 'read' : 'set';

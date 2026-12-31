@@ -56,7 +56,7 @@ impl StoredCredential {
         transport: Option<CredentialTransportOverride>,
     ) -> Result<crate::ports::CredentialLease, PortError> {
         self.deadline.check().map_err(|_| PortError::Rejected)?;
-        let capability: Arc<dyn CredentialAuthorizationCapability> = Arc::clone(&self.capability);
+        let capability: Arc<dyn CredentialAuthorizationCapability> = self.capability.clone();
         let lease = match transport {
             Some(transport) => crate::ports::CredentialLease::from_capability_with_transport(
                 Arc::clone(&reference),

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise staged installation and recovery without accessing a cluster."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -36,6 +36,11 @@ class DeployTest(unittest.TestCase):
         self.selector_extra = {}
         self.service_owner = "hiroute"
         self.release_changed_during_rollout = False
+        self.gateways = []
+        self.deployment_drift = None
+        self.endpoint_drift = None
+        self.release_changed_during_endpoints = False
+        self.pod_drift = None
         self.args = ["--context", "kind-fixture", "-n", "site"]
 
     def set_phase(self, phase):
@@ -52,7 +57,31 @@ class DeployTest(unittest.TestCase):
         return {"phase": self.phase, "workspace": "retained/recovery",
                 "management": {"paused": self.paused, "image": "example.invalid/management:fixture"},
                 "gateway": {"replicas": 2, "image": "example.invalid/gateway:fixture"},
-                "bootstrap": {"enabled": self.bootstrap}}
+                "bootstrap": {"enabled": self.bootstrap}, "gateways": self.gateways}
+
+    def gateway_fixture(self, name):
+        entry = next((g for g in self.gateways if name == "hiroute-gateway-" + g["name"]), None)
+        return {
+            "name": name,
+            "workspace": entry["workspace"] if entry else self.saved_values()["workspace"],
+            "account": (entry.get("serviceAccount") or name) if entry else "hiroute-gateway",
+            "replicas": entry.get("replicas", 2) if entry else 2,
+            "image": entry.get("image", "example.invalid/gateway:fixture") if entry else "example.invalid/gateway:fixture",
+            "closed": bool(entry and entry.get("traffic") == "closed"),
+        }
+
+    def selector(self, name):
+        return {"app.kubernetes.io/name": "hiroute-gateway", **(
+            {"app.kubernetes.io/instance": name} if self.gateways else {})}
+
+    def gateway_pod_spec(self, config):
+        return {"serviceAccountName": config["account"], "containers": [{
+            "name": "gateway", "image": config["image"],
+            "args": ["--sync-workspace", config["workspace"]]}]}
+
+    def selected_gateway(self, args):
+        labels = dict(part.split("=", 1) for part in args[args.index("-l") + 1].split(","))
+        return labels.get("app.kubernetes.io/instance", "hiroute-gateway")
 
     def run_command(self, args, **kwargs):
         self.calls.append(args)
@@ -77,37 +106,69 @@ class DeployTest(unittest.TestCase):
             if "deployment/hiroute-gateway" in args and not self.gateway_ready:
                 raise subprocess.CalledProcessError(1, args)
         elif "service" in args:
-            self.assertIn("hiroute-gateway", args)
+            name = args[args.index("service") + 1]
             if self.traffic is None:
                 if "--ignore-not-found" in args:
                     return subprocess.CompletedProcess(args, 0, "")
                 raise subprocess.CalledProcessError(1, args)
-            data = {"metadata": self.metadata("hiroute-gateway", self.service_owner),
-                    "spec": {"selector": {"app.kubernetes.io/name": "hiroute-gateway",
-                                          "hiroute.io/traffic": self.traffic, **self.selector_extra}}}
+            config = self.gateway_fixture(name)
+            traffic = "closed" if config["closed"] else self.traffic
+            data = {"metadata": self.metadata(name, self.service_owner),
+                    "spec": {"type": "ClusterIP", "selector": {**self.selector(name),
+                        "hiroute.io/traffic": traffic, **self.selector_extra},
+                        "ports": [{"name": "http", "port": 8317, "targetPort": "http", "protocol": "TCP"}]}}
         elif "endpointslices" in args:
-            self.assertIn("kubernetes.io/service-name=hiroute-gateway", args)
-            count = self.ready_endpoints if self.traffic == "accepted" or self.unexpected_endpoint else 0
+            name = args[args.index("-l") + 1].split("=", 1)[1]
+            config = self.gateway_fixture(name)
+            count = self.ready_endpoints if (self.traffic == "accepted" and not config["closed"]) or self.unexpected_endpoint else 0
+            if config["replicas"] != 2 and count:
+                count = config["replicas"]
             endpoints = [{"conditions": {"ready": True},
-                          "targetRef": {"kind": "Pod", "uid": f"pod-{number}"}} for number in range(count)]
+                          "targetRef": {"kind": "Pod", "uid": f"{name}-pod-{number}"}} for number in range(count)]
+            if self.endpoint_drift:
+                self.endpoint_drift(endpoints)
+            if self.release_changed_during_endpoints:
+                self.revision += 1
             data = {"items": [{"endpoints": endpoints}, {"endpoints": endpoints}]}
+        elif "replicasets" in args:
+            name = self.selected_gateway(args)
+            data = {"items": [{"metadata": {"uid": name + "-rs", "ownerReferences": [
+                {"kind": "Deployment", "uid": name + "-deployment", "controller": True}]}}]}
+        elif "pods" in args:
+            name = self.selected_gateway(args)
+            config = self.gateway_fixture(name)
+            pods = [{"metadata": {"uid": f"{name}-pod-{i}", "labels": self.selector(name),
+                                "ownerReferences": [{"kind": "ReplicaSet", "uid": name + "-rs", "controller": True}]},
+                     "spec": self.gateway_pod_spec(config),
+                     "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+                    for i in range(config["replicas"])]
+            if self.pod_drift:
+                self.pod_drift(pods)
+            data = {"items": pods}
         elif "jobs" in args:
             data = {"items": self.jobs}
         elif "deployment" in args:
             name = args[args.index("deployment") + 1]
-            component = name.removeprefix("hiroute-")
+            component = "management" if name == "hiroute-management" else "gateway"
             if component == "gateway" and self.gateway_template is None:
                 if "--ignore-not-found" in args:
                     return subprocess.CompletedProcess(args, 0, "")
                 raise subprocess.CalledProcessError(1, args)
+            config = self.gateway_fixture(name)
             labels = {"hiroute.io/traffic": "accepted"} if (
-                component == "gateway" and self.gateway_template == "accepted") else {}
-            data = {"metadata": self.metadata(name),
-                    "spec": {"replicas": 1 if component == "management" else 2,
+                component == "gateway" and self.gateway_template == "accepted" and not config["closed"]) else {}
+            if component == "gateway":
+                labels.update(self.selector(name))
+            metadata = {**self.metadata(name), "uid": name + "-deployment"}
+            data = {"metadata": metadata,
+                    "spec": {"replicas": 1 if component == "management" else config["replicas"],
+                             "selector": {"matchLabels": self.selector(name)} if component == "gateway" else {},
                              "template": {"metadata": {"labels": labels},
-                                          "spec": {"containers": [
+                                          "spec": self.gateway_pod_spec(config) if component == "gateway" else {"containers": [
                                               {"name": component, "image": self.saved_values()[component]["image"]}
                                           ]}}}}
+            if self.deployment_drift and component == "gateway":
+                self.deployment_drift(data)
         elif "upgrade" in args:
             self.upgrade_inputs.append(kwargs.get("input"))
             phase = next(arg.split("=")[1] for arg in args if arg.startswith("phase="))
@@ -190,7 +251,7 @@ class DeployTest(unittest.TestCase):
     def test_gateway_stays_closed_and_can_only_follow_management(self):
         self.invoke("gateway")
         self.assertIn("phase=gateway", self.writes()[0])
-        self.assertIn("endpointslices", self.calls[-1])
+        self.assertIn("endpointslices", self.calls[-2])
         self.calls.clear()
         self.set_phase("serving")
         with self.assertRaises(SystemExit):
@@ -203,7 +264,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("phase=serving", self.writes()[0])
         self.assertTrue(any("deployment/hiroute-gateway" in c
                             for c in self.calls[:self.calls.index(self.writes()[0])]))
-        self.assertIn("endpointslices", self.calls[-1])
+        self.assertIn("endpointslices", self.calls[-2])
 
     def test_no_bypass_on_wrong_phase_version_or_open_endpoint(self):
         for phase, version, traffic in [
@@ -246,7 +307,7 @@ class DeployTest(unittest.TestCase):
                 self.gateway_ready = True
                 self.invoke(*command)
                 self.assertFalse(self.writes())
-                self.assertIn("endpointslices", self.calls[-1])
+                self.assertIn("endpointslices", self.calls[-2])
 
     def test_failed_target_recovery_reapplies_its_values_with_partial_rollout(self):
         for source, target, command, traffic in [
@@ -291,7 +352,7 @@ class DeployTest(unittest.TestCase):
                                      for call in self.calls[:self.calls.index(write)]))
                 self.assertEqual(json.loads(self.upgrade_inputs[-1]), failed_values)
                 self.assertEqual((self.phase, self.traffic, self.status), (target, traffic, "deployed"))
-                self.assertIn("endpointslices", self.calls[-1])
+                self.assertIn("endpointslices", self.calls[-2])
                 self.calls.clear()
                 self.invoke(*command, "--recover")
                 self.assertFalse(self.writes())
@@ -369,6 +430,88 @@ class DeployTest(unittest.TestCase):
         self.release_changed_during_rollout = True
         with self.assertRaisesRegex(SystemExit, "revision changed"):
             self.invoke("serve", "--accepted")
+        self.assertFalse(self.writes())
+
+    def test_multi_workspace_gateways_verify_each_deployment_service_and_endpoints(self):
+        gateways = [
+            {"name": "dev", "workspace": "enterprise/dev", "replicas": 2},
+            {"name": "support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
+        ]
+        self.set_phase("gateway")
+
+        self.gateways = gateways
+        self.invoke("serve", "--accepted")
+
+        self.assertEqual(len(self.writes()), 1)
+        self.assertTrue(any("deployment/hiroute-gateway-dev" in c for c in self.calls))
+        self.assertTrue(any("deployment/hiroute-gateway-support" in c for c in self.calls))
+        self.assertTrue(any("kubernetes.io/service-name=hiroute-gateway-dev" in c for c in self.calls))
+        self.assertTrue(any("kubernetes.io/service-name=hiroute-gateway-support" in c for c in self.calls))
+
+    def test_each_gateway_retains_its_own_identity_and_open_state(self):
+        self.gateways = [
+            {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "dev-gateway"},
+            {"name": "support", "workspace": "enterprise/support", "replicas": 3,
+             "image": "example.invalid/support:fixture", "serviceAccount": "support-gateway", "traffic": "closed"},
+        ]
+        self.set_phase("gateway")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.invoke("serve", "--accepted")
+        self.assertIn("Traffic is accepted by Gateway Services hiroute-gateway-dev.", output.getvalue())
+        self.assertIn("hiroute-gateway-support remain closed", output.getvalue())
+        self.assertTrue(any("app.kubernetes.io/instance=hiroute-gateway-support" in part
+                            for command in self.calls for part in command))
+        self.set_phase("gateway")
+        self.calls.clear()
+        def wrong_support_identity(deployment):
+            if deployment["metadata"]["name"] == "hiroute-gateway-support":
+                deployment["spec"]["template"]["spec"]["serviceAccountName"] = "dev-gateway"
+        self.deployment_drift = wrong_support_identity
+        with self.assertRaisesRegex(SystemExit, "ServiceAccount"):
+            self.invoke("serve", "--accepted")
+        self.assertFalse(self.writes())
+
+    def test_gateway_identity_drift_blocks_opening_before_any_upgrade(self):
+        self.set_phase("gateway")
+        for name, mutate in [
+            ("workspace", lambda d: d["spec"]["template"]["spec"]["containers"][0]["args"].__setitem__(1, "another/workspace")),
+            ("account", lambda d: d["spec"]["template"]["spec"].__setitem__("serviceAccountName", "hiroute-management")),
+            ("selector", lambda d: d["spec"]["selector"]["matchLabels"].__setitem__("other", "gateway")),
+        ]:
+            with self.subTest(name=name):
+                self.calls.clear()
+                self.deployment_drift = mutate
+                with self.assertRaises(SystemExit):
+                    self.invoke("serve", "--accepted")
+                self.assertFalse(self.writes())
+
+    def test_foreign_or_unready_pods_cannot_pass_closed_gateway_acceptance(self):
+        self.set_phase("gateway")
+        for mutate in [
+            lambda pods: pods[0]["metadata"]["ownerReferences"][0].__setitem__("uid", "foreign-rs"),
+            lambda pods: pods[0]["status"]["conditions"][0].__setitem__("status", "False"),
+            lambda pods: pods[0]["spec"]["containers"][0]["args"].__setitem__(1, "other/workspace"),
+        ]:
+            self.calls.clear()
+            self.pod_drift = mutate
+            with self.assertRaises(SystemExit):
+                self.invoke("serve", "--accepted")
+            self.assertFalse(self.writes())
+
+    def test_release_change_during_endpoint_check_cannot_report_success(self):
+        self.set_phase("serving")
+        self.release_changed_during_endpoints = True
+        with self.assertRaisesRegex(SystemExit, "revision changed during endpoint checks"):
+            self.invoke("serve", "--accepted")
+        self.assertFalse(self.writes())
+
+    def test_matching_endpoint_count_with_foreign_uid_is_rejected(self):
+        self.set_phase("serving")
+        self.endpoint_drift = lambda endpoints: endpoints[0]["targetRef"].__setitem__("uid", "foreign-pod")
+        with self.assertRaisesRegex(SystemExit, "Ready endpoints"):
+            with patch.object(install.time, "monotonic", side_effect=[0, 31]):
+                self.invoke("serve", "--accepted")
         self.assertFalse(self.writes())
 
 

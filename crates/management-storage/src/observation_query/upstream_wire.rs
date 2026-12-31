@@ -169,6 +169,25 @@ impl PgUpstreamWireStore {
         })
     }
 
+    /// Construct a workspace-bound upstream wire store reusing an already-resolved
+    /// control epoch, shared PG pool, and shared encoder concurrency semaphore.
+    pub fn for_workspace(
+        &self,
+        workspace: hiroute_domain::WorkspaceId,
+        epoch: String,
+    ) -> Result<Self, Error> {
+        if epoch.is_empty() || epoch.len() > 256 {
+            return Err(Error::InvalidQuery);
+        }
+        Ok(Self {
+            pool: self.pool.clone(),
+            workspace: workspace.to_string(),
+            snapshots: self.snapshots.for_workspace(workspace),
+            encoders: Arc::clone(&self.encoders),
+            epoch,
+        })
+    }
+
     /// A successful result confirms durable storage; true means exact replay.
     pub async fn receive(
         &self,
@@ -188,10 +207,7 @@ impl PgUpstreamWireStore {
         }
         let capture = Capture::from_upload(payload)?;
         capture.validate()?;
-        let authority = match self
-            .snapshots
-            .cached_tier2_authority(source, false, true)
-        {
+        let authority = match self.snapshots.cached_tier2_authority(source, false, true) {
             Some(cached) => cached,
             None => {
                 let snapshots = self.snapshots.clone();

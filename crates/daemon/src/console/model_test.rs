@@ -2,7 +2,7 @@
 use super::{auth::SessionIdentity, contexts::Context, http::auth_failure, server::Server};
 use hiroute_domain::{
     AgentPlanId, GatewayAuthenticationSemanticsV1, GatewayHeaderSemanticsV1, PlanLifecycleV1,
-    ProtectedSecret, UpstreamProtocol,
+    ProtectedSecret, UpstreamProtocol, WorkspaceId,
 };
 use hiroute_integrations::{
     ModelConnectionBaseKindV1, ModelConnectionProbeCredentialV1, ModelConnectionTargetInputV1,
@@ -42,6 +42,7 @@ pub(super) async fn run(
     server: Arc<Server>,
     identity: SessionIdentity,
     context: Arc<Context>,
+    target_workspace: WorkspaceId,
     body: &[u8],
 ) -> Result<Value, Failure> {
     let input: Input = serde_json::from_slice(body).map_err(|_| INVALID)?;
@@ -72,8 +73,7 @@ pub(super) async fn run(
                 expected_model_revision,
                 message,
             } => workspace
-                .model_provider
-                .as_ref()
+                .workspace_provider(&target_workspace)?
                 .ok_or(UNAVAILABLE)?
                 .test_saved_model(
                     source_id,
@@ -93,7 +93,7 @@ pub(super) async fn run(
             } => {
                 let key = ProtectedSecret::new(client_key.into_bytes()).map_err(|_| INVALID)?;
                 let id = AgentPlanId::parse(&agent_plan_id).map_err(|_| INVALID)?;
-                let repo = &workspace.repository;
+                let repo = workspace.workspace_repository(&target_workspace)?;
                 let head = repo
                     .plan_head(repo.workspace(), &id)
                     .map_err(|_| UNAVAILABLE)?;
@@ -103,11 +103,10 @@ pub(super) async fn run(
                         && h.model_alias.as_str() == model_alias
                 }) {
                     let origin = workspace
-                        .test_gateway_origin
-                        .as_deref()
+                        .test_gateway_origin_for(&target_workspace)
                         .ok_or(UNAVAILABLE)?;
                     verify()?;
-                    gateway(origin, protocol, &model_alias, &message, &key)
+                    gateway(&origin, protocol, &model_alias, &message, &key)
                 } else {
                     Err(ModelTestError::Stale)
                 }

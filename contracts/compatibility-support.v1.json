@@ -291,7 +291,7 @@
     "hiroute.historical-applicability-test-result/v1",
     "hiroute.historical-applicability-test/v1",
     "hiroute.key-budget/v1",
-    "hiroute.kube-token-review-cache/v1",
+    "hiroute.kube-token-review-cache/v2",
     "hiroute.launcher-upgrade-status/v1",
     "hiroute.launcher-upgrade/v1",
     "hiroute.lease/v1",
@@ -3178,6 +3178,19 @@
         "crates/observation/src/store/safe_facts.rs",
         "crates/observation/src/query_v2/facts.rs",
         "crates/management-storage/src/observation_query/queries.rs"
+      ]
+    },
+    {
+      "contract": "hiroute.observation.ack/v2",
+      "field": "retained enterprise development Tier2 grant claim_uid at 93e4277cb",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/observation_query/tier2",
+      "reason": "The bootstrap-observation migration preserves historical claim identities and their constraints while adapting current omitted Direct claim_uid writes. Retired grants copy claims only from the same workspace, epoch, channel and exact workload. Fresh databases create no historical column or trigger.",
+      "removal_condition": "Retire only after retained claim_uid databases and their recovery copies have been explicitly retired or converted with preserved claim identities.",
+      "allowed_paths": [
+        "crates/management-storage/src/observation_query/tier2/legacy_registration.rs",
+        "crates/management-storage/src/observation_query/tier2/legacy-registration.sql",
+        "crates/management-storage/tests/migration/legacy_registration.rs"
       ]
     }
   ]

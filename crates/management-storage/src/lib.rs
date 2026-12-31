@@ -19,6 +19,7 @@ pub mod repository;
 mod schema;
 pub use repository::snapshot;
 pub mod tier1;
+pub mod workspace_directory;
 
 pub use config::PgConfig;
 pub use migration::RollbackRange;

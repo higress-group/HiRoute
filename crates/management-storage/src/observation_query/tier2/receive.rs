@@ -44,9 +44,9 @@ impl PgTier2Store {
             if authorities.contains_key(&id) || missing.contains_key(&id) {
                 continue;
             }
-            if let Some(cached) = self
-                .snapshots
-                .cached_tier2_authority(&record.source, self.managed_capture, false)
+            if let Some(cached) =
+                self.snapshots
+                    .cached_tier2_authority(&record.source, self.managed_capture, false)
             {
                 authorities.insert(id, Ok(cached));
             } else {
@@ -133,7 +133,8 @@ impl PgTier2Store {
                     )
                     .await
                     .inspect_err(|_| {
-                        self.snapshots.invalidate_tier2_authority(authority.version());
+                        self.snapshots
+                            .invalidate_tier2_authority(authority.version());
                         receive_failure("admit_authority");
                     })?,
                     Ok(None) => {}
@@ -168,7 +169,7 @@ impl PgTier2Store {
         let mut outcomes = Vec::new();
         let mut changed = false;
         let mut origin_proofs = BTreeSet::new();
-        let mut verified_registrations = BTreeSet::new();
+        let mut verified_registrations = std::collections::HashSet::new();
         let mut verified_requests = BTreeSet::new();
         let stream_read_stmt = tx
             .prepare_cached(

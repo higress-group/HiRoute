@@ -163,10 +163,13 @@ budget reservations cannot be used for direct tests.
 
 For `kind: gateway`, supply `agent_plan_id`, `head_revision`, `model_alias`,
 `protocol` and a separate `client_key`. The route must be enabled at the specified
-revision. Operators set `HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN` on the Management
-process to a trusted Gateway service origin. Without it Gateway testing is
-unavailable. Use TLS outside trusted private networks. The browser cannot set
-an endpoint. Gateway authorization, billing and capture policies apply.
+revision. Operators configure per-workspace Gateway service origins in
+`sync.json` (`test_gateway_origins`) or via `HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGINS`
+(JSON map `{workspace_id: origin}`), with `HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN`
+retained as the fallback for the startup default workspace. Without a matching
+origin for the target workspace, Gateway testing is unavailable. Use TLS outside
+trusted private networks. The browser cannot set an endpoint. Gateway
+authorization, billing and capture policies apply.
 
 Both paths send one non-streaming text request using `responses`, `messages` or
 `chat_completions`. The request uses the existing probe output ceiling of 4096
@@ -195,29 +198,70 @@ The save uses the source revision captured for the check. If another administrat
 
 ## Gateway cluster
 
-In a trusted Management Console session, open **Gateway cluster** and use
-**Refresh** to read the latest observations for this workspace. Compare the
-target version with each Gateway's last confirmed version. A rejection shows
-the affected version and a reason. A different control epoch cannot be ranked
-by revision alone. Contact becomes stale after 60 seconds without a successful
-sync. Expand **History** to see stale sessions, including those from replaced
-Pods. Recent rejections remain visible when history is collapsed. Check
-Kubernetes separately for readiness and expected replicas.
+In a trusted enterprise Management Console session, the outer sidebar focuses on
+**Cluster management** (default landing view, listing active workspaces as
+shortcuts) and **Settings**. Local `--role all` sessions retain the standard
+single-workspace sidebar unchanged.
 
-The owner-authenticated JSON POST to `/api/console/v1/workspace/gateway-instances/read`
-accepts only `{}`. The server selects the workspace. The response contains
-`instances` and `truncated`. Only the 100 most recently contacted sessions are
-shown. Each version includes a control epoch, decimal-string revision and digest.
-An empty list means no sessions were observed. A failed read offers retry, while
-older services without this endpoint show an unsupported-version message.
+Open **Cluster management** to inspect every registered Workspace (each
+representing one isolated business gateway), its bound Kubernetes
+ServiceAccounts, active Gateway instance status and PostgreSQL pool health.
+Administrators can create a new blank Workspace, rename display names, bind or
+unbind Kubernetes `(namespace, service_account)` pairs, and archive retired
+non-default Workspaces (two-state lifecycle: `active` / `archived`).
 
-For [Management pool diagnostics](management-postgres.md#inspecting-connection-acquisition),
-send an authenticated POST with `{}` to `/api/console/v1/workspace/gateway-instances/pool`.
-It uses the same owner and context checks and remains available when the database pool is full.
+Select any Workspace to enter its secondary navigation (**Instances**,
+**Models**, **Smart routing**, **Sessions**, **Capture config**). Inside
+a Workspace, **Instances** compares the target version with each Gateway's last
+confirmed version, shows rejection reasons and reveals stale/replaced Pod
+sessions under **History**. Archived Workspaces stay accessible in read-only
+mode for historical Sessions and configuration review while rejecting writes.
+The overview counts contacts in the last 60 seconds. A replaced Pod may still
+appear briefly. Check Kubernetes readiness before opening traffic. Expand a
+workspace to inspect its sync records. The return arrow remains available in
+compact navigation.
+
+Open **Models** in the selected workspace to configure upstream connections and
+their endpoints. **Models → Model mappings** offers a Gateway test only when the
+selected workspace has a configured test origin. An upstream test is independent
+of that origin. Switching workspaces clears prior editor targets and cancels
+outstanding workspace reads. Signing out ends local access and stops polling
+immediately, even when revoking the server session takes longer.
+
+Each browser tab isolates `ProductSession` and confirmation authority by
+`(session_id, context_id, workspace_id)`.
+
+Owner-authenticated cluster management endpoints under `/api/console/v1/cluster/`:
+
+- `POST /api/console/v1/cluster/workspaces/read` (`{}`) returns
+  `defaultWorkspaceId`, PostgreSQL `pool` metrics, and all `workspaces` with
+  their active workload bindings, latest target version, gateway instances and
+  whether a Gateway test origin is configured.
+- `POST /api/console/v1/cluster/workspaces/create` creates a new blank `active`
+  workspace and its optional Kubernetes ServiceAccount binding in one transaction.
+  A binding conflict leaves the workspace ID available for another attempt.
+  Control and observation initialization follows the commit and can be retried.
+- `POST /api/console/v1/cluster/workspaces/update` renames a Workspace's display
+  name.
+- `POST /api/console/v1/cluster/workspaces/archive` archives a non-default
+  Workspace, revoking its workload bindings immediately.
+- `POST /api/console/v1/cluster/workloads/bind` and
+  `/api/console/v1/cluster/workloads/unbind` manage `(namespace, service_account)`
+  bindings. Drain traffic before confirming **Unbind**. The Console sends the
+  observed `workspace_id` and `binding_generation`. If the account has been
+  reassigned or rebound, HTTP 409 `WORKLOAD_BINDING_CHANGED` leaves the
+  replacement intact. Review the refreshed binding before retrying.
+
+Existing `/api/console/v1/workspace/*` and `/api/console/v1/command/*` endpoints
+accept an optional `X-HiRoute-Workspace` header in Management mode (defaulting
+to the startup workspace when omitted; rejected in `--role all`). The legacy
+single-workspace `POST /api/console/v1/workspace/gateway-instances/read` (`{}`)
+and `POST /api/console/v1/workspace/gateway-instances/pool` (`{}`) endpoints
+remain supported for compatibility and pool diagnostics.
 
 ## Workspace content capture
 
-In an enterprise management Console, open **Gateway configuration → Workspace content capture**. An administrator signed in with a management
+In an enterprise management Console, open **Cluster management → workspace → Capture config → Workspace content capture**. An administrator signed in with a management
 Console owner credential can turn capture on or off for the workspace. New
 workspaces start with the saved policy Off. The setting covers request and
 response bodies on managed Gateways. Turning it off keeps already retained

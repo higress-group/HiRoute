@@ -136,6 +136,7 @@ impl RequestSnapshot {
     pub(super) fn renewed(&self, validity: ValidityWindow) -> Self {
         Self {
             version: self.version.clone(),
+            runtime_state_namespace: Arc::clone(&self.runtime_state_namespace),
             validity,
             material_deadline: self.material_deadline,
             renewal_deadline: self.renewal_deadline,

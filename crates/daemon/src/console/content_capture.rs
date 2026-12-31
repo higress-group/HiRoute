@@ -1,44 +1,246 @@
 //! The authenticated management Console owns this workspace policy surface.
 use super::{auth::SessionIdentity, contexts::Context, http::auth_failure, server::Server};
+use crate::control::{
+    ControlConnectionBudgets, InProcessControl, LocalControlDaemon,
+    enterprise::EnterpriseWorkspaceRegistry,
+    runtime::enterprise_config::provider::EnterpriseProvider,
+};
 use hiroute_control_protocol::upstream_capture::UpstreamCaptureLimits;
-use hiroute_domain::{ObservationQueryError, ObservationReaderContext, PortError, PortErrorCode};
-use hiroute_management_storage::repository::PgControlRepository;
+use hiroute_domain::{
+    ObservationQueryError, ObservationReaderContext, PortError, PortErrorCode, WorkspaceId,
+};
+use hiroute_management_storage::{
+    observation_query::PgObservationStore, repository::PgControlRepository,
+    workspace_directory::WorkspaceStatus,
+};
+use hiroute_product_session::HostAuthority;
 use http::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, OnceLock},
+    collections::BTreeMap,
+    sync::{Arc, OnceLock, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct ContentCapture {
-    pub(super) test_gateway_origin: Option<String>,
-    pub(super) model_provider:
-        Option<Arc<crate::control::runtime::enterprise_config::provider::EnterpriseProvider>>,
+    pub(super) test_gateway_origins: RwLock<BTreeMap<WorkspaceId, String>>,
+    pub(super) model_provider: Option<Arc<EnterpriseProvider>>,
     pub(super) repository: PgControlRepository,
-    pub(super) upstream_captures:
-        OnceLock<Arc<hiroute_management_storage::observation_query::PgObservationStore>>,
+    pub(super) upstream_captures: OnceLock<Arc<PgObservationStore>>,
+    pub(super) registry: Option<Arc<EnterpriseWorkspaceRegistry>>,
+    base_daemon: Option<LocalControlDaemon>,
+    budgets: Option<ControlConnectionBudgets>,
     managed_listener: OnceLock<CancellationToken>,
 }
 
+fn load_env_test_gateway_origins(default_workspace: &WorkspaceId) -> BTreeMap<WorkspaceId, String> {
+    let mut origins = BTreeMap::new();
+    if let Ok(raw) = std::env::var("HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGINS")
+        && let Ok(parsed) = serde_json::from_str::<BTreeMap<String, String>>(&raw)
+    {
+        for (workspace, origin) in parsed {
+            let trimmed = origin.trim();
+            if !trimmed.is_empty()
+                && let Ok(ws) = WorkspaceId::parse(workspace)
+            {
+                origins.insert(ws, trimmed.to_owned());
+            }
+        }
+    }
+    if let Ok(origin) = std::env::var("HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN") {
+        let trimmed = origin.trim();
+        if !trimmed.is_empty() {
+            origins
+                .entry(default_workspace.clone())
+                .or_insert_with(|| trimmed.to_owned());
+        }
+    }
+    origins
+}
+
 impl ContentCapture {
-    pub(super) fn new(runtime: &crate::control::enterprise::EnterpriseRuntime) -> Self {
+    pub(super) fn new(
+        runtime: &crate::control::enterprise::EnterpriseRuntime,
+        base_daemon: Option<LocalControlDaemon>,
+        budgets: Option<ControlConnectionBudgets>,
+    ) -> Self {
+        let repository = runtime.repository();
+        let origins = load_env_test_gateway_origins(repository.workspace());
         Self {
+            test_gateway_origins: RwLock::new(origins),
             model_provider: runtime.model_provider(),
-            test_gateway_origin: std::env::var("HIROUTE_MANAGEMENT_TEST_GATEWAY_ORIGIN").ok(),
-            ..Self::from_repository(runtime.repository())
+            repository,
+            upstream_captures: OnceLock::new(),
+            registry: Some(runtime.registry()),
+            base_daemon,
+            budgets,
+            managed_listener: OnceLock::new(),
         }
     }
 
+    #[cfg(test)]
     pub(super) fn from_repository(repository: PgControlRepository) -> Self {
         Self {
             repository,
             model_provider: None,
-            test_gateway_origin: None,
+            test_gateway_origins: RwLock::new(BTreeMap::new()),
             upstream_captures: OnceLock::new(),
+            registry: None,
+            base_daemon: None,
+            budgets: None,
             managed_listener: OnceLock::new(),
         }
+    }
+
+    pub(super) fn default_workspace(&self) -> WorkspaceId {
+        self.repository.workspace().clone()
+    }
+
+    pub(super) fn merge_test_gateway_origins(&self, origins: &BTreeMap<String, String>) {
+        let Ok(mut map) = self.test_gateway_origins.write() else {
+            return;
+        };
+        for (workspace, origin) in origins {
+            let trimmed = origin.trim();
+            if !trimmed.is_empty()
+                && let Ok(ws) = WorkspaceId::parse(workspace.clone())
+            {
+                map.entry(ws).or_insert_with(|| trimmed.to_owned());
+            }
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn set_test_gateway_origin_for(&self, workspace: WorkspaceId, origin: String) {
+        if let Ok(mut map) = self.test_gateway_origins.write() {
+            map.insert(workspace, origin);
+        }
+    }
+
+    pub(super) fn test_gateway_origin_for(&self, workspace: &WorkspaceId) -> Option<String> {
+        self.test_gateway_origins
+            .read()
+            .ok()
+            .and_then(|map| map.get(workspace).cloned())
+    }
+
+    pub(super) fn test_gateway_origins_snapshot(&self) -> BTreeMap<WorkspaceId, String> {
+        self.test_gateway_origins
+            .read()
+            .map(|map| map.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn verify_workspace_access(
+        &self,
+        workspace: &WorkspaceId,
+        require_active: bool,
+    ) -> Result<(), Failure> {
+        let Some(registry) = &self.registry else {
+            return if workspace == self.repository.workspace() {
+                Ok(())
+            } else {
+                Err((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))
+            };
+        };
+        match registry.directory().get_workspace(workspace) {
+            Ok(Some(record)) => {
+                if require_active && record.status == WorkspaceStatus::Archived {
+                    return Err((StatusCode::FORBIDDEN, "WORKSPACE_ARCHIVED"));
+                }
+                Ok(())
+            }
+            Ok(None) => {
+                if workspace == registry.default_workspace() {
+                    Ok(())
+                } else {
+                    Err((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))
+                }
+            }
+            Err(_) => {
+                if workspace == registry.default_workspace() {
+                    Ok(())
+                } else {
+                    Err((StatusCode::SERVICE_UNAVAILABLE, "WORKSPACE_UNAVAILABLE"))
+                }
+            }
+        }
+    }
+
+    pub(super) fn workspace_repository(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<PgControlRepository, Failure> {
+        if workspace == self.repository.workspace() {
+            return Ok(self.repository.clone());
+        }
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))?;
+        let ctx = registry
+            .workspace_context(workspace)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(ctx.repository.clone())
+    }
+
+    pub(super) fn workspace_provider(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<Arc<EnterpriseProvider>>, Failure> {
+        if workspace == self.repository.workspace() {
+            return Ok(self.model_provider.clone());
+        }
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))?;
+        let ctx = registry
+            .workspace_context(workspace)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(ctx.provider.clone())
+    }
+
+    pub(super) fn workspace_observation_store(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<Arc<PgObservationStore>>, Failure> {
+        if workspace == self.repository.workspace() {
+            return Ok(self.upstream_captures.get().cloned());
+        }
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))?;
+        let ctx = registry
+            .workspace_context(workspace)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(ctx.observation_store.clone())
+    }
+
+    pub(super) fn workspace_control_target(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<(hiroute_client_core::Client, Arc<dyn HostAuthority>), Failure> {
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or((StatusCode::NOT_FOUND, "WORKSPACE_NOT_FOUND"))?;
+        let daemon = self.base_daemon.as_ref().ok_or(UNAVAILABLE)?;
+        let budgets = self.budgets.as_ref().ok_or(UNAVAILABLE)?;
+        let ctx = registry
+            .workspace_context(workspace)
+            .map_err(|_| UNAVAILABLE)?;
+        let client = hiroute_client_core::Client::in_process(
+            "console",
+            Arc::new(InProcessControl {
+                daemon: daemon.with_application(ctx.application.clone()),
+                budgets: budgets.clone(),
+            }),
+        );
+        Ok((client, ctx.authority.clone()))
     }
 
     pub(super) fn attach(&self, lifetime: CancellationToken) {
@@ -103,13 +305,13 @@ pub(super) fn now_unix_ms(unavailable: Failure) -> Result<i64, Failure> {
 }
 
 pub(super) fn owner_reader_context(
-    capture: &ContentCapture,
+    workspace: &WorkspaceId,
     identity: &SessionIdentity,
     unavailable: Failure,
     map_error: impl FnOnce(ObservationQueryError) -> Failure,
 ) -> Result<ObservationReaderContext, Failure> {
     ObservationReaderContext::local_user(
-        capture.repository.workspace().clone(),
+        workspace.clone(),
         identity.id.clone(),
         0,
         i64::try_from(identity.expires.saturating_mul(1000)).map_err(|_| unavailable)?,
@@ -187,6 +389,7 @@ impl Command {
         identity: SessionIdentity,
         context: Arc<Context>,
         context_id: &str,
+        workspace: WorkspaceId,
         body: &[u8],
     ) -> Result<Value, Failure> {
         let change = match self {
@@ -233,12 +436,12 @@ impl Command {
             if change.is_some() && !managed_available {
                 return Err(UNMANAGED);
             }
+            let repository = capture.workspace_repository(&workspace)?;
             if upstream {
                 let policy = match change {
-                    Some((revision, enabled, limits)) => capture
-                        .repository
+                    Some((revision, enabled, limits)) => repository
                         .set_upstream_capture_policy_with_limits(revision, enabled, limits),
-                    None => capture.repository.upstream_capture_policy(),
+                    None => repository.upstream_capture_policy(),
                 }
                 .map_err(policy_failure)?;
                 return Ok(json!({
@@ -250,10 +453,10 @@ impl Command {
                 }));
             }
             let policy = match change {
-                Some((revision, enabled, _)) => capture
-                    .repository
-                    .set_content_capture_policy(revision, enabled),
-                None => capture.repository.content_capture_policy(),
+                Some((revision, enabled, _)) => {
+                    repository.set_content_capture_policy(revision, enabled)
+                }
+                None => repository.content_capture_policy(),
             }
             .map_err(policy_failure)?;
             Ok(json!({

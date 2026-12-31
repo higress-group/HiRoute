@@ -44,6 +44,11 @@ gateway:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "2", memory: 1Gi}
 
+# Optional multi-workspace gateways. When empty, a single hiroute-gateway is
+# deployed for `workspace`. Each entry renders an isolated ServiceAccount,
+# Service, Deployment and PodDisruptionBudget (`hiroute-gateway-<name>`).
+gateways: []
+
 monitoring:
   # Import the generated configuration into an existing Prometheus collector.
   enabled: false

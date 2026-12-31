@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 pub struct PgGatewaySnapshots {
     pub(super) repository: PgControlRepository,
     pub(super) protection: SnapshotProtectionKey,
-    verified_active_meta: Arc<Mutex<Option<sync::VerifiedActiveMeta>>>,
+    verified_active_meta: Arc<Mutex<sync::VerifiedActiveMetaCache>>,
     tier2_authorities: Arc<Mutex<tier2::AuthorityCache>>,
 }
 
@@ -51,6 +51,17 @@ impl PgGatewaySnapshots {
             verified_active_meta: Arc::default(),
             tier2_authorities: Arc::default(),
         })
+    }
+
+    /// Rebind this snapshot handle to another workspace while sharing the underlying
+    /// PG pool, protection key, and workspace-keyed bounded caches.
+    pub fn for_workspace(&self, workspace: hiroute_domain::WorkspaceId) -> Self {
+        Self {
+            repository: self.repository.for_workspace(workspace),
+            protection: self.protection.clone(),
+            verified_active_meta: Arc::clone(&self.verified_active_meta),
+            tier2_authorities: Arc::clone(&self.tier2_authorities),
+        }
     }
 
     pub fn workspace(&self) -> &hiroute_domain::WorkspaceId {

@@ -18,6 +18,20 @@ pub struct Summary {
     pub failed: u64,
 }
 
+impl Summary {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        if self.outcome.is_empty() {
+            self.outcome = other.outcome;
+        }
+        self.grants = self.grants.saturating_add(other.grants);
+        self.pages = self.pages.saturating_add(other.pages);
+        self.inspected = self.inspected.saturating_add(other.inspected);
+        self.removed = self.removed.saturating_add(other.removed);
+        self.retained = self.retained.saturating_add(other.retained);
+        self.failed = self.failed.saturating_add(other.failed);
+    }
+}
+
 pub async fn run(
     pool: &PgPool,
     redis: &Arc<SharedRedis>,

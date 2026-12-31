@@ -79,6 +79,38 @@ export async function runConsoleScenarios(client, baseUrl, output) {
     assert(await evaluate(client, '!document.body.innerText.includes("安装命令行") && !document.body.innerText.includes("检查更新")'), 'Browser exposes host-only CLI or update actions');
     assert(await evaluate(client, 'Boolean(document.querySelector(".console-transport-bar.plaintext"))'), 'Persistent plaintext banner is missing');
   });
+  await check('console.session.sign-out-relogin', async () => {
+    await open('ready');
+    await evaluate(client, `(() => {
+      const previous = window.fetch;
+      window.signOutCheck = { calls: 0, release: null };
+      window.fetch = (url, options) => {
+        window.signOutCheck.calls++;
+        if (options?.method === 'DELETE' && String(url).endsWith('/session')) {
+          return new Promise(resolve => { window.signOutCheck.release = () => resolve(Response.json({ code: 'CONSOLE_AUTH_REQUIRED' }, { status: 401 })); });
+        }
+        return previous(url, options);
+      };
+      document.querySelector('.sidebar-sign-out').click();
+    })()`);
+    await waitFor(client, 'Boolean(document.querySelector(".console-login")) && !document.querySelector(".sidebar")');
+    const quiet = await evaluate(client, `new Promise(resolve => {
+      const before = window.signOutCheck.calls;
+      setTimeout(() => resolve(window.signOutCheck.calls === before), 1600);
+    })`);
+    assert(quiet, 'Signed-out confirmation polling still reaches the server');
+    assert(await evaluate(client, '!sessionStorage.getItem("hiroute.console.session") && Boolean(window.signOutCheck.release)'), 'Sign-out waited for revocation or retained the bearer');
+    const signedOut = await client.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await writeFile(path.join(output, 'console-sign-out-pending.png'), Buffer.from(signedOut.data, 'base64'));
+    await evaluate(client, 'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(document.querySelector("input"), "c".repeat(64)); document.querySelector("input").dispatchEvent(new Event("input",{bubbles:true}))');
+    await evaluate(client, 'document.querySelector("form").requestSubmit()');
+    await waitFor(client, 'Boolean(document.querySelector(".sidebar"))');
+    await evaluate(client, 'window.signOutCheck.release()');
+    await evaluate(client, 'new Promise(resolve => setTimeout(resolve, 800))');
+    assert(await evaluate(client, 'Boolean(document.querySelector(".sidebar")) && sessionStorage.getItem("hiroute.console.session")?.length === 64 && !document.querySelector(".console-login")'), 'Old revocation expired the new login');
+    const signedIn = await client.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await writeFile(path.join(output, 'console-sign-out-relogin.png'), Buffer.from(signedIn.data, 'base64'));
+  });
   for (const language of ['zh', 'en']) for (const theme of ['light', 'dark']) for (const [width, height] of [[1200, 813], [755, 600]]) {
     for (const state of ['login', 'expired', 'unavailable', 'assets', 'ready', 'rate-limited', 'session-limit']) {
       await open(state, language, theme, width, height);

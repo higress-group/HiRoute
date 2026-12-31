@@ -248,6 +248,12 @@ impl LocalControlDaemon {
         self
     }
 
+    pub(crate) fn with_application(&self, application: ApplicationService) -> Self {
+        let mut cloned = self.clone();
+        cloned.application = application;
+        cloned
+    }
+
     pub(crate) fn with_upgrade_drain(
         mut self,
         upgrade: Arc<hiroute_host_runtime::UpgradeDrain>,

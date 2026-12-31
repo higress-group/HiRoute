@@ -742,6 +742,153 @@ class ChartTest(unittest.TestCase):
                 result = self.template(*args)
                 self.assert_chart_error(result, error)
 
+    def test_multi_workspace_gateways_render_isolated_workloads_and_test_origins(self):
+        gateways = json.dumps([
+            {
+                "name": "main",
+                "workspace": "enterprise/main",
+                "replicas": 2,
+                "redis": {
+                    "username": "hiroute-gw-main",
+                    "existingSecret": "hiroute-redis-main",
+                },
+            },
+            {
+                "name": "support",
+                "workspace": "enterprise/support",
+                "replicas": 3,
+                "traffic": "closed",
+                "redis": {
+                    "username": "hiroute-gw-support",
+                    "existingSecret": "hiroute-redis-support",
+                },
+            },
+            {
+                "name": "canary",
+                "workspace": "enterprise/canary",
+                "serviceAccount": "custom-canary-sa",
+                "testGatewayOrigin": "",
+            },
+        ])
+        base = self.values("external", "workloads") + list(IMAGES) + [
+            "--is-upgrade", "--set", "phase=serving",
+            "--set-json", f"gateways={gateways}",
+            "--set", "monitoring.enabled=true,monitoring.serviceAccount=prometheus,monitoring.namespace=monitoring",
+        ]
+        objects = self.render(*base)
+        self.assertNotIn(("Deployment", "hiroute-gateway"), objects)
+        self.assertNotIn(("Service", "hiroute-gateway"), objects)
+        self.assertNotIn(("ServiceAccount", "hiroute-gateway"), objects)
+
+        for name, sa, ws, replicas, traffic, redis_user, redis_secret in [
+            ("hiroute-gateway-main", "hiroute-gateway-main", "enterprise/main", 2, "accepted",
+             "hiroute-gw-main", "hiroute-redis-main"),
+            ("hiroute-gateway-support", "hiroute-gateway-support", "enterprise/support", 3, "closed",
+             "hiroute-gw-support", "hiroute-redis-support"),
+            ("hiroute-gateway-canary", "custom-canary-sa", "enterprise/canary", 2, "accepted",
+             "hiroute-gateway", "hiroute-redis-gateway"),
+        ]:
+            self.assertIn(("ServiceAccount", sa), objects)
+            svc = objects[("Service", name)]
+            self.assertEqual(svc["spec"]["selector"], {
+                "app.kubernetes.io/name": "hiroute-gateway",
+                "app.kubernetes.io/instance": name,
+                "hiroute.io/traffic": traffic,
+            })
+            deploy = objects[("Deployment", name)]
+            self.assertEqual(deploy["spec"]["replicas"], replicas)
+            self.assertEqual(deploy["spec"]["selector"]["matchLabels"], {
+                "app.kubernetes.io/name": "hiroute-gateway",
+                "app.kubernetes.io/instance": name,
+            })
+            labels = deploy["spec"]["template"]["metadata"]["labels"]
+            self.assertEqual(labels["app.kubernetes.io/name"], "hiroute-gateway")
+            self.assertEqual(labels["app.kubernetes.io/instance"], name)
+            self.assertEqual(labels["hiroute.io/gateway"], name.removeprefix("hiroute-gateway-"))
+            if traffic == "accepted":
+                self.assertEqual(labels.get("hiroute.io/traffic"), "accepted")
+            else:
+                self.assertNotIn("hiroute.io/traffic", labels)
+            spec = pod(deploy)
+            self.assertEqual(spec["serviceAccountName"], sa)
+            args = spec["containers"][0]["args"]
+            self.assertEqual(args[args.index("--sync-workspace") + 1], ws)
+            self.assertEqual(args[args.index("--redis-username") + 1], redis_user)
+            self.assertEqual(args[args.index("--redis-prefix") + 1], "hiroute:enterprise:main:")
+            self.assertEqual(by_name(spec["volumes"])["redis-credentials"]["secret"]["secretName"], redis_secret)
+            pdb = objects[("PodDisruptionBudget", name)]
+            self.assertEqual(pdb["spec"]["selector"]["matchLabels"], {
+                "app.kubernetes.io/name": "hiroute-gateway",
+                "app.kubernetes.io/instance": name,
+            })
+
+        sync = json.loads(objects[("ConfigMap", "hiroute-management-config")]["data"]["sync.json"])
+        self.assertEqual(sync["gateway_service_account"], "hiroute-gateway-main")
+        self.assertEqual(sync["test_gateway_origins"], {
+            "enterprise/main": f"http://hiroute-gateway-main.{NAMESPACE}.svc:8317",
+            "enterprise/support": f"http://hiroute-gateway-support.{NAMESPACE}.svc:8317",
+        })
+        scrape = self.decode_yaml(objects[("ConfigMap", "hiroute-usage-monitor")]["data"]["prometheus.yaml"])
+        selectors = {tuple(rule["source_labels"]): rule for rule in scrape["scrape_configs"][0]["relabel_configs"]}
+        self.assertEqual(selectors[("__meta_kubernetes_pod_label_hiroute_io_gateway",)]["target_label"], "gateway")
+
+    def test_multi_workspace_maintenance_pauses_every_gateway_during_schema_upgrade(self):
+        entries = [
+            {"name": "main", "workspace": "enterprise/main", "replicas": 2},
+            {"name": "support", "workspace": "enterprise/support", "replicas": 3, "traffic": "closed"},
+        ]
+        base = self.values("external", "workloads") + list(IMAGES) + [
+            "--is-upgrade", "--set", "phase=gateway,management.paused=true,management.gatewayDrained=true",
+            "--set-json", f"gateways={json.dumps(entries)}",
+        ]
+        stopped = self.render(*base, "--set", "bootstrap.enabled=false")
+        migrating = self.render(*base, "--set", "bootstrap.enabled=true")
+        for objects in [stopped, migrating]:
+            self.assertEqual(objects["Deployment", "hiroute-management"]["spec"]["replicas"], 0)
+            for entry in entries:
+                name = "hiroute-gateway-" + entry["name"]
+                self.assertEqual(objects["Deployment", name]["spec"]["replicas"], 0)
+                self.assertEqual(objects["Service", name]["spec"]["selector"]["hiroute.io/traffic"], "closed")
+        command = pod(migrating["Job", "hiroute-bootstrap-r1"])["containers"][0]["command"][-1]
+        self.assertLess(command.index("bootstrap-control"), command.index("bootstrap-observation"))
+        self.assertLess(command.index("bootstrap-observation"), command.index("runtime.json probe"))
+        self.assertFalse(any(kind == "Job" for kind, _ in stopped))
+        resumed = self.render(*base, "--set", "management.paused=false,management.gatewayDrained=false,bootstrap.enabled=false")
+        self.assertEqual(resumed["Deployment", "hiroute-management"]["spec"]["replicas"], 1)
+        for entry in entries:
+            self.assertEqual(resumed["Deployment", "hiroute-gateway-" + entry["name"]]["spec"]["replicas"], entry["replicas"])
+
+    def test_multi_workspace_gateways_validation_fails_closed(self):
+        base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
+        cases = [
+            ("duplicate name", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev"},
+                {"name": "dev", "workspace": "enterprise/ops"},
+            ], "gateway names must be unique"),
+            ("duplicate workspace", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev"},
+                {"name": "ops", "workspace": "enterprise/dev"},
+            ], "gateway workspaces must be unique"),
+            ("duplicate serviceAccount", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "shared-sa"},
+                {"name": "ops", "workspace": "enterprise/ops", "serviceAccount": "shared-sa"},
+            ], "gateway serviceAccounts must be unique"),
+            ("Management serviceAccount", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev", "serviceAccount": "hiroute-management"},
+            ], "must differ from the Management identity"),
+            ("accepted traffic in gateway phase", "phase=gateway", [
+                {"name": "dev", "workspace": "enterprise/dev", "traffic": "accepted"},
+            ], "only in serving phase"),
+            ("shared secret with pg runtime", "phase=serving", [
+                {"name": "dev", "workspace": "enterprise/dev",
+                 "redis": {"username": "gw-dev", "existingSecret": "hiroute-pg-runtime"}},
+            ], "separate Secret objects"),
+        ]
+        for desc, phase, entries, expected in cases:
+            with self.subTest(case=desc):
+                result = self.template(*base, "--set", phase, "--set-json", f"gateways={json.dumps(entries)}")
+                self.assert_chart_error(result, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

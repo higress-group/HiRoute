@@ -4,6 +4,8 @@
 
 #[path = "migration/common.rs"]
 mod common;
+#[path = "migration/legacy_registration.rs"]
+mod legacy_registration;
 
 use common::*;
 use hiroute_domain::WorkspaceId;

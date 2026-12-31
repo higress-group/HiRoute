@@ -35,12 +35,16 @@ pub struct AllowedServiceAccount {
 }
 
 /// Identity established by TokenReview and bound to the request's declaration.
+/// When authenticated through a dynamic multi-workspace `AuthBoundary`,
+/// `workspace_id` and `binding_generation` carry the server-resolved active binding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkloadIdentity {
     pub namespace: String,
     pub service_account: String,
     pub pod_name: String,
     pub pod_uid: String,
+    pub workspace_id: Option<String>,
+    pub binding_generation: u64,
 }
 
 pub(crate) enum ProcessEpochValidation {
@@ -166,23 +170,27 @@ impl KubeTokenReviewer {
         &self,
         token: &str,
         allowed: &AllowedServiceAccount,
+        binding_generation: u64,
         claimed: Option<&InstanceIdentity>,
     ) -> Result<Option<CacheKey>, Status> {
         if !valid_bearer(token) {
             return Err(Status::unauthenticated("invalid workload bearer token"));
         }
         Ok((self.cache_config.positive_ttl_ms > 0)
-            .then(|| cache_key(token, allowed, claimed))
+            .then(|| cache_key(token, allowed, binding_generation, claimed))
             .flatten())
     }
 
     /// The caller bounds this entire future by the shorter review/RPC deadline.
     /// Dropping it cancels local HTTP/body waiting. It spawns no review task and
     /// never dispatches business work, including after an API response arrives.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn authenticate(
         &self,
         token: &str,
         allowed: &AllowedServiceAccount,
+        bound_workspace: Option<&str>,
+        binding_generation: u64,
         claimed: Option<&InstanceIdentity>,
         key: Option<CacheKey>,
         deadline: tokio::time::Instant,
@@ -192,7 +200,14 @@ impl KubeTokenReviewer {
             return Ok(identity);
         }
         let started = Instant::now();
-        let result = self.review_token(token, allowed, claimed).await.map(Arc::new);
+        let result = self
+            .review_token(token, allowed, claimed)
+            .await
+            .map(|mut identity| {
+                identity.workspace_id = bound_workspace.map(str::to_owned);
+                identity.binding_generation = binding_generation;
+                Arc::new(identity)
+            });
         if let Some(key) = key {
             let mut cache = self
                 .positive
@@ -402,6 +417,8 @@ fn validate_review(
         service_account: allowed.service_account.clone(),
         pod_name: pod_name.to_owned(),
         pod_uid: pod_uid.to_owned(),
+        workspace_id: None,
+        binding_generation: 0,
     };
     if !identity.matches_instance(claimed, ProcessEpochValidation::Unchecked) {
         return Err(Status::permission_denied("workload identity mismatch"));

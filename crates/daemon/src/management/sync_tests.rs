@@ -77,6 +77,8 @@ fn caller() -> WorkloadIdentity {
         service_account: "gateway".into(),
         pod_name: "gateway-0".into(),
         pod_uid: "pod-t07".into(),
+        workspace_id: None,
+        binding_generation: 0,
     }
 }
 fn full(response: &v1::SyncConfigResponse) -> &v1::BundleManifest {

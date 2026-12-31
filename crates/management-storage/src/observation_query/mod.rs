@@ -118,6 +118,35 @@ impl PgObservationStore {
             deletion_workspace: None,
         }
     }
+
+    /// Rebind this observation store to another workspace and control epoch while
+    /// sharing the same PG pool bridge and cursor signing authority.
+    pub fn for_workspace(
+        &self,
+        workspace: hiroute_domain::WorkspaceId,
+        control_epoch: String,
+        distributed_deletions: bool,
+    ) -> Result<Self, Error> {
+        if control_epoch.is_empty() || control_epoch.len() > 256 {
+            return Err(Error::InvalidQuery);
+        }
+        Ok(Self {
+            bridge: Arc::clone(&self.bridge),
+            maintenance_running: Arc::clone(&self.maintenance_running),
+            maintenance_errors: Arc::clone(&self.maintenance_errors),
+            epoch: control_epoch,
+            authority: Arc::clone(&self.authority),
+            deletion_workspace: distributed_deletions.then_some(workspace),
+        })
+    }
+
+    pub fn control_epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    pub fn distributed_deletions_enabled(&self) -> bool {
+        self.deletion_workspace.is_some()
+    }
 }
 impl PgPool {
     /// Migration-role entry. Existing original Tier 1 records are preserved.
@@ -158,7 +187,7 @@ impl PgPool {
             .await
             .map_err(PgError::database)?;
 
-        tier2::install(&tx).await?;
+        tier2::install(&tx, &self.config.schema).await?;
         tx.batch_execute(include_str!("upstream_wire/schema.sql"))
             .await
             .map_err(PgError::database)?;

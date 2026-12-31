@@ -179,7 +179,27 @@ async fn project_stage(
             "INSERT INTO observation_analysis_reason_stage(workspace,control_epoch,segment_id,session_id,plan_id,first_at_ms,last_at_ms,first_turn_id,last_turn_id,first_ordinal,last_ordinal,last_sequence,first_request_id,last_request_id,history) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13,$14,$15) ON CONFLICT(workspace,control_epoch,segment_id) DO UPDATE SET first_at_ms=excluded.first_at_ms,last_at_ms=excluded.last_at_ms,first_turn_id=excluded.first_turn_id,last_turn_id=excluded.last_turn_id,first_ordinal=excluded.first_ordinal,last_ordinal=excluded.last_ordinal,last_sequence=excluded.last_sequence,first_request_id=excluded.first_request_id,last_request_id=excluded.last_request_id,history=excluded.history",
         )
         .await?;
-    tx.execute(&stage_upsert_stmt,&[&ws,&epoch,&segment_id,&header.session,&header.plan,&header.first_at,&header.last_at,&header.first_turn,&header.last_turn,&header.first_ordinal.to_string(),&header.last_ordinal.to_string(),&header.last_sequence.to_string(),&header.first_request,&header.last_request,&history]).await?;
+    tx.execute(
+        &stage_upsert_stmt,
+        &[
+            &ws,
+            &epoch,
+            &segment_id,
+            &header.session,
+            &header.plan,
+            &header.first_at,
+            &header.last_at,
+            &header.first_turn,
+            &header.last_turn,
+            &header.first_ordinal.to_string(),
+            &header.last_ordinal.to_string(),
+            &header.last_sequence.to_string(),
+            &header.first_request,
+            &header.last_request,
+            &history,
+        ],
+    )
+    .await?;
     let ids = member_ids(&header);
     // Exact old/new membership delta avoids a per-row scan of a 5 MB ANY array.
     let (removed, changed) = {
@@ -225,7 +245,14 @@ async fn project_stage(
             let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
             tx.execute(
                 &insert_member_stmt,
-                &[&ws, &epoch, &refs, &segment_id, &header.session, &header.first_at],
+                &[
+                    &ws,
+                    &epoch,
+                    &refs,
+                    &segment_id,
+                    &header.session,
+                    &header.first_at,
+                ],
             )
             .await?;
         }
@@ -235,8 +262,11 @@ async fn project_stage(
             "INSERT INTO observation_analysis_reason_event(workspace,control_epoch,event_key,digest,segment_id) VALUES($1,$2,$3,$4,$5)",
         )
         .await?;
-    tx.execute(&event_insert_stmt, &[&ws, &epoch, &event_key, &digest, &segment_id])
-        .await?;
+    tx.execute(
+        &event_insert_stmt,
+        &[&ws, &epoch, &event_key, &digest, &segment_id],
+    )
+    .await?;
     Ok(())
 }
 /// Called under the ingestion namespace lock after request/quality owner admission.
@@ -299,7 +329,12 @@ pub(crate) async fn project(
             if let Some(row) = tx
                 .query_opt(
                     check,
-                    &[&ws, &epoch, &fact.correlation.request_id.as_str(), &event_key],
+                    &[
+                        &ws,
+                        &epoch,
+                        &fact.correlation.request_id.as_str(),
+                        &event_key,
+                    ],
                 )
                 .await?
             {
@@ -592,6 +627,39 @@ pub(crate) async fn hydrate(
         value.decision_failure = failure.clone();
     }
     Ok(())
+}
+
+#[cfg(test)]
+struct Candidate {
+    segment: String,
+}
+
+#[cfg(test)]
+async fn candidate(
+    tx: &deadpool_postgres::Transaction<'_>,
+    ws: &str,
+    epoch: &str,
+    session: &str,
+    request: &str,
+) -> Result<Option<Candidate>, Error> {
+    let row = tx
+        .query_opt(
+            "WITH candidates AS (SELECT m.segment_id,m.first_at_ms FROM observation_analysis_reason_member m WHERE m.workspace=$1 AND m.control_epoch=$2 AND m.request_id=$3 AND m.session_id=$4 UNION SELECT s.segment_id,s.first_at_ms FROM observation_query_turn_member t JOIN observation_analysis_reason_stage s ON s.workspace=t.workspace AND s.control_epoch=t.control_epoch AND s.segment_id=t.state::jsonb->>'segment_id' WHERE t.workspace=$1 AND t.control_epoch=$2 AND t.request_id=$3 AND NOT (t.state::jsonb->>'partial')::boolean AND s.session_id=$4 AND s.history IS NULL) SELECT s.segment_id,s.first_at_ms,c.first_at_ms FROM candidates c JOIN observation_analysis_reason_stage s ON s.workspace=$1 AND s.control_epoch=$2 AND s.segment_id=c.segment_id WHERE s.session_id=$4 AND s.last_at_ms>=0 AND s.last_at_ms<9223372036854775807 AND EXISTS(SELECT 1 FROM observation_query_request r WHERE r.workspace=$1 AND r.control_epoch=$2 AND r.request_id=$3 AND r.session_id=$4) AND NOT EXISTS(SELECT 1 FROM observation_query_tombstone t WHERE t.workspace=s.workspace AND t.control_epoch=s.control_epoch AND t.request_id=s.last_request_id AND NOT EXISTS(SELECT 1 FROM observation_query_request kept WHERE kept.workspace=t.workspace AND kept.control_epoch=t.control_epoch AND kept.request_id=t.request_id)) ORDER BY c.first_at_ms DESC,c.segment_id LIMIT 1",
+            &[&ws, &epoch, &request, &session],
+        )
+        .await
+        .map_err(storage)?;
+    row.map(|row| {
+        if row.try_get::<_, i64>(1).map_err(storage)?
+            != row.try_get::<_, i64>(2).map_err(storage)?
+        {
+            return Err(Error::Corrupt);
+        }
+        Ok(Candidate {
+            segment: row.try_get(0).map_err(storage)?,
+        })
+    })
+    .transpose()
 }
 
 #[cfg(test)]

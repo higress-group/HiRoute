@@ -25,6 +25,7 @@ mod credentials;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub struct ManagementProbeConfig {
     protection: SnapshotProtectionKey,
     policy: GatewaySyncPolicy,

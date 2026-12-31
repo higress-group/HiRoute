@@ -67,6 +67,8 @@ data:
             target_label: pod
           - source_labels: [__meta_kubernetes_pod_uid]
             target_label: pod_uid
+          - source_labels: [__meta_kubernetes_pod_label_hiroute_io_gateway]
+            target_label: gateway
   rules.yaml: |
     groups:
       - name: hiroute.direct-usage

@@ -702,6 +702,35 @@ pre-admission, DDL, post-admission and commit on one physical backend. It checks
 the existing foundation/control schema and preserves incompatible projections;
 it does not create a separate migration coordinator.
 
+For an existing enterprise database, take and verify a complete pre-upgrade
+backup, drain Management writers, and run the current migration command before
+starting the matching Management binary:
+
+```sh
+hiroute-management-db --config /run/management-pg/migration.json bootstrap-observation --runtime-role hiroute_runtime
+```
+
+This entry installs the workspace directory and active ServiceAccount binding
+index through `bootstrap-gateway-sync`, then installs the observation and deletion
+layouts. It preserves directory rows on repeated execution. The runtime role keeps
+SELECT, INSERT and UPDATE on the directory and cannot DELETE either table.
+
+Retained enterprise development databases can have the old required `claim_uid`
+column in `observation_tier2_grant`. The observation migration preserves the column,
+its constraints and all existing values. A migration-owned trigger fills this
+column only when a current Direct writer omits it. Active Direct grants use their
+own authorization ID, and retired Direct grants copy the original claim only from
+the same workspace, epoch, channel and exact workload. Explicit historical claims
+keep their original value. Other missing claims still fail the NOT NULL constraint.
+Fresh databases have no historical column and need no trigger. The migration also
+adopts the helper installed by the earlier validation-cluster upgrade. An unexpected
+column type, nullability or default aborts the observation transaction and preserves
+the database for diagnosis. The control, Gateway sync and observation phases retain
+their existing transaction boundaries, so retrying an interrupted command is safe.
+Do not remove the retained column or helper while those records or recovery copies
+remain in use. Restoring an old binary requires the pre-upgrade backup and the
+[documented recovery procedure](management-pg-recovery.md).
+
 Request projections advance in the same Direct Tier 1 commit transaction for
 each committed record, including sparse sequences. A missing earlier observation
 does not hide later committed facts or establish an exact loss count. Rebuilding

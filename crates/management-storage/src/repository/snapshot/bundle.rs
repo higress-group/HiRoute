@@ -153,7 +153,11 @@ pub(super) async fn read_active_meta_in(
     let row = tx
         .query_opt(
             &stmt,
-            &[&workspace.as_str(), &stamp.control_epoch, &active.to_string()],
+            &[
+                &workspace.as_str(),
+                &stamp.control_epoch,
+                &active.to_string(),
+            ],
         )
         .await
         .map_err(database)?
@@ -510,7 +514,7 @@ impl PgGatewaySnapshots {
                 configuration_digest,
             );
             if let Ok(mut cached) = verified_active_meta.lock() {
-                *cached = verified;
+                cached.set(workspace.as_str(), verified);
             }
             Ok(version.clone())
         })
@@ -538,14 +542,14 @@ impl PgGatewaySnapshots {
         });
         // Update or invalidate process-local verification proof from this full PG read.
         if let Ok(mut cached) = self.verified_active_meta.lock() {
-            *cached = match &result {
-                Ok(Some(bundle)) => bundle
-                    .manifest
-                    .version
-                    .clone()
-                    .and_then(|version| sync::VerifiedActiveMeta::from_verified(bundle, version)),
-                _ => None,
-            };
+            let meta =
+                match &result {
+                    Ok(Some(bundle)) => bundle.manifest.version.clone().and_then(|version| {
+                        sync::VerifiedActiveMeta::from_verified(bundle, version)
+                    }),
+                    _ => None,
+                };
+            cached.set(self.workspace().as_str(), meta);
         }
         result
     }
@@ -595,7 +599,15 @@ pub(super) async fn read_active_in<C: GenericClient + Sync>(
     if linked != expected_refs {
         return Err(corrupt("snapshot.bundle.reference_closure"));
     }
-    verify_references(db, schema, workspace.as_str(), key, &manifest, &expected_refs).await?;
+    verify_references(
+        db,
+        schema,
+        workspace.as_str(),
+        key,
+        &manifest,
+        &expected_refs,
+    )
+    .await?;
     Ok(Some(FrozenGatewayBundle {
         manifest,
         publication_revision: meta.publication_revision,

@@ -80,18 +80,57 @@ impl Target {
                     _ = token.cancelled() => break,
                     _ = tokio::time::sleep(delay) => {}
                 }
-                let result = sweep::scan(
-                    &pool,
-                    &self.redis,
-                    &workspace,
-                    &self.endpoint,
-                    self.allowance,
-                    Some(&token),
-                )
-                .await;
+                let workspaces = match pool.list_active_workspace_ids().await {
+                    Ok(mut list) if !list.is_empty() => {
+                        if !list.contains(&workspace) {
+                            list.push(workspace.clone());
+                        }
+                        list
+                    }
+                    _ => vec![workspace.clone()],
+                };
+                let mut combined = Summary::default();
+                let mut first_error: Option<String> = None;
+                for ws in &workspaces {
+                    if token.is_cancelled() {
+                        break;
+                    }
+                    match sweep::scan(
+                        &pool,
+                        &self.redis,
+                        ws,
+                        &self.endpoint,
+                        self.allowance,
+                        Some(&token),
+                    )
+                    .await
+                    {
+                        Ok(summary) => {
+                            combined.merge(&summary);
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "management quota cleanup workspace={} deferred: {error}",
+                                ws.as_str()
+                            );
+                            combined.failed = combined.failed.saturating_add(1);
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
+                        }
+                    }
+                }
                 if token.is_cancelled() {
                     break;
                 }
+                let result = if workspaces.len() == 1 {
+                    match first_error {
+                        Some(error) => Err(error),
+                        None => Ok(combined),
+                    }
+                } else {
+                    Ok(combined)
+                };
                 delay = next_delay(&result);
                 report(&result);
             }

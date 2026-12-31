@@ -24,7 +24,7 @@ function validateStatus(value: Status): Status {
   return value;
 }
 
-export function CaptureStorageSettings({ language }: { language: Language }) {
+export function CaptureStorageSettings({ language, readOnly = false }: { language: Language; readOnly?: boolean }) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   const heading = useId();
   const [status, setStatus] = useState<Status | null>(null);
@@ -59,7 +59,7 @@ export function CaptureStorageSettings({ language }: { language: Language }) {
     && capacityBytes >= MIB && capacityBytes <= MIB * 1048576
     && Number.isInteger(retentionDays) && retentionDays >= 1 && retentionDays <= 7;
   const dirty = Boolean(status && (capacityBytes !== status.capacity_bytes || retentionDays !== status.retention_days));
-  const unavailable = !status?.managed_available;
+  const unavailable = readOnly || !status?.managed_available;
   const locked = reading || busy || unavailable || confirmation !== null;
   const size = (bytes: number) => `${(bytes / MIB).toLocaleString(language === 'zh' ? 'zh-CN' : 'en', { maximumFractionDigits: 2 })} MiB`;
   const time = (at: number | null) => at === null ? text('暂无记录', 'No record') : new Date(at).toLocaleString(language === 'zh' ? 'zh-CN' : 'en');

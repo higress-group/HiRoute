@@ -77,21 +77,24 @@ pub(crate) fn exercise_online_test(
     saved: &ComputeManagementSourceV2,
     restricted: bool,
 ) {
-    let workspace = ContentCapture::new(runtime);
+    let workspace = ContentCapture::new(runtime, None, None);
     thread::scope(|scope| {
         scope.spawn(move || exercise(workspace, trap, saved, restricted));
     });
 }
 
 fn exercise(
-    mut workspace: ContentCapture,
+    workspace: ContentCapture,
     trap: &TcpListener,
     saved: &ComputeManagementSourceV2,
     restricted: bool,
 ) {
     let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
     gateway.set_nonblocking(true).unwrap();
-    workspace.test_gateway_origin = Some(format!("http://{}", gateway.local_addr().unwrap()));
+    workspace.set_test_gateway_origin_for(
+        workspace.default_workspace(),
+        format!("http://{}", gateway.local_addr().unwrap()),
+    );
     let repo = &workspace.repository;
     let plan = repo.plan_heads(repo.workspace()).unwrap().pop().unwrap();
     let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(workspace)));

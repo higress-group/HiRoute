@@ -3,12 +3,15 @@ use super::{MountedFileError, read_mounted_file};
 pub use crate::control::runtime::enterprise_sync::{GatewaySyncPolicy, ManagementSync};
 use hiroute_gateway::server::remote::bundle::SystemBundleClock;
 use hiroute_management_rpc::{
-    AllowedServiceAccount, AuthBoundary, KubeReviewCacheConfig, KubeReviewConfig,
-    KubeTokenReviewer, ProjectedTls, TlsEvent,
+    AuthBoundary, KubeReviewCacheConfig, KubeReviewConfig, KubeTokenReviewer, ProjectedTls,
+    TlsEvent, usage::PgWorkspaceEpochResolver,
 };
-use hiroute_management_storage::snapshot::SnapshotProtectionKey;
+use hiroute_management_storage::{
+    snapshot::SnapshotProtectionKey, workspace_directory::PgWorkspaceDirectory,
+};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     io::Write,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
@@ -45,6 +48,9 @@ pub struct GatewaySyncDeployment {
     /// Management connection for budget reads and retired reservation maintenance.
     #[serde(default)]
     pub budget_redis: Option<super::ManagementRedisDeployment>,
+    /// Optional per-workspace internal Gateway HTTP origins for Console online model testing.
+    #[serde(default)]
+    pub test_gateway_origins: BTreeMap<String, String>,
 }
 
 pub fn read_deployment(path: &Path) -> Result<GatewaySyncDeployment, String> {
@@ -129,6 +135,7 @@ impl super::ManagementHandle {
                 return Err("management SyncConfig paths must be absolute".into());
             }
         }
+        self._runtime.set_protection_key(key.clone());
         let service = self.gateway_sync(key, config.policy)?;
         let tls = ProjectedTls::load(&config.tls_directory, tls_alerts())
             .map_err(|_| "management RPC TLS unavailable")?;
@@ -141,38 +148,68 @@ impl super::ManagementHandle {
             config.token_review_cache,
         )
         .map_err(|_| "management TokenReview configuration invalid")?;
-        let auth = AuthBoundary::new(
-            reviewer,
-            AllowedServiceAccount {
-                namespace: config.gateway_namespace.clone(),
-                service_account: config.gateway_service_account.clone(),
-            },
-            Duration::from_millis(config.token_review_timeout_ms),
-            config.token_review_concurrency,
-        )
-        .map_err(|_| "management TokenReview policy invalid")?;
-        let epoch = service
+        let _epoch = service
             .snapshots()
             .initialize_workspace()
             .map_err(|_| "management usage epoch unavailable")?;
-        let workspace = service.snapshots().workspace().to_string();
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "management system clock unavailable")?
+                .as_millis(),
+        )
+        .map_err(|_| "management system clock overflow")?;
+        let default_ws = service.snapshots().workspace();
+        PgWorkspaceDirectory::new(self._runtime.repository())
+            .ensure_default_workspace_and_workload(
+                default_ws,
+                default_ws.as_str(),
+                Some((&config.gateway_namespace, &config.gateway_service_account)),
+                now_ms,
+            )
+            .map_err(|_| "management workspace directory bootstrap failed")?;
         let pool = service
             .snapshots()
             .control_repository()
             .usage_pool()
             .map_err(|_| "management usage database unavailable")?;
-        let receiver =
-            hiroute_management_rpc::usage::UsageReceiver::new_direct(pool, workspace, epoch);
+        let workload_cache = Arc::new(super::workload_auth::WorkloadBindingCache::new(
+            pool.clone(),
+        ));
+        self._runtime.attach_workload_cache(workload_cache.clone());
+        let auth = AuthBoundary::new_dynamic(
+            reviewer,
+            workload_cache,
+            Duration::from_millis(config.token_review_timeout_ms),
+            config.token_review_concurrency,
+        )
+        .map_err(|_| "management TokenReview policy invalid")?;
+        let receiver = hiroute_management_rpc::usage::UsageReceiver::new_multi_workspace(
+            pool.clone(),
+            Arc::new(PgWorkspaceEpochResolver::new(pool.clone())),
+        );
         let tier2 = config
             .tier2
             .as_ref()
-            .map(|policy| super::tier2::read_direct_receiver(policy, service.snapshots().clone()))
+            .map(|policy| {
+                super::tier2::read_multi_workspace_receiver(
+                    policy,
+                    pool.clone(),
+                    service.snapshots().clone(),
+                )
+            })
             .transpose()?;
         let managed_capture = tier2.is_some();
         let upstream_wire = if managed_capture {
-            Some(hiroute_management_rpc::upstream_wire::UpstreamWireReceiver::new(
-                hiroute_management_storage::observation_query::upstream_wire::PgUpstreamWireStore::new(service.snapshots().clone())
-                    .map_err(|_| "management upstream capture storage unavailable")?, receiver.clone()))
+            Some(
+                hiroute_management_rpc::upstream_wire::UpstreamWireReceiver::new_multi_workspace(
+                    hiroute_management_storage::observation_query::upstream_wire::PgUpstreamWireStore::new(
+                        service.snapshots().clone(),
+                    )
+                    .map_err(|_| "management upstream capture storage unavailable")?,
+                    receiver.clone(),
+                ),
+            )
         } else {
             None
         };
@@ -192,8 +229,13 @@ impl super::ManagementHandle {
                 upstream_wire,
             },
         )?;
-        if managed_capture && let (Some(console), Some(rpc)) = (&self.console, &self.rpc) {
-            console.attach_managed_capture(rpc.lifetime());
+        if let Some(console) = &self.console {
+            if !config.test_gateway_origins.is_empty() {
+                console.merge_test_gateway_origins(&config.test_gateway_origins);
+            }
+            if managed_capture && let Some(rpc) = &self.rpc {
+                console.attach_managed_capture(rpc.lifetime());
+            }
         }
         Ok(address)
     }

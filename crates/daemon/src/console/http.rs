@@ -8,6 +8,7 @@ use hiroute_diagnostics::{
     error::EventErrorCode,
     event::{ControlOperation, DecisionConsoleEnd, DiagnosticEvent},
 };
+use hiroute_domain::WorkspaceId;
 use hiroute_product_session::failure::DesktopFailure;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
@@ -224,6 +225,25 @@ async fn checked(
         }
         Some(value.to_owned())
     };
+    let requested_workspace = if public {
+        None
+    } else {
+        let mut headers = request.headers().get_all("x-hiroute-workspace").iter();
+        match headers.next() {
+            None => None,
+            Some(first) => {
+                if headers.next().is_some() {
+                    return Err((StatusCode::BAD_REQUEST, "WORKSPACE_INVALID"));
+                }
+                let raw = first
+                    .to_str()
+                    .map_err(|_| (StatusCode::BAD_REQUEST, "WORKSPACE_INVALID"))?;
+                let parsed = WorkspaceId::parse(raw.to_owned())
+                    .map_err(|_| (StatusCode::BAD_REQUEST, "WORKSPACE_INVALID"))?;
+                Some(parsed)
+            }
+        }
+    };
     let limit = hiroute_application_api::LOCAL_CONTROL_MAX_FRAME_BYTES;
     if request
         .headers()
@@ -285,6 +305,7 @@ async fn checked(
             serde_json::to_value(result).map_err(|_| auth_failure(AuthError::Unavailable))?,
         ));
     }
+    let cluster_command = super::cluster_workspaces::Command::from_path(endpoint);
     let capture_command = ContentCaptureCommand::from_path(endpoint);
     let storage_command = super::capture_storage::Command::from_path(endpoint);
     let model_test = endpoint == "/workspace/model-test";
@@ -294,7 +315,8 @@ async fn checked(
         .strip_prefix("/command/")
         .filter(|name| !name.contains('/'))
         .and_then(hiroute_product_session::catalog::product_command);
-    if capture_command.is_none()
+    if cluster_command.is_none()
+        && capture_command.is_none()
         && storage_command.is_none()
         && command.is_none()
         && !model_test
@@ -309,6 +331,63 @@ async fn checked(
         .map_err(|_| (StatusCode::BAD_REQUEST, "REQUEST_INVALID"))?;
     let identity = identity.ok_or(auth_failure(AuthError::Required))?;
     let context_id = context_id.ok_or((StatusCode::BAD_REQUEST, "CLIENT_CONTEXT_INVALID"))?;
+    let target_workspace = match &server.content_capture {
+        Some(capture) => requested_workspace.unwrap_or_else(|| capture.default_workspace()),
+        None => {
+            if requested_workspace.is_some() {
+                return Err((StatusCode::BAD_REQUEST, "WORKSPACE_INVALID"));
+            }
+            server.authority.workspace_id()
+        }
+    };
+    let workspace_mutation = match (capture_command, storage_command, model_test, command) {
+        (Some(ContentCaptureCommand::Set | ContentCaptureCommand::SetUpstream), _, _, _) => true,
+        (
+            _,
+            Some(super::capture_storage::Command::Set | super::capture_storage::Command::Cleanup),
+            _,
+            _,
+        ) => true,
+        (_, _, true, _) => true,
+        (_, _, _, Some(cmd)) => {
+            !super::host_settings::is_host_product(cmd.name.as_str())
+                && cmd.name.as_str() != "stop_observing"
+                && audited(cmd.name.as_str())
+        }
+        _ => false,
+    };
+    let (context_client, context_authority, context_workspace) = if cluster_command.is_some() {
+        (
+            server.client.clone(),
+            server.authority.clone(),
+            server.authority.workspace_id().to_string(),
+        )
+    } else if let Some(capture) = &server.content_capture {
+        let server_ref = Arc::clone(server);
+        let ws = target_workspace.clone();
+        let default_ws = capture.default_workspace();
+        let (client, authority) = tokio::task::spawn_blocking(move || {
+            let capture = server_ref
+                .content_capture
+                .as_ref()
+                .ok_or((StatusCode::SERVICE_UNAVAILABLE, "CONSOLE_UNAVAILABLE"))?;
+            capture.verify_workspace_access(&ws, workspace_mutation)?;
+            if ws == default_ws {
+                Ok((server_ref.client.clone(), server_ref.authority.clone()))
+            } else {
+                capture.workspace_control_target(&ws)
+            }
+        })
+        .await
+        .map_err(|_| auth_failure(AuthError::Unavailable))??;
+        (client, authority, target_workspace.to_string())
+    } else {
+        (
+            server.client.clone(),
+            server.authority.clone(),
+            target_workspace.to_string(),
+        )
+    };
     let context = {
         let server = Arc::clone(server);
         let session_id = identity.id.clone();
@@ -317,8 +396,9 @@ async fn checked(
             match server.contexts.acquire(
                 &session_id,
                 &context_id,
-                server.client.clone(),
-                server.authority.clone(),
+                &context_workspace,
+                context_client.clone(),
+                context_authority.clone(),
                 server.diagnostics.clone(),
             ) {
                 Err(AuthError::Capacity) => {
@@ -326,8 +406,9 @@ async fn checked(
                     server.contexts.acquire(
                         &session_id,
                         &context_id,
-                        server.client.clone(),
-                        server.authority.clone(),
+                        &context_workspace,
+                        context_client,
+                        context_authority,
                         server.diagnostics.clone(),
                     )
                 }
@@ -338,30 +419,65 @@ async fn checked(
         .map_err(|_| auth_failure(AuthError::Unavailable))?
         .map_err(auth_failure)?
     };
-    if let Some(command) = storage_command {
+    if let Some(command) = cluster_command {
         let value = command
             .execute(server.clone(), identity, context, &context_id, &bytes)
             .await?;
         return Ok(json_reply(StatusCode::OK, value));
     }
-    if model_test {
-        audit_command(server, &identity, &context_id, "workspace_model_test", None).await?;
-        let value = super::model_test::run(server.clone(), identity, context, &bytes).await?;
+    if let Some(command) = storage_command {
+        let value = command
+            .execute(
+                server.clone(),
+                identity,
+                context,
+                &context_id,
+                target_workspace,
+                &bytes,
+            )
+            .await?;
         return Ok(json_reply(StatusCode::OK, value));
     }
-    if let Some(query) = gateway_query {
+    if model_test {
+        audit_command(server, &identity, &context_id, "workspace_model_test", None).await?;
         let value =
-            super::gateway_instances::read(query, server.clone(), identity, context, &bytes)
+            super::model_test::run(server.clone(), identity, context, target_workspace, &bytes)
                 .await?;
         return Ok(json_reply(StatusCode::OK, value));
     }
+    if let Some(query) = gateway_query {
+        let value = super::gateway_instances::read(
+            query,
+            server.clone(),
+            identity,
+            context,
+            target_workspace,
+            &bytes,
+        )
+        .await?;
+        return Ok(json_reply(StatusCode::OK, value));
+    }
     if upstream_attempts {
-        let body = super::upstream_capture::read(server.clone(), identity, context, &bytes).await?;
+        let body = super::upstream_capture::read(
+            server.clone(),
+            identity,
+            context,
+            target_workspace,
+            &bytes,
+        )
+        .await?;
         return Ok(json_body(StatusCode::OK, body));
     }
     if let Some(command) = capture_command {
         let value = command
-            .execute(server.clone(), identity, context, &context_id, &bytes)
+            .execute(
+                server.clone(),
+                identity,
+                context,
+                &context_id,
+                target_workspace,
+                &bytes,
+            )
             .await?;
         return Ok(json_reply(StatusCode::OK, value));
     }

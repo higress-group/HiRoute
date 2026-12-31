@@ -72,6 +72,8 @@ fn direct_tier2_still_requires_the_reviewed_pod_identity() {
         service_account: "sa".into(),
         pod_name: "gateway-0".into(),
         pod_uid: "uid".into(),
+        workspace_id: None,
+        binding_generation: 0,
     };
     let mut instance = InstanceIdentity {
         namespace: caller.namespace.clone(),
@@ -114,6 +116,8 @@ fn direct_grant_cache_bounds_entries_and_supports_invalidation() {
         channels: vec![channel],
     };
     let sample_key = |pod_uid: &str, channel: Tier2Channel| DirectGrantKey {
+        workspace_id: "enterprise/dev".into(),
+        binding_generation: 1,
         namespace: "gateway".into(),
         service_account: "sa".into(),
         pod_name: "gateway-0".into(),
@@ -141,4 +145,49 @@ fn direct_grant_cache_bounds_entries_and_supports_invalidation() {
     assert!(cache.get(&newest).is_some());
     cache.remove(&newest);
     assert!(cache.get(&newest).is_none());
+}
+
+#[test]
+fn direct_grant_cache_isolates_workspace_and_binding_generation() {
+    let mut cache = DirectGrantCache::default();
+    let grant = Tier2HolderGrant {
+        authorization_id: "direct:uid:content".into(),
+        namespace: "gateway".into(),
+        service_account: "sa".into(),
+        pod_name: "gateway-0".into(),
+        pod_uid: "uid".into(),
+        channels: vec![Tier2Channel::ConversationContent],
+    };
+    let key_dev_g1 = DirectGrantKey {
+        workspace_id: "enterprise/dev".into(),
+        binding_generation: 1,
+        namespace: "gateway".into(),
+        service_account: "sa".into(),
+        pod_name: "gateway-0".into(),
+        pod_uid: "uid".into(),
+        channel: Tier2Channel::ConversationContent,
+    };
+    cache.insert(key_dev_g1.clone(), grant);
+    assert!(cache.get(&key_dev_g1).is_some());
+    let key_dev_g2 = DirectGrantKey {
+        binding_generation: 2,
+        ..key_dev_g1.clone()
+    };
+    let key_support_g1 = DirectGrantKey {
+        workspace_id: "enterprise/support".into(),
+        ..key_dev_g1
+    };
+    assert!(cache.get(&key_dev_g2).is_none());
+    assert!(cache.get(&key_support_g1).is_none());
+
+    let authority = Authority::new("enterprise/dev", "epoch-1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let forged = record("enterprise/support", "epoch-1", "prod-1", "stream-1");
+    assert_eq!(
+        authority
+            .validate_direct_records_with_mode(&[forged], deadline, true)
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
 }

@@ -70,15 +70,17 @@ impl EnterpriseObservationPorts {
         (
             Self,
             Option<Arc<hiroute_management_storage::observation_query::PgObservationStore>>,
+            Option<hiroute_management_storage::snapshot::SnapshotProtectionKey>,
         ),
         String,
     > {
         let Some(keys) = self.postgres.take() else {
-            return Ok((self, None));
+            return Ok((self, None, None));
         };
+        let protection = keys.protection_key();
         let store = Arc::new(keys.open(repository)?);
         self.query = store.clone();
-        Ok((self, Some(store)))
+        Ok((self, Some(store), Some(protection)))
     }
 }
 

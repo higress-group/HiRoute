@@ -3,8 +3,10 @@ import { safeDiagnosticCode } from '../error-code';
 import { invoke } from '../host/index.ts';
 import { Disclosure, ProductPage, UiIcon, type Language } from '../ui';
 import {
-  clusterState, configurationState, readClusterView, rejectionLabel, validVersion,
-  type ClusterVersion, type ClusterView, type GatewayInstancesReply, type GatewayObservation,
+  clusterErrorMessage, clusterState, clusterSummary, configurationState, readClusterView,
+  rejectionLabel, validVersion,
+  type ClusterOverviewReply, type ClusterVersion, type ClusterView, type ClusterWorkspace,
+  type GatewayInstancesReply, type GatewayObservation,
 } from './gateway-cluster';
 import './gateway-cluster.css';
 
@@ -13,7 +15,7 @@ function versionLabel(version: ClusterVersion | null, unknown: string, sharedEpo
   return <bdi className="mono">{!sharedEpoch && `${version.controlEpoch} / `}{version.revision}</bdi>;
 }
 
-function InstanceRow({ instance, language }: { instance: GatewayObservation; language: Language }) {
+export function InstanceRow({ instance, language }: { instance: GatewayObservation; language: Language }) {
   const zh = language === 'zh';
   const unknown = zh ? '未知' : 'Unknown';
   const state = configurationState(instance);
@@ -140,4 +142,405 @@ export function GatewayClusterPage({ title, language, view, onRefresh }: {
           </div>
         </div>}
   </ProductPage>;
+}
+
+function WorkspaceCard({
+  workspace,
+  language,
+  mutable,
+  onEnter,
+  onManageWorkloads,
+  onArchive,
+}: {
+  workspace: ClusterWorkspace;
+  language: Language;
+  mutable: boolean;
+  onEnter: (workspaceId: string) => void;
+  onManageWorkloads: (workspace: ClusterWorkspace) => void;
+  onArchive: (workspace: ClusterWorkspace) => void;
+}) {
+  const zh = language === 'zh';
+  const [expanded, setExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const recent = workspace.instances.filter(row => row.contact === 'recent');
+  const history = workspace.instances.filter(row => row.contact === 'stale');
+  const archived = workspace.status === 'archived';
+
+  return (
+    <section className={`surface cluster-workspace-card${archived ? ' is-archived' : ''}`}>
+      <header className="cluster-workspace-head">
+        <div className="cluster-workspace-title">
+          <div className="cluster-workspace-name-row">
+            <h2><bdi>{workspace.displayName}</bdi></h2>
+            {workspace.displayName !== workspace.workspaceId && <code className="mono cluster-workspace-id">{workspace.workspaceId}</code>}
+            {workspace.isDefault && <span className="badge info">{zh ? '默认' : 'Default'}</span>}
+            <span className={`badge ${archived ? '' : 'good'}`}>
+              {archived ? (zh ? '已归档 · 只读' : 'Archived · Read-only') : (zh ? '活跃' : 'Active')}
+            </span>
+          </div>
+          <div className="cluster-workspace-sub muted">
+            <span>{recent.length > 0
+              ? (zh ? `${recent.length} 个节点近期联系` : `${recent.length} recently seen`)
+              : (zh ? '暂无近期联系' : 'No recent contact')}</span>
+            {workspace.target && <>
+              <span>·</span>
+              <span>{zh ? '目标版本' : 'Target'} <code className="mono">{workspace.target.revision}</code></span>
+            </>}
+            <span>·</span>
+            <span>{zh ? `${workspace.workloads.length} 个 SA 绑定` : `${workspace.workloads.length} SA ${workspace.workloads.length === 1 ? 'binding' : 'bindings'}`}</span>
+            {workspace.testGatewayOriginConfigured && <>
+              <span>·</span>
+              <span>{zh ? '可测试网关' : 'Test gateway configured'}</span>
+            </>}
+          </div>
+        </div>
+        <div className="cluster-workspace-actions">
+          <button type="button" className="btn btn-primary" onClick={() => onEnter(workspace.workspaceId)}>
+            {archived ? (zh ? '查看历史' : 'Inspect') : (zh ? '进入管理' : 'Manage')}
+            <UiIcon name="chevronRight" />
+          </button>
+          {!archived && (
+            <button type="button" className="btn btn-quiet" onClick={() => onManageWorkloads(workspace)}>
+              {zh ? 'SA 绑定' : 'SA bindings'}
+            </button>
+          )}
+          {!archived && !workspace.isDefault && mutable && (
+            <button type="button" className="btn btn-quiet" onClick={() => onArchive(workspace)}>
+              {zh ? '归档' : 'Archive'}
+            </button>
+          )}
+        </div>
+      </header>
+      {workspace.workloads.length > 0 && (
+        <div className="cluster-sa-strip">
+          <span className="muted">{zh ? '工作负载 SA：' : 'Workload SAs:'}</span>
+          {workspace.workloads.map(binding => (
+            <code key={`${binding.namespace}/${binding.serviceAccount}`} className="cluster-sa-chip mono">
+              {binding.namespace}/{binding.serviceAccount}
+            </code>
+          ))}
+        </div>
+      )}
+      {workspace.instances.length > 0 && (
+        <Disclosure
+          className="gateway-history"
+          language={language}
+          open={expanded}
+          onOpenChange={setExpanded}
+          label={zh
+            ? `同步记录（近期 ${recent.length} / 历史 ${history.length}）`
+            : `Synced instances (${recent.length} recent / ${history.length} stale)`}
+        >
+          {expanded && <>
+            {recent.length > 0
+              ? <ul>{recent.map(row => <InstanceRow key={row.instance} instance={row} language={language} />)}</ul>
+              : <p className="muted cluster-empty-inline">{zh ? '最近 60 秒内无在线同步实例。' : 'No instances synced in the last 60 seconds.'}</p>}
+            {history.length > 0 && (
+              <Disclosure
+                className="gateway-history"
+                language={language}
+                open={historyOpen}
+                onOpenChange={setHistoryOpen}
+                label={zh ? `历史记录（${history.length}）· 联系超时` : `History (${history.length}) · Stale contact`}
+              >
+                {historyOpen && <ul>{history.map(row => <InstanceRow key={row.instance} instance={row} language={language} />)}</ul>}
+              </Disclosure>
+            )}
+          </>}
+        </Disclosure>
+      )}
+    </section>
+  );
+}
+
+export function ClusterOverviewPage({
+  language,
+  overview,
+  loading,
+  error,
+  mutable,
+  onRefresh,
+  onOpenCreate,
+  onEnterWorkspace,
+  onManageWorkloads,
+  onArchiveWorkspace,
+}: {
+  language: Language;
+  overview: ClusterOverviewReply | null;
+  loading: boolean;
+  error: string;
+  mutable: boolean;
+  onRefresh: () => void;
+  onOpenCreate: () => void;
+  onEnterWorkspace: (workspaceId: string) => void;
+  onManageWorkloads: (workspace: ClusterWorkspace) => void;
+  onArchiveWorkspace: (workspace: ClusterWorkspace) => void;
+}) {
+  const zh = language === 'zh';
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const workspaces = overview?.workspaces ?? [];
+  const active = workspaces.filter(ws => ws.status === 'active');
+  const archived = workspaces.filter(ws => ws.status === 'archived');
+  const summary = clusterSummary(workspaces);
+  const poolMax = overview?.pool?.maxSize ?? overview?.pool?.max_size;
+  const poolAvail = overview?.pool?.available;
+  const poolSize = overview?.pool?.size;
+
+  const actions = <>
+    {mutable && (
+      <button type="button" className="btn btn-primary" onClick={onOpenCreate}>
+        {zh ? '新建工作区' : 'New workspace'}
+      </button>
+    )}
+    <button type="button" className="btn btn-quiet" disabled={loading} onClick={onRefresh}>
+      <UiIcon name="refresh" />{zh ? '刷新' : 'Refresh'}
+    </button>
+  </>;
+
+  return (
+    <ProductPage
+      title={zh ? '集群管理' : 'Cluster management'}
+      subtitle={zh
+        ? '每个工作区独立管理网关节点、模型接入和路由。'
+        : 'Manage nodes, models and routes by workspace.'}
+      className="gateway-cluster cluster-overview"
+      actions={actions}
+    >
+      {error && (
+        <div className="callout bad" role="alert">
+          <UiIcon name="warning" />
+          <span>{clusterErrorMessage(error, language)}</span>
+        </div>
+      )}
+      {overview && (
+        <div className="cluster-summary-strip">
+          <article className="surface cluster-stat-card">
+            <span className="muted">{zh ? '活跃工作区' : 'Active workspaces'}</span>
+            <strong>{summary.activeWorkspaces}</strong>
+          </article>
+          <article className="surface cluster-stat-card">
+            <span className="muted">{zh ? '近 60 秒联系' : 'Seen in 60s'}</span>
+            <strong>{summary.recentInstances}</strong>
+          </article>
+          <article className="surface cluster-stat-card">
+            <span className="muted">{zh ? '活跃 SA 绑定' : 'SA bindings'}</span>
+            <strong>{summary.activeWorkloads}</strong>
+          </article>
+          {typeof poolSize === 'number' && typeof poolAvail === 'number' && (
+            <article className="surface cluster-stat-card">
+              <span className="muted">{zh ? 'PG 连接（可用 / 已建）' : 'PG free / open'}</span>
+              <strong>{poolAvail} / {poolSize}{typeof poolMax === 'number' && <small className="cluster-pool-max"> {zh ? '上限' : 'max'} {poolMax}</small>}</strong>
+            </article>
+          )}
+        </div>
+      )}
+      {loading && !overview && (
+        <div className="surface v3-ready" role="status">
+          <UiIcon name="info" />
+          <div><strong>{zh ? '正在加载集群工作区…' : 'Loading cluster workspaces…'}</strong></div>
+        </div>
+      )}
+      {overview && active.length === 0 && (
+        <div className="surface v3-ready" role="status">
+          <UiIcon name="info" />
+          <div><strong>{zh ? '暂无活跃工作区' : 'No active workspaces'}</strong></div>
+        </div>
+      )}
+      <div className="cluster-workspace-list">
+        {active.map(ws => (
+          <WorkspaceCard
+            key={ws.workspaceId}
+            workspace={ws}
+            language={language}
+            mutable={mutable}
+            onEnter={onEnterWorkspace}
+            onManageWorkloads={onManageWorkloads}
+            onArchive={onArchiveWorkspace}
+          />
+        ))}
+      </div>
+      {archived.length > 0 && (
+        <section className="surface cluster-archived-section">
+          <Disclosure
+            language={language}
+            open={archivedOpen}
+            onOpenChange={setArchivedOpen}
+            label={zh ? `已归档工作区（${archived.length}）· 只读` : `Archived workspaces (${archived.length}) · Read-only`}
+          >
+            {archivedOpen && (
+              <div className="cluster-archived-list">
+                {archived.map(ws => (
+                  <WorkspaceCard
+                    key={ws.workspaceId}
+                    workspace={ws}
+                    language={language}
+                    mutable={false}
+                    onEnter={onEnterWorkspace}
+                    onManageWorkloads={onManageWorkloads}
+                    onArchive={onArchiveWorkspace}
+                  />
+                ))}
+              </div>
+            )}
+          </Disclosure>
+        </section>
+      )}
+    </ProductPage>
+  );
+}
+
+export function WorkspaceInstancesView({
+  workspace,
+  loading,
+  error,
+  language,
+  mutable,
+  onRefresh,
+  onManageWorkloads,
+  onArchive,
+  onRenamed,
+}: {
+  workspace: ClusterWorkspace;
+  loading: boolean;
+  error: string;
+  language: Language;
+  mutable: boolean;
+  onRefresh: () => void;
+  onManageWorkloads: () => void;
+  onArchive: () => void;
+  onRenamed: () => void;
+}) {
+  const zh = language === 'zh';
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(workspace.displayName);
+  const [savingName, setSavingName] = useState(false);
+  const [renameError, setRenameError] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const recent = workspace.instances.filter(row => row.contact === 'recent');
+  const history = workspace.instances.filter(row => row.contact === 'stale');
+  const canEdit = mutable && workspace.status === 'active';
+
+  useEffect(() => {
+    setDraftName(workspace.displayName);
+    setEditingName(false);
+    setRenameError('');
+  }, [workspace.workspaceId, workspace.displayName]);
+
+  async function saveRename(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmed = draftName.trim();
+    if (!trimmed || savingName) return;
+    setSavingName(true);
+    setRenameError('');
+    try {
+      await invoke('cluster_workspace_update', {
+        workspace_id: workspace.workspaceId,
+        display_name: trimmed,
+      });
+      setEditingName(false);
+      onRenamed();
+    } catch (err) {
+      setRenameError(clusterErrorMessage(safeDiagnosticCode(err, 'CLUSTER_WORKSPACES_UNAVAILABLE'), language));
+    } finally {
+      setSavingName(false);
+    }
+  }
+
+  const actions = <>
+    {canEdit && !editingName && (
+      <button type="button" className="btn btn-quiet" onClick={() => setEditingName(true)}>
+        {zh ? '重命名' : 'Rename'}
+      </button>
+    )}
+    <button type="button" className="btn btn-quiet" onClick={onManageWorkloads}>
+      {zh ? `SA 绑定（${workspace.workloads.length}）` : `SA bindings (${workspace.workloads.length})`}
+    </button>
+    {canEdit && !workspace.isDefault && (
+      <button type="button" className="btn btn-quiet" onClick={onArchive}>
+        {zh ? '归档' : 'Archive'}
+      </button>
+    )}
+    <button type="button" className="btn btn-quiet" disabled={loading} onClick={onRefresh}>
+      <UiIcon name="refresh" />{zh ? '刷新' : 'Refresh'}
+    </button>
+  </>;
+
+  return (
+    <ProductPage
+      title={zh ? '节点实例' : 'Gateway instances'}
+      subtitle={`${workspace.displayName} · ${workspace.workspaceId}`}
+      className="gateway-cluster"
+      actions={actions}
+    >
+      {error && <div className="callout bad" role="alert">{clusterErrorMessage(error, language)}</div>}
+      {canEdit && editingName && (
+        <form className="surface cluster-rename-bar" onSubmit={e => void saveRename(e)}>
+          <label className="cluster-field">
+            <span className="cluster-field-label">{zh ? '工作区显示名称' : 'Workspace display name'}</span>
+            <div className="inline-input">
+              <input
+                className="input"
+                type="text"
+                maxLength={128}
+                value={draftName}
+                disabled={savingName}
+                onChange={e => setDraftName(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary" disabled={!draftName.trim() || savingName}>
+                {savingName ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存' : 'Save')}
+              </button>
+              <button type="button" className="btn btn-quiet" disabled={savingName} onClick={() => { setEditingName(false); setDraftName(workspace.displayName); }}>
+                {zh ? '取消' : 'Cancel'}
+              </button>
+            </div>
+          </label>
+          {renameError && <div className="callout bad" role="alert"><UiIcon name="warning" /><span>{renameError}</span></div>}
+        </form>
+      )}
+      <section className="surface">
+        <header className="surface-header">
+          <h2 className="surface-title">
+            {recent.length > 0
+              ? (zh ? `近 60 秒联系的节点（${recent.length}）` : `Seen in the last 60s (${recent.length})`)
+              : (zh ? '暂无近期联系的节点' : 'No recent gateway contact')}
+          </h2>
+        </header>
+        {workspace.status === 'active' && <p className="muted">
+          {workspace.testGatewayOriginConfigured
+            ? (zh ? '已配置网关测试端点。可在「模型 → 模型映射」中测试已启用的路由。' : 'Gateway test endpoint configured. Test enabled routes under Models → Model mappings.')
+            : (zh ? '未配置网关测试端点。仍可在「模型」中添加和测试上游接入。' : 'No gateway test endpoint. You can still add and test upstream connections in Models.')}
+        </p>}
+        {workspace.workloads.length > 0 && (
+          <div className="cluster-sa-strip">
+            <span className="muted">{zh ? '已绑定工作负载 SA：' : 'Bound workload SAs:'}</span>
+            {workspace.workloads.map(binding => (
+              <code key={`${binding.namespace}/${binding.serviceAccount}`} className="cluster-sa-chip mono">
+                {binding.namespace}/{binding.serviceAccount}
+              </code>
+            ))}
+          </div>
+        )}
+        {recent.length > 0
+          ? <ul>{recent.map(row => <InstanceRow key={row.instance} instance={row} language={language} />)}</ul>
+          : workspace.status === 'archived'
+            ? <p className="muted">{zh ? '已归档，历史同步记录仍可查看。' : 'Archived. Previous sync records remain available.'}</p>
+            : <p className="muted">{zh
+              ? '近 60 秒没有节点联系。请核对网关的 --sync-workspace 参数与服务账号绑定。'
+              : 'No Gateway pods synced for this workspace in the last 60 seconds. Check --sync-workspace and ServiceAccount bindings.'}</p>}
+        {workspace.truncated && <p role="status" className="muted">{zh
+          ? '仅显示最近联系的 100 个实例。' : 'Showing the 100 most recently contacted instances.'}</p>}
+        {history.length > 0 && (
+          <Disclosure
+            className="gateway-history"
+            language={language}
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            label={zh ? `历史记录（${history.length}）· 联系超时` : `History (${history.length}) · Stale contact`}
+          >
+            {historyOpen && <ul>{history.map(row => <InstanceRow key={row.instance} instance={row} language={language} />)}</ul>}
+          </Disclosure>
+        )}
+      </section>
+    </ProductPage>
+  );
 }

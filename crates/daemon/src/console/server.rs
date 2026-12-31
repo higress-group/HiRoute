@@ -79,6 +79,8 @@ impl ConsoleService {
     }
     pub(crate) fn start_management(
         client: hiroute_client_core::Client,
+        base_daemon: crate::control::LocalControlDaemon,
+        budgets: crate::control::ControlConnectionBudgets,
         runtime: &crate::control::enterprise::EnterpriseRuntime,
         control: Arc<ConsoleControl>,
         layout: StandaloneLayout,
@@ -94,7 +96,11 @@ impl ConsoleService {
             diagnostics,
             ConsoleRole::Management(
                 ProxyOrigin::from_environment()?,
-                Some(ContentCapture::new(runtime)),
+                Some(ContentCapture::new(
+                    runtime,
+                    Some(base_daemon),
+                    Some(budgets),
+                )),
             ),
         )
         .map_err(|error| error.code().to_owned())
@@ -149,42 +155,52 @@ impl ConsoleService {
         });
         control.set_endpoint(Arc::new(LiveEndpoint(Arc::downgrade(&server))))?;
         let state = server.clone();
-        let worker=std::thread::Builder::new().name("hiroute-console".into()).spawn(move||{
-            runtime.block_on(async {
-                let mut tick=tokio::time::interval(Duration::from_secs(30));
-                loop {
-                    tokio::select! {
-                        _ = stop.cancelled() => break,
-                        _ = tick.tick() => {
-                            let retiring = Arc::clone(&state);
-                            if let Ok(contexts) = tokio::task::spawn_blocking(move || {
-                                retiring.contexts.retire(&retiring.control.auth, false)
-                            }).await {
-                                for context in contexts {
-                                    tokio::spawn(async move { context.close().await; });
+        let worker = std::thread::Builder::new()
+            .name("hiroute-console".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    let mut tick = tokio::time::interval(Duration::from_secs(30));
+                    loop {
+                        tokio::select! {
+                            _ = stop.cancelled() => break,
+                            _ = tick.tick() => {
+                                let retiring = Arc::clone(&state);
+                                if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                                    retiring.contexts.retire(&retiring.control.auth, false)
+                                }).await {
+                                    for context in contexts {
+                                        tokio::spawn(async move { context.close().await; });
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                let mut closing = tokio::task::JoinSet::new();
-                let retiring = Arc::clone(&state);
-                if let Ok(contexts) = tokio::task::spawn_blocking(move || {
-                    retiring.contexts.retire(&retiring.control.auth, true)
-                }).await {
-                    for context in contexts {
-                        closing.spawn(async move { context.close().await; });
+                    let mut closing = tokio::task::JoinSet::new();
+                    let retiring = Arc::clone(&state);
+                    if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                        retiring.contexts.retire(&retiring.control.auth, true)
+                    })
+                    .await
+                    {
+                        for context in contexts {
+                            closing.spawn(async move {
+                                context.close().await;
+                            });
+                        }
                     }
+                    let _ = tokio::time::timeout(Duration::from_secs(35), async {
+                        while closing.join_next().await.is_some() {}
+                    })
+                    .await;
+                });
+                if local_service_controls {
+                    runtime.shutdown_timeout(Duration::from_secs(2));
+                } else {
+                    // Management's backup receipt covers started blocking work too.
+                    drop(runtime);
                 }
-                let _=tokio::time::timeout(Duration::from_secs(35),async{while closing.join_next().await.is_some(){}}).await;
-            });
-            if local_service_controls {
-                runtime.shutdown_timeout(Duration::from_secs(2));
-            } else {
-                // Management's backup receipt covers started blocking work too.
-                drop(runtime);
-            }
-        }).map_err(|_|AuthError::Unavailable)?;
+            })
+            .map_err(|_| AuthError::Unavailable)?;
         let service = Self {
             server,
             worker: Some(worker),
@@ -242,6 +258,15 @@ impl ConsoleService {
     pub(crate) fn attach_managed_capture(&self, lifetime: CancellationToken) {
         if let Some(capture) = &self.server.content_capture {
             capture.attach(lifetime);
+        }
+    }
+
+    pub(crate) fn merge_test_gateway_origins(
+        &self,
+        origins: &std::collections::BTreeMap<String, String>,
+    ) {
+        if let Some(capture) = &self.server.content_capture {
+            capture.merge_test_gateway_origins(origins);
         }
     }
 

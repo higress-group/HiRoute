@@ -27,11 +27,11 @@ function validatePolicy(value: Policy): Policy {
   return value;
 }
 
-export function WorkspaceContentCaptureSettings({ language }: { language: Language }) {
-  return <><CapturePolicySettings language={language} /><CapturePolicySettings language={language} upstream /><CaptureStorageSettings language={language} /></>;
+export function WorkspaceContentCaptureSettings({ language, readOnly = false }: { language: Language; readOnly?: boolean }) {
+  return <><CapturePolicySettings language={language} readOnly={readOnly} /><CapturePolicySettings language={language} upstream readOnly={readOnly} /><CaptureStorageSettings language={language} readOnly={readOnly} /></>;
 }
 
-function CapturePolicySettings({ language, upstream = false }: { language: Language; upstream?: boolean }) {
+function CapturePolicySettings({ language, upstream = false, readOnly = false }: { language: Language; upstream?: boolean; readOnly?: boolean }) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   const heading = useId();
   const details = useId();
@@ -67,7 +67,7 @@ function CapturePolicySettings({ language, upstream = false }: { language: Langu
   const responseValue = responseDraft ?? String(responseLimit ?? DEFAULT_LIMIT_KIB);
   const valid = validLimit(Number(requestValue)) && validLimit(Number(responseValue));
   const dirty = requestValue !== String(requestLimit) || responseValue !== String(responseLimit);
-  const locked = reading || saving || !policy?.managed_available;
+  const locked = readOnly || reading || saving || !policy?.managed_available;
   const resetLimits = () => { setRequestDraft(null); setResponseDraft(null); };
 
   async function save(enabled: boolean, saveLimits = false) {

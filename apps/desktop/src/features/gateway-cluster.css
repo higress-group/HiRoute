@@ -32,3 +32,225 @@
 
 .gateway-cluster .gateway-history { border-top: 1px solid var(--divider); }
 .gateway-cluster .gateway-history > summary { padding-inline: 18px; }
+
+.cluster-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 12px;
+  max-width: 980px;
+  margin-bottom: 18px;
+}
+
+.cluster-stat-card {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+}
+@media (max-width: 1060px) {
+  .cluster-stat-card { padding: 12px 10px; }
+  .cluster-stat-card strong { font-variant-numeric: tabular-nums; }
+}
+.cluster-stat-card strong {
+  font-size: calc(20px * var(--hr-text-scale));
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+
+.cluster-workspace-list,
+.cluster-archived-list {
+  display: grid;
+  gap: 14px;
+}
+
+.cluster-workspace-card.is-archived {
+  opacity: 0.88;
+}
+
+.cluster-workspace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 16px 18px;
+}
+
+.cluster-workspace-title {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.cluster-workspace-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cluster-workspace-name-row h2 {
+  font-size: calc(16px * var(--hr-text-scale));
+  font-weight: 650;
+}
+
+.cluster-workspace-id {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font-size: calc(12px * var(--hr-text-scale));
+}
+
+.cluster-workspace-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cluster-workspace-actions {
+  display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cluster-sa-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--bg-soft) 60%, transparent);
+}
+
+.cluster-sa-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: calc(12px * var(--hr-text-scale));
+}
+
+.cluster-empty-inline {
+  padding: 12px 18px;
+  margin: 0;
+}
+
+.cluster-archived-section {
+  margin-top: 18px;
+}
+.cluster-archived-section > details > summary {
+  padding: 14px 18px;
+}
+.cluster-archived-list {
+  padding: 0 14px 14px;
+}
+
+.cluster-rename-bar {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+.cluster-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.cluster-dialog-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.cluster-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cluster-field-label {
+  color: var(--text-soft);
+  font-size: calc(13px * var(--hr-text-scale));
+  font-weight: 560;
+}
+
+.cluster-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+}
+
+.cluster-field-error {
+  color: var(--red);
+  font-size: calc(12px * var(--hr-text-scale));
+}
+
+.cluster-workload-fieldset {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  min-width: 0;
+}
+
+.cluster-workload-fieldset legend {
+  padding: 0 6px;
+  font-size: calc(13px * var(--hr-text-scale));
+  font-weight: 600;
+}
+
+.cluster-unbind-confirm { flex-basis: 100%; }
+.cluster-unbind-confirm p { margin: 0 0 10px; color: var(--text-soft); line-height: 1.5; }
+.cluster-inline-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.cluster-binding-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.cluster-binding-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--divider);
+}
+.cluster-binding-row:first-child { border-top: 0; }
+
+.cluster-binding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cluster-readonly-banner {
+  margin: 14px 24px 0;
+}
+
+.cluster-pool-max {
+  color: var(--text-muted);
+  font-size: calc(12px * var(--hr-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
