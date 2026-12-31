@@ -237,6 +237,7 @@ foreign signatures. Structured-output format is independent of thinking controls
 
 | Input | Required handling |
 | --- | --- |
+| Chat `store:false` to Responses | Preserve the explicit boolean false on the upstream request. Omission stays omission. Other values remain native to Chat. Exclude targets without an equivalent control. |
 | Responses `store:false`, string `prompt_cache_key` to Chat | Preserve exact field/value in actual outbound request |
 | Responses `store:true`, wrong option types, or unrepresentable include/client_metadata/reasoning.summary/reasoning.context | Reject at the relevant admission/projection boundary with field-level reason |
 | Responses store/cache hints to Messages without an equivalent | Exclude that candidate rather than silently drop the controls |

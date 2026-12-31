@@ -243,3 +243,57 @@ fn pi_options_survive_externalized_history_and_attempt_replay() {
     drop(manager);
     fs_err_remove_dir(&root);
 }
+
+#[test]
+fn chat_store_opt_out_reaches_responses_without_changing_native_chat() {
+    use IngressProtocol::{ChatCompletions, Messages, Responses};
+    let mut body = json!({"model":"alias","messages":[{"role":"user","content":"Hello"}],
+        "stream":true,"stream_options":{"include_usage":true},"max_tokens":32});
+    let responses = exact_state_profile(ChatCompletions, Responses);
+    for store in [None, Some(json!(false))] {
+        if let Some(value) = store {
+            body["store"] = value;
+        }
+        let request = decode_ingress_request(ChatCompletions, &body).unwrap();
+        assert!(!request.native_only);
+        let projected = project_candidate_request(&request, &responses).unwrap();
+        assert_eq!(projected.path, "/v1/responses");
+        let wire: Value = serde_json::from_slice(&projected.bytes).unwrap();
+        assert_eq!(wire.get("store"), body.get("store"));
+        assert_eq!(wire["stream"], true);
+        assert_eq!(wire["max_output_tokens"], 32);
+        let template = project_candidate_request_template(&request, &responses).unwrap();
+        let actual: Value = serde_json::from_slice(&template.bytes).unwrap();
+        assert_eq!(actual.get("store"), body.get("store"));
+        let native = exact_state_profile(ChatCompletions, ChatCompletions);
+        let chat = project_candidate_request(&request, &native).unwrap();
+        assert_eq!(chat.body.get("store"), body.get("store"));
+    }
+    let request = decode_ingress_request(ChatCompletions, &body).unwrap();
+    let messages = exact_state_profile(ChatCompletions, Messages);
+    let error = project_candidate_request(&request, &messages).unwrap_err();
+    assert!(error.to_string().contains("store"), "{error}");
+}
+
+#[test]
+fn chat_store_does_not_make_other_native_fields_portable() {
+    use IngressProtocol::{ChatCompletions, Responses};
+    for options in [
+        json!({"store":true}),
+        json!({"store":null}),
+        json!({"store":"false"}),
+        json!({"store":false,"unknown_option":true}),
+    ] {
+        let mut body = json!({"model":"alias","messages":[{"role":"user","content":"hello"}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let request = decode_ingress_request(ChatCompletions, &body).unwrap();
+        assert!(request.native_only);
+        let native = exact_state_profile(ChatCompletions, ChatCompletions);
+        let chat = project_candidate_request(&request, &native).unwrap();
+        assert_eq!(chat.body.get("store"), body.get("store"));
+        let responses = exact_state_profile(ChatCompletions, Responses);
+        assert!(project_candidate_request(&request, &responses).is_err());
+    }
+}
