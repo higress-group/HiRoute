@@ -11,6 +11,7 @@ use crate::server::request_plan::IngressProtocol;
 pub(super) enum ClientRecovery {
     ContextLength,
     MessagesSystemRole,
+    OutputBudget,
 }
 
 impl ClientRecovery {
@@ -18,6 +19,7 @@ impl ClientRecovery {
         match class {
             "context_length" => Some(Self::ContextLength),
             "messages_system_role" => Some(Self::MessagesSystemRole),
+            "output_budget_exhausted" => Some(Self::OutputBudget),
             _ => None,
         }
     }
@@ -27,6 +29,7 @@ impl ClientRecovery {
             Self::ContextLength => br#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Input exceeds the context window."}}"#,
             // Claude Code also looks for "input message role" in this error.
             Self::MessagesSystemRole => br#"{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected role \"system\". Use a supported input message role."}}"#,
+            Self::OutputBudget => br#"{"error":{"type":"invalid_request_error","code":"output_token_budget_exceeded","message":"The model used the entire output token budget before producing a complete response. Increase the output token budget or reduce reasoning effort."}}"#,
         }
     }
 

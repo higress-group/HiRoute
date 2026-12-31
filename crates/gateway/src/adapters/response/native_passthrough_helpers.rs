@@ -275,7 +275,8 @@ pub(super) fn merge_terminal_description(
 pub(super) fn classify_messages_finish(reason: &str) -> NativeTerminalOutcome {
     match reason {
         "end_turn" | "stop_sequence" | "tool_use" => NativeTerminalOutcome::Complete,
-        "max_tokens" | "refusal" => NativeTerminalOutcome::Incomplete,
+        "max_tokens" => NativeTerminalOutcome::OutputBudget,
+        "refusal" => NativeTerminalOutcome::Incomplete,
         _ => NativeTerminalOutcome::Unknown,
     }
 }
@@ -283,7 +284,8 @@ pub(super) fn classify_messages_finish(reason: &str) -> NativeTerminalOutcome {
 pub(super) fn classify_chat_finish(reason: &str) -> NativeTerminalOutcome {
     match reason {
         "stop" | "tool_calls" | "function_call" => NativeTerminalOutcome::Complete,
-        "length" | "content_filter" => NativeTerminalOutcome::Incomplete,
+        "length" => NativeTerminalOutcome::OutputBudget,
+        "content_filter" => NativeTerminalOutcome::Incomplete,
         _ => NativeTerminalOutcome::Unknown,
     }
 }

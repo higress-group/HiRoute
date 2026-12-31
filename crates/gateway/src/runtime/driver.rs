@@ -326,6 +326,7 @@ pub struct ProductionReadiness {
 pub(super) enum SemanticTerminalOutcome {
     Complete,
     Incomplete,
+    OutputBudget,
     Failed,
     Unknown,
 }

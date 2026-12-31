@@ -210,7 +210,7 @@ pub(super) fn classify_precommit(
                 if known_terminal_failure(state.semantic_terminal) {
                     return classify_state_failure(
                         state,
-                        RawAttemptFailure::Protocol,
+                        raw_failure_for_terminal(state.semantic_terminal, status),
                         StatusCode::BAD_GATEWAY,
                     );
                 }
@@ -262,7 +262,7 @@ pub(super) fn classify_precommit(
                     } else {
                         classify_state_failure(
                             state,
-                            RawAttemptFailure::Protocol,
+                            raw_failure_for_terminal(state.semantic_terminal, status),
                             StatusCode::BAD_GATEWAY,
                         )?
                     };
@@ -369,15 +369,23 @@ pub(super) fn finalize_attempt_facts(
         // Only a failure discovered after acceptance closes retryability here.
         if matches!(
             outcome,
-            SemanticTerminalOutcome::Failed | SemanticTerminalOutcome::Incomplete
+            SemanticTerminalOutcome::Failed
+                | SemanticTerminalOutcome::Incomplete
+                | SemanticTerminalOutcome::OutputBudget
         ) && state.classified_failure.is_none()
         {
-            facts.error_class = Some(label("provider_rejected"));
+            facts.error_class = Some(label(if outcome == SemanticTerminalOutcome::OutputBudget {
+                "output_budget_exhausted"
+            } else {
+                "provider_rejected"
+            }));
             facts.retryability = RetryabilityFact::NonRetryable;
         }
         facts.model_event = Some(label(match outcome {
             SemanticTerminalOutcome::Complete => "response_complete",
-            SemanticTerminalOutcome::Incomplete => "response_incomplete",
+            SemanticTerminalOutcome::Incomplete | SemanticTerminalOutcome::OutputBudget => {
+                "response_incomplete"
+            }
             SemanticTerminalOutcome::Failed => "response_failed",
             SemanticTerminalOutcome::Unknown => "response_unknown",
         }));
@@ -811,7 +819,13 @@ fn classify_state_failure(
     let recovery = match failure.class {
         AttemptFailureClass::ContextLength => Some(ClientRecovery::ContextLength),
         AttemptFailureClass::MessagesSystemRole => Some(ClientRecovery::MessagesSystemRole),
+        AttemptFailureClass::OutputBudget => Some(ClientRecovery::OutputBudget),
         _ => None,
+    };
+    let local_status = if failure.class == AttemptFailureClass::OutputBudget {
+        StatusCode::BAD_REQUEST
+    } else {
+        local_status
     };
     state.classified_failure = Some(failure);
     const UPSTREAM_FAILURE: &[u8] =
@@ -935,6 +949,7 @@ fn native_terminal(outcome: adapters::NativeTerminalOutcome) -> SemanticTerminal
     match outcome {
         adapters::NativeTerminalOutcome::Complete => SemanticTerminalOutcome::Complete,
         adapters::NativeTerminalOutcome::Incomplete => SemanticTerminalOutcome::Incomplete,
+        adapters::NativeTerminalOutcome::OutputBudget => SemanticTerminalOutcome::OutputBudget,
         adapters::NativeTerminalOutcome::Failed => SemanticTerminalOutcome::Failed,
         adapters::NativeTerminalOutcome::Unknown => SemanticTerminalOutcome::Unknown,
     }
@@ -1043,8 +1058,25 @@ fn finish_native_stream_on_terminal(
 fn known_terminal_failure(terminal: Option<SemanticTerminalOutcome>) -> bool {
     matches!(
         terminal,
-        Some(SemanticTerminalOutcome::Failed | SemanticTerminalOutcome::Incomplete)
+        Some(
+            SemanticTerminalOutcome::Failed
+                | SemanticTerminalOutcome::Incomplete
+                | SemanticTerminalOutcome::OutputBudget,
+        )
     )
+}
+
+fn raw_failure_for_terminal(
+    terminal: Option<SemanticTerminalOutcome>,
+    status: StatusCode,
+) -> RawAttemptFailure {
+    if terminal == Some(SemanticTerminalOutcome::OutputBudget) {
+        RawAttemptFailure::OutputBudget {
+            status: status.as_u16(),
+        }
+    } else {
+        RawAttemptFailure::Protocol
+    }
 }
 
 fn semantic_terminal_for_response(response: &ModelResponseIRV1) -> Option<SemanticTerminalOutcome> {
@@ -1073,10 +1105,10 @@ fn observe_semantic_terminal(current: &mut Option<SemanticTerminalOutcome>, even
 fn semantic_terminal_for_finish_reason(reason: &FinishReason) -> SemanticTerminalOutcome {
     match reason {
         FinishReason::Stop | FinishReason::ToolCall => SemanticTerminalOutcome::Complete,
-        FinishReason::Length
-        | FinishReason::Refusal
-        | FinishReason::Cancelled
-        | FinishReason::Other(_) => SemanticTerminalOutcome::Incomplete,
+        FinishReason::Length => SemanticTerminalOutcome::OutputBudget,
+        FinishReason::Refusal | FinishReason::Cancelled | FinishReason::Other(_) => {
+            SemanticTerminalOutcome::Incomplete
+        }
     }
 }
 
@@ -1138,6 +1170,7 @@ pub(super) fn failure_facts(failure: &AttemptFailure) -> ProviderClassificationF
             AttemptFailureClass::ContextLength => "context_length",
             AttemptFailureClass::MessagesSystemRole => "messages_system_role",
             AttemptFailureClass::ReasoningHistory => "reasoning_history",
+            AttemptFailureClass::OutputBudget => "output_budget_exhausted",
             AttemptFailureClass::Credential => "credential",
             AttemptFailureClass::Quota => "quota",
             AttemptFailureClass::BindingOverload => "binding_overload",

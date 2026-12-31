@@ -468,6 +468,19 @@ history. Do not copy provider
 text or identifiers. A later failure supersedes the cause. The Gateway does not
 move or rewrite the instructions to perform this retry.
 
+A proven native output-token truncation before downstream body commit retains a
+closed output-budget cause: Responses `incomplete_details.reason` is exactly
+`max_output_tokens`, Messages `stop_reason` is exactly `max_tokens`, or Chat
+`finish_reason` is exactly `length`. Other incomplete, refusal, filtered,
+unknown or internally inconsistent terminal outcomes do not use this cause.
+Normal frozen candidate relay runs first. If this is the final failure after
+ordinary candidate relay and before the original deadline, return HTTP 400 with
+`error.type=invalid_request_error`, `error.code=output_token_budget_exceeded`
+and a fixed message directing the caller to increase the output token budget or
+reduce reasoning effort. Provider text, token counts and partial output never
+pass through. A later failure supersedes the cause, and the cause neither
+quarantines a binding nor rotates a key.
+
 When native `response_failed` or `response_incomplete` arrives after output has
 been delivered and downstream transport completes, the Attempt retains its
 `accepted` transport identity and accepted ordinal. Its provider failure class
@@ -484,6 +497,18 @@ pre-delivery attempt still cannot become an accepted ordinal.
   client can apply its own compaction/retry policy
 - **AND** an available next candidate may still answer successfully first;
   unrelated client errors and later failures never inherit the overflow cause
+
+#### Scenario: Native output-budget recovery survives exhausted relay
+
+- **WHEN** a native response proves output-token truncation before downstream
+  body commit and no frozen candidate can be attempted within the remaining
+  attempt budget
+- **THEN** the sanitized 400 retains the closed output-budget code and static
+  recovery guidance without exposing provider text, token counts or partial
+  output
+- **AND** an available next candidate may still answer successfully first;
+  refusal, content-filter, unknown or internally inconsistent incomplete
+  outcomes never inherit the output-budget cause
 
 #### Scenario: Auxiliary failure cannot suppress an independent main call
 

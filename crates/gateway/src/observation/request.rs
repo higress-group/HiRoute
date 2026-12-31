@@ -1123,7 +1123,7 @@ fn fallback_reason(start_reason: &str) -> FallbackReason {
         | "quota"
         | "binding_overload" => FallbackReason::RateLimited,
         "credential" => FallbackReason::AuthenticationRejected,
-        "permanent_client" | "reasoning_history" | "context_length" => {
+        "permanent_client" | "reasoning_history" | "context_length" | "output_budget_exhausted" => {
             FallbackReason::InputRejected
         }
         "timeout" => FallbackReason::Timeout,

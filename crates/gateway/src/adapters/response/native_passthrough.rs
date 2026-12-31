@@ -40,8 +40,23 @@ const RETAINED_SSE_CAPACITY: usize = 256 * 1024;
 pub(crate) enum NativeTerminalOutcome {
     Complete,
     Incomplete,
+    OutputBudget,
     Failed,
     Unknown,
+}
+
+fn responses_incomplete_outcome(object: &Map<String, Value>) -> NativeTerminalOutcome {
+    if object
+        .get("incomplete_details")
+        .and_then(Value::as_object)
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str)
+        == Some("max_output_tokens")
+    {
+        NativeTerminalOutcome::OutputBudget
+    } else {
+        NativeTerminalOutcome::Incomplete
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -605,7 +620,7 @@ impl ProjectionState {
                 self.observe_usage(IngressProtocol::Responses, response.get("usage"));
                 let expected = match native_type.as_str() {
                     "response.completed" => ("completed", NativeTerminalOutcome::Complete),
-                    "response.incomplete" => ("incomplete", NativeTerminalOutcome::Incomplete),
+                    "response.incomplete" => ("incomplete", responses_incomplete_outcome(response)),
                     _ => ("failed", NativeTerminalOutcome::Failed),
                 };
                 if native_type == "response.completed"
@@ -871,7 +886,7 @@ impl ProjectionState {
         self.observe_usage(IngressProtocol::Responses, object.get("usage"));
         let terminal = match string_field(object, "status")? {
             "completed" => NativeTerminalOutcome::Complete,
-            "incomplete" => NativeTerminalOutcome::Incomplete,
+            "incomplete" => responses_incomplete_outcome(object),
             "failed" => NativeTerminalOutcome::Failed,
             _ => {
                 self.completion_diagnostic

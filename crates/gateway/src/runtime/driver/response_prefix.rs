@@ -25,7 +25,11 @@ pub(super) fn classify_stream_prefix(
         Ok(None) => {}
     }
     if known_terminal_failure(state.semantic_terminal) {
-        return classify_state_failure(state, RawAttemptFailure::Protocol, StatusCode::BAD_GATEWAY);
+        return classify_state_failure(
+            state,
+            raw_failure_for_terminal(state.semantic_terminal, status),
+            StatusCode::BAD_GATEWAY,
+        );
     }
     let empty = state.prefix.as_ref().is_none_or(|prefix| prefix.is_empty());
     if end_stream && empty {
