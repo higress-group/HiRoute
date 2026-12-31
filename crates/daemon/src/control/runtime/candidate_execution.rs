@@ -83,10 +83,22 @@ pub(super) fn materialize_candidate_execution(
         .iter()
         .map(|entry| entry.credential.credential_id().to_owned())
         .collect::<Vec<_>>();
-    let logical_endpoint = format!(
-        "{}{}",
-        protocol_endpoint.base_url, protocol_endpoint.request_path
-    );
+    // Gemini model-in-path endpoints pin a template; the concrete endpoint
+    // identity is the template expanded with this candidate's frozen model.
+    // Invalid templates or model identities exclude the candidate rather than
+    // reaching the wire with brace evidence in the URL.
+    let expanded_path = if protocol_endpoint.protocol == UpstreamProtocol::GeminiGenerateContent {
+        hiroute_gateway::server::core_runtime::adapters::gemini::expand_gemini_authority_path(
+            &protocol_endpoint.request_path,
+            &capability.upstream_model_id,
+        )?
+    } else {
+        if protocol_endpoint.request_path.contains(['{', '}']) {
+            return None;
+        }
+        protocol_endpoint.request_path.clone()
+    };
+    let logical_endpoint = format!("{}{}", protocol_endpoint.base_url, expanded_path);
 
     let (operational_target, native_transport_model, protocol_faces) =
         match resolved.connector.runtime_kind {
@@ -1011,6 +1023,7 @@ fn protocol_label(protocol: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "responses",
         UpstreamProtocol::ChatCompletions => "chat-completions",
         UpstreamProtocol::Messages => "messages",
+        UpstreamProtocol::GeminiGenerateContent => "gemini-generate-content",
     }
 }
 

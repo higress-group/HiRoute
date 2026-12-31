@@ -75,6 +75,9 @@ impl NativeResponseProjector {
             IngressProtocol::Responses => DiagnosticProtocol::OpenAiResponses,
             IngressProtocol::Messages => DiagnosticProtocol::AnthropicMessages,
             IngressProtocol::ChatCompletions => DiagnosticProtocol::OpenAiChat,
+            IngressProtocol::GeminiGenerateContent => {
+                DiagnosticProtocol::GoogleGeminiGenerateContent
+            }
         };
         Some((
             protocol,

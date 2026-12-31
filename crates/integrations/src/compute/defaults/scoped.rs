@@ -24,16 +24,21 @@ pub fn matching_endpoint_metadata<'a>(
         UpstreamProtocol::ChatCompletions => "openai-chat",
         UpstreamProtocol::Responses => "openai-responses",
         UpstreamProtocol::Messages => "anthropic-messages",
+        UpstreamProtocol::GeminiGenerateContent => "google-generate-content",
     };
     let uri = format!("{}{}", endpoint.base_url, endpoint.request_path);
     let mut result = Vec::new();
     for product in &catalog.model_metadata().access_products {
         for interface in &product.interfaces {
+            let interface_path = interface
+                .request_path
+                .as_ref()
+                .or(interface.request_path_template.as_ref());
             if interface.protocol != protocol
                 || !interface
                     .base_url
                     .as_ref()
-                    .zip(interface.request_path.as_ref())
+                    .zip(interface_path)
                     .is_some_and(|(base, path)| format!("{base}{path}") == uri)
             {
                 continue;

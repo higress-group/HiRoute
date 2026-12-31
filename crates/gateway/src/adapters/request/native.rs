@@ -18,12 +18,23 @@ pub(super) fn controls(
         return Err(ContextProjectionError::UnknownLimit("Messages max_tokens").into());
     }
     if let Some(cap) = cap {
-        let key = match protocol {
-            IngressProtocol::Responses => "max_output_tokens",
-            IngressProtocol::ChatCompletions => "max_completion_tokens",
-            IngressProtocol::Messages => "max_tokens",
-        };
-        body.insert(key.into(), json!(cap));
+        if protocol == IngressProtocol::GeminiGenerateContent {
+            let generation = body
+                .entry(String::from("generationConfig"))
+                .or_insert_with(|| Value::Object(Map::new()));
+            let object = generation
+                .as_object_mut()
+                .ok_or(ModelIrError::ExpectedObject)?;
+            object.insert("maxOutputTokens".into(), json!(cap));
+        } else {
+            let key = match protocol {
+                IngressProtocol::Responses => "max_output_tokens",
+                IngressProtocol::ChatCompletions => "max_completion_tokens",
+                IngressProtocol::Messages => "max_tokens",
+                IngressProtocol::GeminiGenerateContent => unreachable!("handled above"),
+            };
+            body.insert(key.into(), json!(cap));
+        }
     }
     render_reasoning(&mut body, reasoning, profile)?;
     Ok(Value::Object(body))

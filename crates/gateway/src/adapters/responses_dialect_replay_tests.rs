@@ -628,6 +628,7 @@ fn codex_v2_literal_schema_keys_survive_all_protocols_and_keep_real_replay_value
             IngressProtocol::Responses => &actual["tools"][0]["parameters"],
             IngressProtocol::ChatCompletions => &actual["tools"][0]["function"]["parameters"],
             IngressProtocol::Messages => &actual["tools"][0]["input_schema"],
+            IngressProtocol::GeminiGenerateContent => unreachable!(),
         };
         for position in ["properties", "patternProperties", "$defs"] {
             for key in &keys {

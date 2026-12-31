@@ -22,6 +22,7 @@ pub(super) fn registered_product_candidates(
         UpstreamProtocol::ChatCompletions => "openai-chat",
         UpstreamProtocol::Responses => "openai-responses",
         UpstreamProtocol::Messages => "anthropic-messages",
+        UpstreamProtocol::GeminiGenerateContent => "google-generate-content",
     };
     let endpoint = format!(
         "{}/{}",
@@ -210,6 +211,7 @@ fn matching_binding<'a>(
         UpstreamProtocol::ChatCompletions => "openai-chat",
         UpstreamProtocol::Responses => "openai-responses",
         UpstreamProtocol::Messages => "anthropic-messages",
+        UpstreamProtocol::GeminiGenerateContent => "google-generate-content",
     };
     let endpoint = format!("{}{}", base_url.trim_end_matches('/'), request_path);
     let interfaces: Vec<_> = catalog

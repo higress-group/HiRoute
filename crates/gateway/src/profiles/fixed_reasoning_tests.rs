@@ -18,6 +18,11 @@ fn choices(ingress: IngressProtocol, upstream: IngressProtocol) -> CandidateProt
         IngressProtocol::Responses => vec!["reasoning".into(), "effort".into()],
         IngressProtocol::ChatCompletions => vec!["reasoning_effort".into()],
         IngressProtocol::Messages => vec!["output_config".into(), "effort".into()],
+        IngressProtocol::GeminiGenerateContent => vec![
+            "generationConfig".into(),
+            "thinkingConfig".into(),
+            "thinkingLevel".into(),
+        ],
     };
     let profiles = ["low", "high"].map(|effort| ReasoningProfileCapability {
         profile_id: format!("sealed-{effort}"),

@@ -8,6 +8,7 @@ use crate::server::core_runtime::model_ir::{
 use crate::server::core_runtime::profiles::NativeProviderStateEmission;
 use crate::server::request_plan::IngressProtocol;
 
+use super::gemini;
 use super::messages::{self, MessagesState};
 use super::responses_lifecycle;
 use super::wire::*;
@@ -29,6 +30,10 @@ pub(super) enum ProtocolState {
     Messages {
         core: DecoderCore,
         state: MessagesState,
+    },
+    Gemini {
+        core: DecoderCore,
+        state: gemini::GeminiState,
     },
 }
 
@@ -71,6 +76,10 @@ impl ProtocolState {
                 core: DecoderCore::new(owner, state_emission, tool_id_projection),
                 state: MessagesState::new(),
             },
+            IngressProtocol::GeminiGenerateContent => Self::Gemini {
+                core: DecoderCore::new(owner, state_emission, tool_id_projection),
+                state: gemini::GeminiState::default(),
+            },
         }
     }
 
@@ -108,6 +117,9 @@ impl ProtocolState {
             Self::Messages { core, state } => {
                 messages::decode_sse(core, state, event_type, data, output)
             }
+            Self::Gemini { core, state } => {
+                gemini::decode_sse(core, state, event_type, data, output)
+            }
         }
     }
 
@@ -128,6 +140,7 @@ impl ProtocolState {
                 core, projection, ..
             } => decode_chat_nonstream(core, projection.as_ref(), &value, output),
             Self::Messages { core, .. } => messages::decode_nonstream(core, &value, output),
+            Self::Gemini { core, .. } => gemini::decode_nonstream(core, &value, output),
         }
     }
 
@@ -145,7 +158,8 @@ impl ProtocolState {
         match self {
             Self::Responses { core, .. }
             | Self::Chat { core, .. }
-            | Self::Messages { core, .. } => core,
+            | Self::Messages { core, .. }
+            | Self::Gemini { core, .. } => core,
         }
     }
 
@@ -153,7 +167,8 @@ impl ProtocolState {
         match self {
             Self::Responses { core, .. }
             | Self::Chat { core, .. }
-            | Self::Messages { core, .. } => core,
+            | Self::Messages { core, .. }
+            | Self::Gemini { core, .. } => core,
         }
     }
 
@@ -161,7 +176,8 @@ impl ProtocolState {
         match self {
             Self::Responses { core, .. }
             | Self::Chat { core, .. }
-            | Self::Messages { core, .. } => core,
+            | Self::Messages { core, .. }
+            | Self::Gemini { core, .. } => core,
         }
     }
 }

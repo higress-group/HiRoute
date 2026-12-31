@@ -438,6 +438,7 @@ fn domain_protocol(protocol: IngressProtocol) -> UpstreamProtocol {
         IngressProtocol::Responses => UpstreamProtocol::Responses,
         IngressProtocol::ChatCompletions => UpstreamProtocol::ChatCompletions,
         IngressProtocol::Messages => UpstreamProtocol::Messages,
+        IngressProtocol::GeminiGenerateContent => UpstreamProtocol::GeminiGenerateContent,
     }
 }
 

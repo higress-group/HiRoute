@@ -41,6 +41,7 @@ fn complete_wire(protocol: IngressProtocol) -> Vec<u8> {
             b"data: [DONE]\n\n".to_vec(),
         ]
         .concat(),
+        IngressProtocol::GeminiGenerateContent => unreachable!(),
         IngressProtocol::Messages => [
             frame(
                 json!({"type":"message_start","message":{"id":"resp","model":"physical",

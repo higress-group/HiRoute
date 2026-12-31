@@ -48,6 +48,7 @@ pub fn missing_api_reasoning_default(
         UpstreamProtocol::Responses => "openai-responses",
         UpstreamProtocol::ChatCompletions => "openai-chat",
         UpstreamProtocol::Messages => "anthropic-messages",
+        UpstreamProtocol::GeminiGenerateContent => "google-generate-content",
     };
     let wire_target = format!("{}{}", endpoint.base_url, endpoint.request_path);
     let metadata = catalog.model_metadata();
@@ -66,7 +67,12 @@ pub fn missing_api_reasoning_default(
                 || interface
                     .base_url
                     .as_ref()
-                    .zip(interface.request_path.as_ref())
+                    .zip(
+                        interface
+                            .request_path
+                            .as_ref()
+                            .or(interface.request_path_template.as_ref()),
+                    )
                     .map(|(base, path)| format!("{}{}", base.trim_end_matches('/'), path))
                     .as_deref()
                     != Some(wire_target.as_str())

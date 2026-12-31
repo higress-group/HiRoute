@@ -113,6 +113,9 @@ impl ReasoningProfileCapability {
                     IngressProtocol::ChatCompletions => {
                         hiroute_domain::UpstreamProtocol::ChatCompletions
                     }
+                    IngressProtocol::GeminiGenerateContent => {
+                        hiroute_domain::UpstreamProtocol::GeminiGenerateContent
+                    }
                 };
                 fields
                     .iter()

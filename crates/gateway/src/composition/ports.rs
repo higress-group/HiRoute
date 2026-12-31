@@ -123,6 +123,9 @@ impl PublicationPlannerInputAuthority {
             IngressProtocol::Messages => (document.get("thinking").is_some()
                 || document.get("output_config").is_some())
             .then_some(document),
+            IngressProtocol::GeminiGenerateContent => document
+                .get("generationConfig")
+                .and_then(|config| config.get("thinkingConfig")),
         };
         let Some(native) = native else {
             return Ok(BoundRequestReasoning::Unchanged);
@@ -296,6 +299,9 @@ fn build_planner_input(
                         IngressProtocol::Responses => Protocol::OpenAiResponses,
                         IngressProtocol::ChatCompletions => Protocol::OpenAiChat,
                         IngressProtocol::Messages => Protocol::AnthropicMessages,
+                        IngressProtocol::GeminiGenerateContent => {
+                            Protocol::GoogleGeminiGenerateContent
+                        }
                     },
                     stage: RequestProjectionStage::CandidatePreflight,
                     outcome: RequestProjectionOutcome::Unsupported,
@@ -409,6 +415,17 @@ fn project_candidate_facts_with_history(
     let tool_interface_unrepresentable = request.ingress_protocol == IngressProtocol::Responses
         && match profile.capability.upstream_protocol {
             IngressProtocol::Responses | IngressProtocol::ChatCompletions => false,
+            IngressProtocol::GeminiGenerateContent => {
+                !request.tool_namespaces.is_empty()
+                    || request.web_search.is_some()
+                    || !request.responses_search_history.is_empty()
+                    || request
+                        .tools
+                        .iter()
+                        .any(|tool| {
+                            tool.kind == crate::server::core_runtime::model_ir::ToolKindV1::Custom
+                        })
+            }
             IngressProtocol::Messages => {
                 !request.tool_namespaces.is_empty()
                     || request

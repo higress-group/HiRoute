@@ -15,8 +15,8 @@ use crate::server::core_runtime::profiles::{
 use crate::server::request_plan::IngressProtocol;
 
 use super::{
-    ChatToolProjection, ProtocolAdapterError, serialize_chat, serialize_messages,
-    serialize_responses, validate_message_shapes,
+    ChatToolProjection, ProtocolAdapterError, serialize_chat, serialize_gemini,
+    serialize_messages, serialize_responses, validate_message_shapes,
 };
 
 #[derive(Clone, Debug)]
@@ -186,6 +186,9 @@ pub(crate) fn project_candidate_request_template_with_history(
             IngressProtocol::Messages => {
                 serialize_messages(request, profile, reasoning, omit_reasoning_prefix, replay)?
             }
+            IngressProtocol::GeminiGenerateContent => {
+                serialize_gemini(request, profile, reasoning, omit_reasoning_prefix)?
+            }
         }
     };
     let (mut body, function_encoding_projection, reasoning_history_removed) =
@@ -219,6 +222,9 @@ pub(crate) fn project_candidate_request_template_with_history(
             IngressProtocol::Responses => body.pointer("/text/format"),
             IngressProtocol::ChatCompletions => body.get("response_format"),
             IngressProtocol::Messages => None,
+            IngressProtocol::GeminiGenerateContent => {
+                body.pointer("/generationConfig/responseSchema")
+            }
         };
         if let Some(format) = format {
             collect_nested_json_refs(format, &mut refs);
@@ -242,7 +248,12 @@ pub(crate) fn project_candidate_request_template_with_history(
     )?;
     Ok(PreparedNativeTemplate {
         protocol: profile.capability.upstream_protocol,
-        path: profile.connector.request_path.clone(),
+        path: super::super::gemini::wire_request_path(
+            profile.capability.upstream_protocol,
+            &profile.connector.request_path,
+            &profile.capability.native_model,
+            request.stream,
+        )?,
         bytes,
         replacements,
         wire_len,
@@ -480,7 +491,7 @@ fn request_content_refs(
                     collect_nested_json_refs(value, &mut refs);
                 }
             }
-            IngressProtocol::Messages => {}
+            IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => {}
         }
     }
     for state in &request.provider_state {

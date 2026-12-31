@@ -418,6 +418,11 @@ impl ProjectionState {
             IngressProtocol::Responses => self.project_responses_nonstream(object),
             IngressProtocol::ChatCompletions => self.project_chat_nonstream(object),
             IngressProtocol::Messages => self.project_messages_nonstream(object),
+            IngressProtocol::GeminiGenerateContent => Err(ModelIrError::InvalidResponseLifecycle(
+                "Gemini native passthrough requires Gemini ingress, which is not yet implemented"
+                    .into(),
+            )
+            .into()),
         }?;
         if self.omit_thinking {
             omit_messages_thinking_text(value);
@@ -507,6 +512,13 @@ impl ProjectionState {
             IngressProtocol::Responses => self.project_responses_sse(event_type, object)?,
             IngressProtocol::Messages => self.project_messages_sse(event_type, object)?,
             IngressProtocol::ChatCompletions => self.project_chat_sse(object)?,
+            IngressProtocol::GeminiGenerateContent => {
+                return Err(ModelIrError::InvalidResponseLifecycle(
+                    "Gemini native passthrough requires Gemini ingress, which is not yet implemented"
+                        .into(),
+                )
+                .into())
+            }
         };
         if after_terminal {
             self.terminal = Some(NativeTerminalOutcome::Unknown);
@@ -1358,6 +1370,23 @@ impl ProjectionState {
                     cache_read_tokens: cache_read,
                     cache_write_tokens: cache_write,
                     reasoning_tokens: None,
+                }
+            }
+            IngressProtocol::GeminiGenerateContent => {
+                let candidates = u64_value(object, "candidatesTokenCount");
+                let thoughts = u64_value(object, "thoughtsTokenCount");
+                let output = candidates.and_then(|base| {
+                    base.checked_add(thoughts.unwrap_or_default())
+                });
+                self.usage_input_overflow |= candidates.is_some()
+                    && thoughts.is_some()
+                    && output.is_none();
+                ModelUsage {
+                    input_tokens: u64_value(object, "promptTokenCount"),
+                    output_tokens: output.or(candidates),
+                    cache_read_tokens: u64_value(object, "cachedContentTokenCount"),
+                    cache_write_tokens: None,
+                    reasoning_tokens: thoughts,
                 }
             }
         };

@@ -86,6 +86,11 @@ fn decode_request_fields(
         IngressProtocol::Responses => decode_responses(context, body),
         IngressProtocol::ChatCompletions => decode_chat(context, body),
         IngressProtocol::Messages => decode_messages(context, body),
+        IngressProtocol::GeminiGenerateContent => {
+            return Err(ModelIrError::UnsupportedValue(
+                "Gemini ingress decoding is not yet implemented".into(),
+            ))
+        }
     }?;
     request.native_only = context.native_only.get();
     request.responses_client_tool_search = context.client_tool_search.get();
@@ -1130,6 +1135,9 @@ fn decode_tool_choice(
                 name: required_string(function, "name")?,
             })
         }
+        IngressProtocol::GeminiGenerateContent => Err(ModelIrError::UnsupportedValue(
+            "Gemini ingress decoding is not yet implemented".into(),
+        )),
     }
 }
 

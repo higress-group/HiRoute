@@ -21,6 +21,11 @@ fn candidate(
                         IngressProtocol::Responses => vec!["reasoning".into(), "effort".into()],
                         IngressProtocol::ChatCompletions => vec!["reasoning_effort".into()],
                         IngressProtocol::Messages => vec!["output_config".into(), "effort".into()],
+                        IngressProtocol::GeminiGenerateContent => vec![
+                            "generationConfig".into(),
+                            "thinkingConfig".into(),
+                            "thinkingLevel".into(),
+                        ],
                     },
                     value: NativeReasoningValue::String((*effort).into()),
                 }],
@@ -57,6 +62,7 @@ fn follow_reasoning_maps_exact_effort_and_renders_it_for_each_protocol() {
             IngressProtocol::Messages => {
                 json!({"model":"route","messages":[{"role":"user","content":"hi"}],"max_tokens":4096,"output_config":{"effort":"high"}})
             }
+            IngressProtocol::GeminiGenerateContent => unreachable!(),
         };
         let control = RequestedNativeReasoning::from_document(&document, ingress).unwrap();
         let mut request = adapters::decode_ingress_request(ingress, &document).unwrap();
@@ -76,6 +82,7 @@ fn follow_reasoning_maps_exact_effort_and_renders_it_for_each_protocol() {
                 IngressProtocol::Responses => "/reasoning/effort",
                 IngressProtocol::ChatCompletions => "/reasoning_effort",
                 IngressProtocol::Messages => "/output_config/effort",
+                IngressProtocol::GeminiGenerateContent => unreachable!(),
             };
             assert_eq!(encoded.body.pointer(path), Some(&json!("high")));
         }

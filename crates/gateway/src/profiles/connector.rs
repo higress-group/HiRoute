@@ -114,6 +114,13 @@ impl ConnectorProfile {
             && self.request_path.starts_with('/')
             && self.request_path.len() > 1
             && !self.request_path.contains(['?', '#'])
+            && if self.upstream_protocol == IngressProtocol::GeminiGenerateContent {
+                crate::server::core_runtime::adapters::gemini::valid_gemini_path_template(
+                    &self.request_path,
+                )
+            } else {
+                !self.request_path.contains(['{', '}'])
+            }
             && authentication_exact
             && headers_exact
             && errors_exact

@@ -184,6 +184,7 @@ fn project_reasoning_with_cap(
         IngressProtocol::ChatCompletions => {
             json!({"model":"alias", "messages":[{"role":"user","content":"hello"}]})
         }
+        IngressProtocol::GeminiGenerateContent => unreachable!(),
     };
     let request = decode_ingress_request(protocol, &body).unwrap();
     let mut profile =
@@ -345,7 +346,9 @@ fn plan_reasoning_removes_legacy_switch_aliases_without_changing_fixed_native_co
                 "messages":[{"role":"user","content":"hello"}],
                 "enable_thinking":false, "thinking":{"enabled":false}
             }),
-            IngressProtocol::ChatCompletions => unreachable!(),
+            IngressProtocol::ChatCompletions | IngressProtocol::GeminiGenerateContent => {
+                unreachable!()
+            }
         };
         let mut request = decode_ingress_request(protocol, &body).unwrap();
         let mut reasoning = fixed_reasoning("enabled");

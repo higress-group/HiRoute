@@ -337,6 +337,7 @@ fn product_protocol(
         IngressProtocol::Responses => Ok(AgentIngressProtocolV1::Responses),
         IngressProtocol::Messages => Ok(AgentIngressProtocolV1::Messages),
         IngressProtocol::ChatCompletions => Err(RunRequestAuthorityError::Denied),
+        IngressProtocol::GeminiGenerateContent => Err(RunRequestAuthorityError::Denied),
     }
 }
 

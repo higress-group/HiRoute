@@ -171,6 +171,7 @@ fn metadata_defaults(
         UpstreamProtocol::Responses => "openai-responses",
         UpstreamProtocol::ChatCompletions => "openai-chat",
         UpstreamProtocol::Messages => "anthropic-messages",
+        UpstreamProtocol::GeminiGenerateContent => "google-generate-content",
     };
     let products = metadata
         .access_products
@@ -218,7 +219,12 @@ fn metadata_defaults(
                         && interface
                             .base_url
                             .as_ref()
-                            .zip(interface.request_path.as_ref())
+                            .zip(
+                                interface
+                                    .request_path
+                                    .as_ref()
+                                    .or(interface.request_path_template.as_ref()),
+                            )
                             .is_some_and(|(base, path)| {
                                 format!("{}{path}", base.trim_end_matches('/')) == wire_target
                             })

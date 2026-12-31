@@ -505,6 +505,9 @@ fn diagnostic_protocol(protocol: IngressProtocol) -> DiagnosticProtocol {
         IngressProtocol::Responses => DiagnosticProtocol::OpenAiResponses,
         IngressProtocol::ChatCompletions => DiagnosticProtocol::OpenAiChat,
         IngressProtocol::Messages => DiagnosticProtocol::AnthropicMessages,
+        IngressProtocol::GeminiGenerateContent => {
+            DiagnosticProtocol::GoogleGeminiGenerateContent
+        }
     }
 }
 

@@ -19,7 +19,7 @@ pub(super) fn openai_provider_default(
     let suffix = match protocol {
         UpstreamProtocol::Responses => "/responses",
         UpstreamProtocol::ChatCompletions => "/chat/completions",
-        UpstreamProtocol::Messages => return None,
+        UpstreamProtocol::Messages | UpstreamProtocol::GeminiGenerateContent => return None,
     };
     let mut profiles = None;
     for provider in &metadata.provider_records {

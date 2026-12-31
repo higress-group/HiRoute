@@ -13,6 +13,7 @@ fn wire_request(protocol: IngressProtocol, transcript: &[Value]) -> ModelRequest
             json!({"model":"route","max_tokens":128,"messages":transcript})
         }
         IngressProtocol::Responses => json!({"model":"route","input":transcript}),
+        IngressProtocol::GeminiGenerateContent => unreachable!(),
     };
     decode_ingress_request(protocol, &body).unwrap()
 }
@@ -60,6 +61,7 @@ fn tool_exchange(protocol: IngressProtocol, id: &str) -> Vec<Value> {
             responses_call(id),
             responses_result(id),
         ],
+        IngressProtocol::GeminiGenerateContent => unreachable!(),
     }
 }
 

@@ -56,6 +56,7 @@ pub(super) fn adapter(protocol: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "adapter.openai-responses.v1",
         UpstreamProtocol::Messages => "adapter.anthropic-messages.v1",
         UpstreamProtocol::ChatCompletions => "adapter.openai-chat.v1",
+        UpstreamProtocol::GeminiGenerateContent => "adapter.gemini-generate-content.v1",
     }
 }
 
@@ -77,6 +78,7 @@ pub(super) fn qualified_point(
         UpstreamProtocol::Responses => "/responses",
         UpstreamProtocol::ChatCompletions => "/chat/completions",
         UpstreamProtocol::Messages => "/v1/messages",
+        UpstreamProtocol::GeminiGenerateContent => "/v1beta/models/{model}:generateContent",
     };
     let mut matches = Vec::new();
     for option in &catalog.registry().connection_options {

@@ -379,7 +379,9 @@ fn pi_ai_identity(ingress: IngressProtocol, headers: &HeaderMap) -> Field<Native
             header_value(headers, "session_id"),
         ),
         IngressProtocol::Messages => header_value(headers, "x-session-affinity"),
-        IngressProtocol::ChatCompletions => return Field::Absent,
+        IngressProtocol::ChatCompletions | IngressProtocol::GeminiGenerateContent => {
+            return Field::Absent
+        }
     };
     session_identity(
         kind,

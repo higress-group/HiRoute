@@ -81,6 +81,8 @@ pub enum ModelConnectionTargetError {
     UnsafeAuthenticationHeader,
     #[error("model connection protocol profile headers are unsupported or unsafe")]
     UnsafeProtocolHeader,
+    #[error("gemini native user-configured connections are not yet supported")]
+    UnsupportedProtocol,
 }
 
 /// Validate the configured target without DNS or I/O. The bounded transport resolves
@@ -156,6 +158,12 @@ fn normalize_target(
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
     if port == 0 {
         return Err(ModelConnectionTargetError::InvalidUrl);
+    }
+    if protocol == UpstreamProtocol::GeminiGenerateContent {
+        // Model-in-path probing requires template-aware substitution through
+        // the whole user-connection pipeline; until that exists, reject the
+        // configuration instead of probing a wrong or incomplete path.
+        return Err(ModelConnectionTargetError::UnsupportedProtocol);
     }
     let base_path = normalize_base_path(uri.path())?;
     let (request_path, _) = paths(base_kind, protocol, &base_path);
@@ -308,6 +316,9 @@ fn protocol_suffix(protocol: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "responses",
         UpstreamProtocol::Messages => "messages",
         UpstreamProtocol::ChatCompletions => "chat/completions",
+        UpstreamProtocol::GeminiGenerateContent => {
+            unreachable!("Gemini user connections are rejected in normalize_target")
+        }
     }
 }
 

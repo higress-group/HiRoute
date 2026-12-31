@@ -194,6 +194,7 @@ pub(super) fn insert_messages_tools(
 
 fn render_tool_choice(protocol: IngressProtocol, choice: &ToolChoice) -> Value {
     match (protocol, choice) {
+        (IngressProtocol::GeminiGenerateContent, choice) => render_gemini_calling_config(choice),
         (_, ToolChoice::None) => Value::String("none".into()),
         (IngressProtocol::Messages, ToolChoice::Auto) => json!({"type": "auto"}),
         (_, ToolChoice::Auto) => Value::String("auto".into()),
@@ -425,4 +426,96 @@ fn tool_kind_label(kind: ToolKindV1) -> &'static str {
         ToolKindV1::Function => "function",
         ToolKindV1::Custom => "custom",
     }
+}
+
+/// Gemini function tools: one `tools` entry carrying flat `functionDeclarations`
+/// plus a `toolConfig.functionCallingConfig` control. Namespaces, hosted search
+/// and custom tools have no exact Gemini representation.
+pub(super) fn insert_gemini_tools(
+    body: &mut Map<String, Value>,
+    request: &ModelRequestIRV1,
+) -> Result<(), ProtocolAdapterError> {
+    if !request.tool_namespaces.is_empty() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini cannot express Responses tool namespaces".into(),
+        ));
+    }
+    if request.web_search.is_some() || !request.responses_search_history.is_empty() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini cannot express hosted web-search declarations or history".into(),
+        ));
+    }
+    if request.tools.is_empty() {
+        if request.tool_choice != ToolChoice::Auto {
+            return Err(ProtocolAdapterError::ClientUnrepresentable(
+                "Gemini tool choice without tool declarations is meaningless".into(),
+            ));
+        }
+        return Ok(());
+    }
+    if request
+        .tools
+        .iter()
+        .any(|tool| tool.kind != ToolKindV1::Function)
+    {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini cannot express Responses custom tools".into(),
+        ));
+    }
+    let mut declarations = Vec::with_capacity(request.tools.len());
+    for tool in &request.tools {
+        declarations.push(render_gemini_tool(tool)?);
+    }
+    body.insert(
+        "tools".into(),
+        json!([{"functionDeclarations": declarations}]),
+    );
+    if request.tool_choice != ToolChoice::Auto {
+        body.insert(
+            "toolConfig".into(),
+            json!({"functionCallingConfig": render_gemini_calling_config(&request.tool_choice)}),
+        );
+    }
+    Ok(())
+}
+
+fn render_gemini_calling_config(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::None => json!({"mode": "NONE"}),
+        ToolChoice::Auto => json!({"mode": "AUTO"}),
+        ToolChoice::RequiredAny => json!({"mode": "ANY"}),
+        ToolChoice::RequiredNamed { name, .. } => json!({
+            "mode": "ANY",
+            "allowedFunctionNames": [crate::content_ref::literal_wire_value(name)],
+        }),
+    }
+}
+
+fn render_gemini_tool(tool: &CanonicalTool) -> Result<Value, ProtocolAdapterError> {
+    // Gemini validates schemas but offers no strict-mode enforcement contract.
+    if tool.strict == Some(true) {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "strict function schema has no Gemini conversion".into(),
+        ));
+    }
+    if tool.format.is_some() {
+        return Err(ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini function tool cannot carry custom format".into(),
+        ));
+    }
+    let mut object = Map::new();
+    object.insert(
+        "name".into(),
+        crate::content_ref::literal_wire_value(&tool.name),
+    );
+    let schema = tool.input_schema.as_ref().ok_or_else(|| {
+        ProtocolAdapterError::ClientUnrepresentable(
+            "Gemini function declaration requires an input schema".into(),
+        )
+    })?;
+    object.insert("parametersJsonSchema".into(), tool_json_for_wire(schema));
+    if let Some(description) = &tool.description {
+        object.insert("description".into(), Value::String(description.clone()));
+    }
+    Ok(Value::Object(object))
 }

@@ -394,6 +394,7 @@ impl GatewayNativeReasoningFieldAssignmentV1 {
                     ["thinking", "type"],
                     if enabled { "enabled" } else { "disabled" },
                 ),
+                UpstreamProtocol::GeminiGenerateContent => false,
             },
             GatewayNativeReasoningValueV1::U64(_) => false,
         }
@@ -806,7 +807,8 @@ pub(super) fn valid_executable_endpoint(value: &str) -> bool {
         && !path.contains('#')
         && !path.contains("..")
         && path.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~')
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':')
         })
 }
 

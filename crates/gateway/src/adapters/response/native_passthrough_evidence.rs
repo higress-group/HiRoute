@@ -114,6 +114,7 @@ impl ProjectionState {
             IngressProtocol::Responses => self.response_items_uncertain = true,
             IngressProtocol::Messages => self.messages_stop = Some(NativeTerminalOutcome::Unknown),
             IngressProtocol::ChatCompletions => self.chat_uncertain = true,
+            IngressProtocol::GeminiGenerateContent => {}
         }
     }
 

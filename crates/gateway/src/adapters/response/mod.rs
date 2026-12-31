@@ -6,6 +6,7 @@ mod completion;
 mod decoder;
 mod function_encoding;
 mod message_phase;
+mod gemini;
 mod messages;
 mod native_passthrough;
 mod native_passthrough_sse;

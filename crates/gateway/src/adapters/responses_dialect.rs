@@ -217,12 +217,25 @@ pub(super) fn project_portable_tools(
     let mut negotiated = false;
     if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
         for tool in tools {
+            if protocol == IngressProtocol::GeminiGenerateContent {
+                if let Some(declarations) = tool
+                    .get_mut("functionDeclarations")
+                    .and_then(Value::as_array_mut)
+                {
+                    for declaration in declarations {
+                        if let Some(schema) = declaration.get_mut("parametersJsonSchema") {
+                            negotiated |= project_tool_schema(schema)?;
+                        }
+                    }
+                }
+                continue;
+            }
             let schema = match protocol {
                 IngressProtocol::ChatCompletions => tool
                     .get_mut("function")
                     .and_then(|f| f.get_mut("parameters")),
                 IngressProtocol::Messages => tool.get_mut("input_schema"),
-                IngressProtocol::Responses => None,
+                IngressProtocol::Responses | IngressProtocol::GeminiGenerateContent => None,
             };
             if let Some(schema) = schema {
                 negotiated |= project_tool_schema(schema)?;

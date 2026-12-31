@@ -115,6 +115,7 @@ impl GatewayObservation {
             IngressProtocol::Responses => "responses",
             IngressProtocol::ChatCompletions => "chat_completions",
             IngressProtocol::Messages => "messages",
+            IngressProtocol::GeminiGenerateContent => "gemini_generate_content",
         };
         let hmac = |id: &str| {
             reliable_observation_session_id(

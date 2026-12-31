@@ -155,6 +155,7 @@ fn protocol_name(p: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "responses",
         UpstreamProtocol::Messages => "messages",
         UpstreamProtocol::ChatCompletions => "chat-completions",
+        UpstreamProtocol::GeminiGenerateContent => "gemini-generate-content",
     }
 }
 

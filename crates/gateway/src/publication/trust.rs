@@ -57,6 +57,7 @@ impl GatewayPublicationSnapshotV3 {
             IngressProtocol::Responses => IngressProtocolV1::Responses,
             IngressProtocol::Messages => IngressProtocolV1::Messages,
             IngressProtocol::ChatCompletions => IngressProtocolV1::ChatCompletions,
+            IngressProtocol::GeminiGenerateContent => IngressProtocolV1::GeminiGenerateContent,
         };
         let trust = FrozenExecutionTrustV1 {
             authority_id: self.authority_id.clone(),
@@ -188,6 +189,9 @@ mod tests {
                     IngressProtocol::Responses => IngressProtocolV1::Responses,
                     IngressProtocol::Messages => IngressProtocolV1::Messages,
                     IngressProtocol::ChatCompletions => IngressProtocolV1::ChatCompletions,
+                    IngressProtocol::GeminiGenerateContent => {
+                        IngressProtocolV1::GeminiGenerateContent
+                    }
                 },
             };
             assert_eq!(expected, actual, "native route {model}");

@@ -34,6 +34,11 @@ pub(super) fn send(
             serde_json::json!({"model":model,"messages":messages,"max_tokens":4096,"stream":false,
                 "tools":[{"name":"hiroute_probe","input_schema":parameters}]})
         }
+        UpstreamProtocol::GeminiGenerateContent => {
+            serde_json::json!({"contents":[{"role":"user","parts":[{"text":"Call hiroute_probe with value ok."}]}],
+                "generationConfig":{"maxOutputTokens":4096},
+                "tools":[{"functionDeclarations":[{"name":"hiroute_probe","parametersJsonSchema":parameters}]}]})
+        }
     };
     let mut request = client
         .post(target.request_url())
@@ -144,6 +149,22 @@ fn valid_tool_call(value: &serde_json::Value, protocol: UpstreamProtocol) -> boo
             "/function/arguments",
         ),
         UpstreamProtocol::Messages => (value.get("content"), "tool_use", "id", "/name", "/input"),
+        UpstreamProtocol::GeminiGenerateContent => {
+            // Gemini parts carry no type tag, no transport id and no string-encoded
+            // arguments: a call part is exactly {"functionCall": {name, args}}.
+            return value
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts.iter().any(|part| {
+                        let call = part.get("functionCall");
+                        call.and_then(|c| c.get("name")).and_then(Value::as_str)
+                            == Some("hiroute_probe")
+                            && call.and_then(|c| c.get("args"))
+                                == Some(&serde_json::json!({"value":"ok"}))
+                    })
+                });
+        }
     };
     items.and_then(Value::as_array).is_some_and(|items| {
         items.iter().any(|item| {

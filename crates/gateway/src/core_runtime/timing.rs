@@ -38,6 +38,9 @@ pub(super) async fn process(
         IngressProtocol::Responses => DiagnosticProtocol::OpenAiResponses,
         IngressProtocol::ChatCompletions => DiagnosticProtocol::OpenAiChat,
         IngressProtocol::Messages => DiagnosticProtocol::AnthropicMessages,
+        IngressProtocol::GeminiGenerateContent => {
+            DiagnosticProtocol::GoogleGeminiGenerateContent
+        }
     });
     let latency = RequestLatency::new(runtime.observation.diagnostic_context(), protocol, started);
     let mut guard = RequestGuard {

@@ -1,6 +1,7 @@
 //! Canonical protocol adapters.
 
 mod continuation;
+pub mod gemini;
 mod ingress;
 pub(crate) mod reasoning_loss;
 mod request;

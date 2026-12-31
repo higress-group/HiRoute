@@ -82,6 +82,7 @@ fn messages_custom_type_keeps_native_bytes_and_portable_function_semantics() {
                         body["tools"][0]["input_schema"]
                     );
                 }
+                IngressProtocol::GeminiGenerateContent => unreachable!(),
             }
         }
     }

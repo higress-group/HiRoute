@@ -22,6 +22,9 @@ fn output_format(body: &Value, target: IngressProtocol) -> &Value {
         IngressProtocol::Responses => &body["text"]["format"],
         IngressProtocol::ChatCompletions => &body["response_format"]["json_schema"],
         IngressProtocol::Messages => &body["output_config"]["format"],
+        IngressProtocol::GeminiGenerateContent => {
+            &body["generationConfig"]["responseSchema"]
+        }
     }
 }
 

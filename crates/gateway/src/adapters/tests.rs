@@ -51,6 +51,9 @@ mod chat_reasoning;
 #[path = "tests/chat_message_metadata.rs"]
 mod chat_message_metadata;
 
+#[path = "tests/gemini_wire.rs"]
+mod gemini_wire;
+
 #[path = "tests/structured_output.rs"]
 mod structured_output;
 
@@ -105,7 +108,9 @@ fn native_tool_history_keeps_model_generated_non_json_arguments() {
                     {"role":"user","content":"Continue without that tool"}
                 ]
             }),
-            IngressProtocol::Messages => unreachable!(),
+            IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => {
+                unreachable!()
+            }
         };
         let mut request = decode_ingress_request(ingress, &body).expect("native tool history");
         request.tools.push(CanonicalTool {
@@ -135,7 +140,7 @@ fn native_tool_history_keeps_model_generated_non_json_arguments() {
                 projected.body["messages"][0]["tool_calls"][0]["function"]["arguments"],
                 raw
             ),
-            IngressProtocol::Messages => unreachable!(),
+            IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => unreachable!(),
         }
     }
 }
@@ -1079,7 +1084,9 @@ fn long_native_continuation_bytes_reach_upstream_after_ingress_compaction() {
                     {"type":"thinking","thinking":"second plaintext","signature":"second signature"}
                 ]}]
             }),
-            IngressProtocol::ChatCompletions => unreachable!(),
+            IngressProtocol::ChatCompletions | IngressProtocol::GeminiGenerateContent => {
+                unreachable!()
+            }
         };
         compact_ingress_document(protocol, &mut document, &store).expect("compact ingress");
         let mut request = decode_ingress_request(protocol, &document).expect("decode native state");
@@ -1106,7 +1113,9 @@ fn long_native_continuation_bytes_reach_upstream_after_ingress_compaction() {
                 assert_eq!(projected["messages"][0]["content"][0]["signature"], opaque);
                 assert_eq!(projected["messages"][0]["content"][0]["thinking"], thinking);
             }
-            IngressProtocol::ChatCompletions => unreachable!(),
+            IngressProtocol::ChatCompletions | IngressProtocol::GeminiGenerateContent => {
+                unreachable!()
+            }
         }
         reader.release();
         if protocol == IngressProtocol::Responses {
@@ -1755,7 +1764,9 @@ fn replay_sequential_encoder_preserves_externalized_custom_input_wrappers() {
                     json!({"input":custom_input})
                 );
             }
-            IngressProtocol::Messages => unreachable!(),
+            IngressProtocol::Messages | IngressProtocol::GeminiGenerateContent => {
+                unreachable!()
+            }
         }
     }
 

@@ -117,6 +117,21 @@ fn tool_projection_gate(
                 Ok(())
             }
         }
+        IngressProtocol::GeminiGenerateContent => {
+            let has_custom = request
+                .tools
+                .iter()
+                .any(|tool| tool.kind == crate::server::core_runtime::model_ir::ToolKindV1::Custom);
+            if !request.tool_namespaces.is_empty()
+                || has_custom
+                || request.web_search.is_some()
+                || !request.responses_search_history.is_empty()
+            {
+                Err(ExclusionReasonCodeV1::ToolInterfaceUnsupported)
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 

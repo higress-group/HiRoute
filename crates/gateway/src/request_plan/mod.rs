@@ -19,6 +19,7 @@ pub enum IngressProtocol {
     Responses,
     ChatCompletions,
     Messages,
+    GeminiGenerateContent,
 }
 
 impl IngressProtocol {
@@ -30,6 +31,9 @@ impl IngressProtocol {
                 _ => None,
             };
         }
+        if Self::gemini_path_model(path).is_some() {
+            return Some(Self::GeminiGenerateContent);
+        }
         match path {
             "/v1/responses" => Some(Self::Responses),
             "/v1/chat/completions" => Some(Self::ChatCompletions),
@@ -38,11 +42,39 @@ impl IngressProtocol {
         }
     }
 
+    /// Validates the native Gemini model-in-path shape
+    /// `/v1beta/models/{model}:generateContent` or `:streamGenerateContent`
+    /// and returns the exact model segment. Percent-encoding is rejected rather
+    /// than decoded so no double-encoding ambiguity enters served-model identity.
+    /// The model value is
+    /// slash-free, non-empty and contains no query or fragment evidence; the
+    /// caller still owns route/served-model authority for the extracted value.
+    pub fn gemini_path_model(path: &str) -> Option<&str> {
+        let rest = path.strip_prefix("/v1beta/models/")?;
+        let (model, action) = rest.rsplit_once(':')?;
+        if !matches!(action, "generateContent" | "streamGenerateContent") {
+            return None;
+        }
+        if model.is_empty()
+            || model.contains(['/', '?', '#', '%'])
+            || model.len() > 256
+        {
+            return None;
+        }
+        Some(model)
+    }
+
+    /// Gemini stream identity is carried by the path action, not the body.
+    pub fn gemini_path_is_stream(path: &str) -> bool {
+        path.ends_with(":streamGenerateContent")
+    }
+
     pub const fn path(self) -> &'static str {
         match self {
             Self::Responses => "/v1/responses",
             Self::ChatCompletions => "/v1/chat/completions",
             Self::Messages => "/v1/messages",
+            Self::GeminiGenerateContent => "/v1beta/models/{model}:generateContent",
         }
     }
 }

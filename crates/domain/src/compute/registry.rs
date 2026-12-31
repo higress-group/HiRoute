@@ -53,6 +53,7 @@ pub enum UpstreamProtocol {
     Responses,
     ChatCompletions,
     Messages,
+    GeminiGenerateContent,
 }
 
 #[derive(
@@ -532,7 +533,7 @@ fn validate_protocol_endpoint(endpoint: &ProtocolEndpointV1) -> Result<(), Compu
             .base_url
             .bytes()
             .any(|byte| byte.is_ascii_uppercase() || !byte.is_ascii())
-        || !valid_path(&endpoint.request_path)
+        || !valid_endpoint_path(endpoint.protocol, &endpoint.request_path)
         || endpoint
             .inventory_path
             .as_deref()
@@ -602,6 +603,49 @@ fn safe_static_protocol_header(value: &str) -> bool {
         value,
         "anthropic-version" | "anthropic-beta" | "openai-beta"
     )
+}
+
+/// Endpoint path validation is protocol-aware: Gemini generate-content pins a
+/// template with exactly one model slot, while every other protocol keeps the
+/// closed static-path charset. The template rule is the single authority shared
+/// with the execution-time expansion in the gateway adapter.
+fn valid_endpoint_path(protocol: UpstreamProtocol, value: &str) -> bool {
+    match protocol {
+        UpstreamProtocol::GeminiGenerateContent => valid_gemini_path_template(value),
+        UpstreamProtocol::Responses | UpstreamProtocol::ChatCompletions | UpstreamProtocol::Messages => {
+            valid_path(value)
+        }
+    }
+}
+
+/// Validates one pinned Gemini request-path template. Exactly one `{model}`
+/// slot occupying a complete path segment is required, followed by the unary
+/// `:generateContent` action; no other braces, percent-encoding, query or
+/// fragment evidence is representable. Streaming never enters the pinned
+/// template: the stream action and its `alt=sse` query are execution-time
+/// derivations, not registry facts.
+pub fn valid_gemini_path_template(template: &str) -> bool {
+    let Some((before, after)) = template.split_once("{model}") else {
+        return false;
+    };
+    if before.contains(['{', '}']) || after.contains(['{', '}']) {
+        return false;
+    }
+    // The model slot is one complete path segment: the prefix must be an
+    // absolute path fragment ending at a segment boundary.
+    if before.is_empty() || !before.starts_with('/') || !before.ends_with('/') {
+        return false;
+    }
+    if after != ":generateContent" {
+        return false;
+    }
+    template.len() <= 512
+        && !template.contains(['?', '#', '%', '\\'])
+        && !template.contains("..")
+        && template.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':' | b'{' | b'}')
+        })
 }
 
 fn valid_path(value: &str) -> bool {

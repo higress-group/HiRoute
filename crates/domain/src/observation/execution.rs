@@ -187,6 +187,7 @@ pub enum IngressProtocolV1 {
     Responses,
     ChatCompletions,
     Messages,
+    GeminiGenerateContent,
     /// Candidate-only value emitted when no materialized protocol profile was available.
     Unknown,
 }
