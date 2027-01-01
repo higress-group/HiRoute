@@ -118,7 +118,10 @@ pub(super) async fn current_state(
         )
         .await?;
     if let Some(row) = tx
-        .query_opt(&select_stmt, &[&workspace, &epoch, &event.current_session_id])
+        .query_opt(
+            &select_stmt,
+            &[&workspace, &epoch, &event.current_session_id],
+        )
         .await?
     {
         let old: NativeProofObservationV1 = decode(&row.get::<_, String>(0))?;

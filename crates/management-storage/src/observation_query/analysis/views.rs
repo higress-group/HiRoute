@@ -189,9 +189,7 @@ pub(super) async fn group_members(
     let mut remaining = 512usize;
     for g in groups {
         let limit = remaining.min(usize::try_from(g.member_count).map_err(storage)?);
-        let mut members = by_anchor
-            .remove(&g.analysis_session_id)
-            .unwrap_or_default();
+        let mut members = by_anchor.remove(&g.analysis_session_id).unwrap_or_default();
         members.truncate(limit);
         remaining -= members.len();
         g.members_partial = (members.len() as u64) < g.member_count;

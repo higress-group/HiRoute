@@ -131,7 +131,12 @@ pub(super) async fn read_stamp_and_state(
         target: configuration_target,
         dependencies: std::collections::BTreeMap::new(),
     };
-    let stamp = make_stamp(&state, configuration, publication_revision, publication_digest);
+    let stamp = make_stamp(
+        &state,
+        configuration,
+        publication_revision,
+        publication_digest,
+    );
     Ok((stamp, state))
 }
 

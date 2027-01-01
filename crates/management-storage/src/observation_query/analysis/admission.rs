@@ -153,12 +153,7 @@ pub(crate) const TABLES: &[(&str, &[&str])] = &[
     ),
     (
         "observation_query_numeric_dirty",
-        &[
-            "workspace",
-            "control_epoch",
-            "request_id",
-            "queue_sequence",
-        ],
+        &["workspace", "control_epoch", "request_id", "queue_sequence"],
     ),
     (
         "observation_query_numeric_progress",

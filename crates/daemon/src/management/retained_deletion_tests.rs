@@ -5,9 +5,7 @@ use hiroute_application_api::ObservationDeleteApplyRequestV2;
 use hiroute_domain::{
     CanonicalDigest, DeletionDataClass, SessionDeletionSpecV1, SessionId, WorkspaceId,
 };
-use hiroute_management_storage::{
-    PgPool, snapshot::SnapshotProtectionKey, test_support as common,
-};
+use hiroute_management_storage::{PgPool, snapshot::SnapshotProtectionKey, test_support as common};
 use hiroute_product_session::{HostAuthority, ProductSession};
 use serde_json::{Value, json};
 use std::{

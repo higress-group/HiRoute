@@ -321,8 +321,14 @@ mod tests {
         let mut small = Payload::Captured(capture(LEGACY_BODY_BYTES));
         let small = small.encode();
         let small_paired = decode_compact_upload(small).unwrap().unwrap();
-        assert_eq!(small_paired.request.unwrap().bytes, vec![255; LEGACY_BODY_BYTES]);
-        assert_eq!(small_paired.response.unwrap().bytes, vec![255; LEGACY_BODY_BYTES]);
+        assert_eq!(
+            small_paired.request.unwrap().bytes,
+            vec![255; LEGACY_BODY_BYTES]
+        );
+        assert_eq!(
+            small_paired.response.unwrap().bytes,
+            vec![255; LEGACY_BODY_BYTES]
+        );
     }
 
     #[test]

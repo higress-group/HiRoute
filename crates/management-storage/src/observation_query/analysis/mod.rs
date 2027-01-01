@@ -43,7 +43,9 @@ pub(crate) async fn project_native_records(
                 )
                 .await?;
             tx.execute(&init_stmt, &[&workspace, &epoch]).await?;
-            tx.query_one(&ready_stmt, &[&workspace, &epoch]).await?.get(0)
+            tx.query_one(&ready_stmt, &[&workspace, &epoch])
+                .await?
+                .get(0)
         }
     };
     if !ready {

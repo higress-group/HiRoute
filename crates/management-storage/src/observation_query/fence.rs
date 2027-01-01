@@ -40,7 +40,10 @@ pub(crate) async fn content_write(
         .await
         .map_err(storage)?;
     let row = tx
-        .query_one(CONTENT_WRITE_SQL, &[&workspace, &control_epoch, &request_id])
+        .query_one(
+            CONTENT_WRITE_SQL,
+            &[&workspace, &control_epoch, &request_id],
+        )
         .await
         .map_err(storage)?;
     check_content_write_row(&row)
@@ -55,7 +58,10 @@ pub(crate) async fn content_write_fenced(
     control_epoch: &str,
     request_id: &str,
 ) -> Result<(), Error> {
-    let stmt = tx.prepare_cached(CONTENT_WRITE_SQL).await.map_err(storage)?;
+    let stmt = tx
+        .prepare_cached(CONTENT_WRITE_SQL)
+        .await
+        .map_err(storage)?;
     let row = tx
         .query_one(&stmt, &[&workspace, &control_epoch, &request_id])
         .await

@@ -107,8 +107,7 @@ pub(super) fn audit(root: &std::path::Path, event: &AuditEvent<'_>) -> Result<()
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                if metadata.uid() != nix::unistd::geteuid().as_raw()
-                    || metadata.mode() & 0o077 != 0
+                if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o077 != 0
                 {
                     return Err(AuthError::Unavailable);
                 }

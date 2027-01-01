@@ -209,15 +209,13 @@ impl PgPool {
                 .get()
                 .is_none_or(|since| PgSession::metrics(&session).created <= *since);
             match mode {
-                Admission::Checked => {
-                    crate::backup_gate::require_open_with_lock(
-                        &session,
-                        &self.config.schema,
-                        needs_lock,
-                    )
-                    .await
-                    .map_err(|e| ("backup_gate", e))?
-                }
+                Admission::Checked => crate::backup_gate::require_open_with_lock(
+                    &session,
+                    &self.config.schema,
+                    needs_lock,
+                )
+                .await
+                .map_err(|e| ("backup_gate", e))?,
                 Admission::Fast if needs_lock => {
                     // Admission can switch on while a checkout is in progress.
                     crate::backup_gate::hold_runtime_lock(&session)

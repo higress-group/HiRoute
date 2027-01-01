@@ -321,7 +321,10 @@ pub(crate) async fn refresh(
                  WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",
                 )
                 .await?;
-            summary.receipt_id = tx.query_one(&receipt_stmt, &[&ws, &epoch, &request]).await?.get(0);
+            summary.receipt_id = tx
+                .query_one(&receipt_stmt, &[&ws, &epoch, &request])
+                .await?
+                .get(0);
             None
         } else if terminal {
             let frozen = receipt::build_projected_receipt(&facts, complete)
