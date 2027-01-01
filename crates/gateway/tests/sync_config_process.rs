@@ -62,7 +62,9 @@ fn sync_config_real_gateway_tls_rotation() {
     assert_eq!(initial[0]["bearer_present"], false);
     assert!(!initial[0]["peer"].is_null());
     assert!(initial.windows(2).any(|r| r[0]["peer"] == r[1]["peer"]));
-    assert_ready(gateway_address, true);
+    let readiness = assert_ready(gateway_address, true);
+    assert_eq!(readiness["node_id"], initial[0]["node_id"]);
+    assert_eq!(readiness["workspace_id"], "personal/default");
     assert_usage_report(root.path(), gateway_address, "initial", &initial[0]);
 
     for (label, watermark) in [("deletion", 1), ("cursor-reset", 10)] {
@@ -537,7 +539,7 @@ fn available_address() -> SocketAddr {
         .local_addr()
         .unwrap()
 }
-fn assert_ready(address: SocketAddr, ready: bool) {
+fn assert_ready(address: SocketAddr, ready: bool) -> Value {
     let response = http(address).unwrap();
     let expected = if ready {
         "HTTP/1.1 200"
@@ -545,6 +547,8 @@ fn assert_ready(address: SocketAddr, ready: bool) {
         "HTTP/1.1 503"
     };
     assert!(response.starts_with(expected), "{response}");
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    serde_json::from_str(body).unwrap()
 }
 fn http(address: SocketAddr) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(100)).ok()?;

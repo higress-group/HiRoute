@@ -427,13 +427,23 @@ for line in sys.stdin:
             time.sleep(.1)
         else:
             raise AssertionError(('standalone readiness timeout', last))
-        system = self.cli('system', 'status')
+        system = self.cli('system', 'status', timeout=max(.001, deadline - time.monotonic()))
         assert system['data']['daemon'] == 'role_all', system
         assert system['data']['gateway'] == 'ready', system
-        gateway = self.cli('gateway', 'show')
-        assert gateway['data']['ready'] and gateway['data']['connect_address'], gateway
+        # Local Control can answer before the listener's applied address is saved.
+        # Only repeat the read, sharing the original startup deadline.
+        gateway = None
+        while (remaining := deadline - time.monotonic()) > 0:
+            if self.daemon.poll() is not None:
+                raise AssertionError(('daemon exited before gateway readiness', self.daemon.returncode))
+            gateway = self.cli('gateway', 'show', timeout=remaining)
+            if gateway['data']['ready']:
+                assert gateway['data']['connect_address'], gateway
+                return
+            time.sleep(min(.1, max(0, deadline - time.monotonic())))
+        raise AssertionError(('gateway readiness timeout', gateway))
 
-    def cli(self, *arguments, payload=None, expected=0, pass_fds=(), retry_reader_busy=False):
+    def cli(self, *arguments, payload=None, expected=0, pass_fds=(), retry_reader_busy=False, timeout=90):
         # Observation reads may report temporary contention. Opt in explicitly;
         # mutations and their idempotency assertions must still run exactly once.
         if retry_reader_busy:
@@ -452,7 +462,7 @@ for line in sys.stdin:
             result = subprocess.run(
                 command, cwd=self.project, env=self.env, input=body,
                 pass_fds=pass_fds, capture_output=True,
-                timeout=max(.001, deadline - time.monotonic()) if retry_reader_busy else 90)
+                timeout=max(.001, deadline - time.monotonic()) if retry_reader_busy else timeout)
             self.outputs.extend((result.stdout, result.stderr))
             try:
                 envelope = json.loads(result.stdout)

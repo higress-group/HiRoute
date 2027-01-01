@@ -178,6 +178,11 @@ fn file_mode_keeps_default_lkg_and_explicit_lkg_selection() {
     let response = process.wait_response(address, "/_hiroute/ready", "");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("\"status\":\"ready\""), "{response}");
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let ready: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(ready["schema_version"], "hiroute.gateway.ready/v2");
+    assert!(ready.get("node_id").is_none());
+    assert!(ready.get("workspace_id").is_none());
     assert!(!root.path().join("explicit-missing.json").exists());
     assert_eq!(fs::read(root.path().join(DEFAULT_LKG)).unwrap(), sentinel);
 }

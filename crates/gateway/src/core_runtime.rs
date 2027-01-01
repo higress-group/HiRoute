@@ -342,15 +342,18 @@ impl ProductionGatewayRuntime {
         let ready = !admission_closed
             && (!self.readiness_requires_publication || publication.is_some())
             && self.node_readiness.as_ref().is_none_or(|node| node.valid());
-        let body = serialize_body(serde_json::json!({
+        let mut data = serde_json::json!({
             "schema_version": "hiroute.gateway.ready/v2",
             "status": if ready { "ready" } else { "not_ready" },
             "publication_revision": revision,
             "publication_digest": publication_digest,
             "executable_sha256": self.executable_sha256.as_deref(),
-            "node_id": self.node_readiness.as_ref().map(|node| node.node_id.as_str()),
-            "workspace_id": self.node_readiness.as_ref().map(|node| node.workspace_id.as_str()),
-        }))?;
+        });
+        if let Some(node) = &self.node_readiness {
+            data["node_id"] = serde_json::json!(node.node_id);
+            data["workspace_id"] = serde_json::json!(node.workspace_id);
+        }
+        let body = serialize_body(data)?;
         let status = if ready {
             StatusCode::OK
         } else {
