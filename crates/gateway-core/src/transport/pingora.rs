@@ -48,7 +48,7 @@ use crate::transport::{
     SessionReuse, TransportError,
 };
 
-pub const PINNED_PINGORA_REVISION: &str = "050869a971214465a3f6c85a80b3beb510af0e07";
+pub const PINNED_PINGORA_REVISION: &str = "0046038bd402bc82912da862dadf9a479f31e9f1";
 const SHUTDOWN_REQUEST_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const UPSTREAM_READER_MAILBOX_CAPACITY: usize = 1;
 

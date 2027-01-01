@@ -474,11 +474,10 @@ async fn deadline_completion_promotes_only_the_started_attempt_and_its_wire_capt
         .await
         .unwrap()
         .unwrap();
-    let captured: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-    assert_eq!(captured["attempt_ordinal"], 1);
-    assert_eq!(
-        captured["request"]["bytes"],
-        serde_json::json!(b"sent attempt".to_vec())
-    );
+    let captured = hiroute_control_protocol::upstream_capture::decode_compact_upload(&payload)
+        .expect("expected a compact capture upload")
+        .expect("invalid capture payload");
+    assert_eq!(captured.attempt_ordinal, 1);
+    assert_eq!(captured.request.unwrap().bytes, b"sent attempt");
     task.abort();
 }

@@ -4499,7 +4499,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pingora-core"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "ahash",
  "async-trait",
@@ -4552,12 +4552,12 @@ dependencies = [
 [[package]]
 name = "pingora-error"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 
 [[package]]
 name = "pingora-http"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "bytes",
  "http",
@@ -4567,7 +4567,7 @@ dependencies = [
 [[package]]
 name = "pingora-pool"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "crossbeam-queue",
  "dashmap",
@@ -4582,7 +4582,7 @@ dependencies = [
 [[package]]
 name = "pingora-runtime"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "log",
  "once_cell",
@@ -4595,7 +4595,7 @@ dependencies = [
 [[package]]
 name = "pingora-rustls"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "log",
  "no_debug",
@@ -4611,7 +4611,7 @@ dependencies = [
 [[package]]
 name = "pingora-timeout"
 version = "0.8.0"
-source = "git+https://github.com/Aias00/pingora.git?rev=050869a971214465a3f6c85a80b3beb510af0e07#050869a971214465a3f6c85a80b3beb510af0e07"
+source = "git+https://github.com/cloudflare/pingora.git?rev=0046038bd402bc82912da862dadf9a479f31e9f1#0046038bd402bc82912da862dadf9a479f31e9f1"
 dependencies = [
  "once_cell",
  "parking_lot",

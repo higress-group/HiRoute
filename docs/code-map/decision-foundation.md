@@ -173,10 +173,10 @@ loads owned scope state before admission and CAS-writes after completed capture.
 It fences epochs/deletions, bounds process-local coordination and keeps network
 waits outside the state lock. [Real Redis protocol scenarios](../../crates/gateway/src/agent_turn_history/shared/protocol_tests.rs)
 cover lost acknowledgements, conflict, expiry and operation-window overflow.
-The Gateway crates pin the same [Pingora backport](https://github.com/Aias00/pingora/commit/050869a971214465a3f6c85a80b3beb510af0e07)
-of [cloudflare/pingora#1135](https://github.com/cloudflare/pingora/pull/1135) on
-upstream revision `0046038b`. When updating to an upstream revision that exposes
-the accessor, update both Cargo manifests and the reported Pingora revision together.
+Both Gateway crates use [Cloudflare Pingora](https://github.com/cloudflare/pingora/commit/0046038bd402bc82912da862dadf9a479f31e9f1)
+directly. The [downstream adapter](../../crates/gateway-core/src/transport/pingora/server.rs)
+uses Pingora’s response writes without inspecting HTTP/2 stream IDs. Keep both
+Cargo manifests, the lockfile and the transport and benchmark revision labels in sync.
 [Branch resolution](../../crates/gateway/src/agent_turn_history/store/branches.rs)
 uses a bounded scope index and the [accepted response boundary](../../crates/gateway/src/agent_turn_history/boundary.rs).
 The [late-join regressions](../../crates/gateway/src/agent_turn_history/late_join_tests.rs)
