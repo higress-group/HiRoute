@@ -97,7 +97,7 @@ fn exercise(
     );
     let repo = &workspace.repository;
     let plan = repo.plan_heads(repo.workspace()).unwrap().pop().unwrap();
-    let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(workspace)));
+    let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(Box::new(workspace))));
     let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
     let token = fixture
         .console

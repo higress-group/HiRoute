@@ -5,6 +5,7 @@ pub mod v1 {
     tonic::include_proto!("hiroute.control.v1");
 }
 
+pub mod billing;
 pub mod bundles;
 pub mod snapshots;
 pub mod upstream_capture;

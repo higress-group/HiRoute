@@ -62,8 +62,8 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
         assert_eq!(
             call(&mut anonymous, report, Some(h.instance()), &ws)
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
             Code::Unauthenticated
         );
@@ -80,8 +80,8 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
             anonymous
                 .sync_config(bearer_request)
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
             Code::Unauthenticated
         );
@@ -90,16 +90,16 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
         assert_eq!(
             call(&mut h.client, report, Some(claimed), &ws)
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
             Code::PermissionDenied
         );
         assert_eq!(
             call(&mut h.client, report, None, &ws)
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
             Code::PermissionDenied
         );
@@ -108,8 +108,8 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
         assert_eq!(
             call(&mut h.client, report, Some(invalid_process), &ws)
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
             Code::PermissionDenied
         );
@@ -133,8 +133,8 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
                     &ws
                 )
                 .await
-                .err()
-                .expect("request must be rejected")
+                .map(|_| ())
+                .expect_err("request must be rejected")
                 .code(),
                 expected
             );
@@ -183,8 +183,8 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
         h.client
             .sync_config(request)
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::InvalidArgument
     );
@@ -204,16 +204,16 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
     assert_eq!(
         h.enroll(&secret, &key, "foreign")
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
     assert_eq!(
         h.enroll("invalid-secret-with-valid-length", &key, &ws)
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
@@ -226,8 +226,8 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
                 expected_workspace: ws.clone()
             })
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::InvalidArgument
     );
@@ -292,8 +292,8 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
                 csr_der: csr(&KeyPair::generate().unwrap())
             })
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
@@ -321,8 +321,8 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
     assert_eq!(
         h.enroll(&secret, &key, &ws)
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
@@ -339,8 +339,8 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
         NodeEnrollmentClient::new(channel.clone())
             .renew(RenewNodeRequest { csr_der: csr(&key) })
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
@@ -348,8 +348,8 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
     assert_eq!(
         h.enroll(&replacement, &key, &ws)
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
@@ -363,11 +363,127 @@ async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
     assert_eq!(
         call(&mut h.client, false, Some(original), &ws)
             .await
-            .err()
-            .expect("request must be rejected")
+            .map(|_| ())
+            .expect_err("request must be rejected")
             .code(),
         Code::PermissionDenied
     );
     drop(channel);
     h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an exclusive owned PostgreSQL fixture"]
+async fn billing_rpc_requires_current_node_and_defaults_to_disabled() {
+    use hiroute_control_protocol::v1::{
+        AppendBillingEventRequest, gateway_billing_client::GatewayBillingClient,
+    };
+    let ws = workspace();
+    let h = Harness::start(fixture_pool().await, &ws).await;
+    let baseline = h.effects.snapshot();
+    let request = || AppendBillingEventRequest {
+        instance: Some(h.instance()),
+        ..Default::default()
+    };
+    let mut anonymous = GatewayBillingClient::new(h.channel(None).await.unwrap());
+    assert_eq!(
+        anonymous.append(request()).await.err().unwrap().code(),
+        Code::Unauthenticated
+    );
+    let channel = h
+        .channel(Some(Identity::from_pem(
+            &h.node_certificate,
+            h.node_key.serialize_pem(),
+        )))
+        .await
+        .unwrap();
+    let mut client = GatewayBillingClient::new(channel);
+    let mut forged = request();
+    forged.instance.as_mut().unwrap().node_id = "ff".repeat(32);
+    assert_eq!(
+        client.append(forged).await.err().unwrap().code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        client.append(request()).await.err().unwrap().code(),
+        Code::Unimplemented
+    );
+    h.directory
+        .revoke_node(&WorkspaceId::parse(ws).unwrap(), &h.node_id)
+        .unwrap();
+    assert_eq!(
+        client.append(request()).await.err().unwrap().code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(h.effects.snapshot(), baseline);
+    assert_eq!(h.auth.in_flight(), 0);
+    h.finish().await;
+}
+
+struct BillingNegotiation {
+    workspace: String,
+    effects: support::Effects,
+}
+
+#[tonic::async_trait]
+impl hiroute_management_rpc::ManagementHandlers for BillingNegotiation {
+    fn billing_shadow_enabled(&self, workspace: &str) -> bool {
+        workspace == self.workspace
+    }
+    async fn sync_config(
+        &self,
+        caller: hiroute_management_rpc::NodeIdentity,
+        request: SyncConfigRequest,
+    ) -> Result<hiroute_control_protocol::v1::SyncConfigResponse, tonic::Status> {
+        hiroute_management_rpc::ManagementHandlers::sync_config(&self.effects, caller, request)
+            .await
+    }
+    async fn report_usage_batch(
+        &self,
+        caller: hiroute_management_rpc::NodeIdentity,
+        request: hiroute_control_protocol::v1::ReportUsageBatchRequest,
+    ) -> Result<hiroute_control_protocol::v1::ReportUsageBatchResponse, tonic::Status> {
+        hiroute_management_rpc::ManagementHandlers::report_usage_batch(
+            &self.effects,
+            caller,
+            request,
+        )
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an exclusive owned PostgreSQL fixture"]
+async fn sync_negotiates_shadow_billing_only_for_enabled_workspace() {
+    let pool = fixture_pool().await;
+    for enabled in [false, true] {
+        let ws = workspace();
+        let mut h = Harness::start_with_handlers(
+            pool.clone(),
+            &ws,
+            BillingNegotiation {
+                workspace: if enabled {
+                    ws.clone()
+                } else {
+                    "disabled".into()
+                },
+                effects: Default::default(),
+            },
+        )
+        .await;
+        let request = SyncConfigRequest {
+            instance: Some(h.instance()),
+            workspace_id: ws,
+            ..Default::default()
+        };
+        let response = h.client.sync_config(request).await.unwrap();
+        assert_eq!(
+            response
+                .metadata()
+                .get("hiroute-billing-shadow")
+                .map(|v| v.to_str().unwrap()),
+            enabled.then_some("v1"),
+        );
+        h.finish().await;
+    }
 }

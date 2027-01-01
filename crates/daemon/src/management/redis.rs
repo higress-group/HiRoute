@@ -16,7 +16,7 @@ pub struct ManagementRedisDeployment {
 }
 
 impl ManagementRedisDeployment {
-    pub(super) fn connect(&self, purpose: &str) -> Result<(Arc<SharedRedis>, Duration), String> {
+    pub(super) fn config(&self, purpose: &str) -> Result<RedisConfig, String> {
         if !self.password_file.is_absolute() || !self.ca_file.is_absolute() {
             return Err(format!(
                 "management {purpose} Redis secret paths must be absolute"
@@ -32,6 +32,11 @@ impl ManagementRedisDeployment {
         config.connection_timeout = Duration::from_millis(self.connection_timeout_ms);
         config.operation_timeout = Duration::from_millis(self.operation_timeout_ms);
         config.max_in_flight = self.max_in_flight;
+        Ok(config)
+    }
+
+    pub(super) fn connect(&self, purpose: &str) -> Result<(Arc<SharedRedis>, Duration), String> {
+        let config = self.config(purpose)?;
         let call_budget = config
             .connection_timeout
             .checked_add(config.operation_timeout)

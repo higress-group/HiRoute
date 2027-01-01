@@ -39,6 +39,9 @@ pub struct GatewaySyncDeployment {
     /// Management connection for budget reads and retired reservation maintenance.
     #[serde(default)]
     pub budget_redis: Option<super::ManagementRedisDeployment>,
+    /// Explicit workspace allowlist. Absence leaves Direct completely unchanged.
+    #[serde(default)]
+    pub billing_shadow: Option<super::BillingShadowDeployment>,
     /// Optional per-workspace internal Gateway HTTP origins for Console online model testing.
     #[serde(default)]
     pub test_gateway_origins: BTreeMap<String, String>,
@@ -127,7 +130,7 @@ impl super::ManagementHandle {
             .require_schema()
             .map_err(|_| "management workspace schema requires bootstrap-gateway-sync")?;
         self._runtime.set_protection_key(key.clone());
-        let service = self.gateway_sync(key, config.policy)?;
+        let service = self.gateway_sync(key.clone(), config.policy)?;
         let tls = ProjectedTls::load(&config.tls_directory, tls_alerts())
             .map_err(|_| "management RPC TLS unavailable")?;
         let ca_pem = read_mount(&config.node_ca_cert_file, 64 * 1024)?;
@@ -159,6 +162,14 @@ impl super::ManagementHandle {
             pool.clone(),
             Arc::new(PgWorkspaceEpochResolver::new(pool.clone())),
         );
+        let billing = config
+            .billing_shadow
+            .map(|config| super::billing::Billing::new(config, key))
+            .transpose()?;
+        let receiver = match &billing {
+            Some(writer) => receiver.with_billing(writer.clone()),
+            None => receiver,
+        };
         let tier2 = config
             .tier2
             .as_ref()
@@ -200,6 +211,9 @@ impl super::ManagementHandle {
                 upstream_wire,
             },
         )?;
+        if let Some(billing) = billing {
+            self.billing = Some(billing.start(self.executor.handle(), pool));
+        }
         if let Some(console) = &self.console {
             if !config.test_gateway_origins.is_empty() {
                 console.merge_test_gateway_origins(&config.test_gateway_origins);

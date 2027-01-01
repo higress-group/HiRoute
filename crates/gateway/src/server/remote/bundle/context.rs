@@ -41,6 +41,7 @@ impl HmacGeneration {
 /// Debug intentionally exposes no credentials, proxy material or HMAC keys.
 pub(crate) struct RequestSnapshot {
     pub(crate) version: BundleVersion,
+    pub(crate) billing: Option<Arc<dyn crate::ports::BillingSink>>,
     pub(super) runtime_state_namespace: Arc<str>,
     pub(crate) managed_content_capture_enabled: bool,
     pub(crate) managed_upstream_capture_enabled: bool,
@@ -136,6 +137,7 @@ impl RequestSnapshot {
     pub(super) fn renewed(&self, validity: ValidityWindow) -> Self {
         Self {
             version: self.version.clone(),
+            billing: None,
             runtime_state_namespace: Arc::clone(&self.runtime_state_namespace),
             validity,
             material_deadline: self.material_deadline,

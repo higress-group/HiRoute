@@ -106,11 +106,13 @@ fn direct_usage_stops_at_observed_freeze_and_holds_the_cut_lock() {
     };
     let fixture = common::Fixture::load_native();
     fixture.bootstrap();
-    let runtime = fixture.runtime();
-    runtime.block_on(async {
+    // A paused current-thread runtime cannot drive the migration socket to
+    // close. Drop the setup runtime before readiness takes its shared lock.
+    fixture.runtime().block_on(async {
         let pool = PgPool::open(fixture.config("migrate")).await.unwrap();
         pool.install_tier1_schema().await.unwrap();
     });
+    let runtime = fixture.runtime();
     let repository = fixture.repository(common::workspace());
     let pool = repository.usage_pool().unwrap();
     let mut participant = repository.backup_participant().unwrap();
@@ -883,3 +885,6 @@ async fn direct_writer_and_exclusive_fence_do_not_deadlock_on_projection_upgrade
         .unwrap();
     assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (2, 34));
 }
+
+#[path = "tier1_postgres/shadow.rs"]
+mod shadow;

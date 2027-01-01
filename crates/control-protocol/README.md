@@ -7,6 +7,19 @@ contains the wire contract and generated RPC round-trip tests. Business installa
 PostgreSQL commit, node authorization and certificate lifecycle remain with their
 production owners.
 
+## Shadow billing service
+
+`GatewayBilling.Append` is separate from the two frozen GatewayControl methods.
+Management advertises `hiroute-billing-shadow: v1` in successful SyncConfig
+response metadata for explicitly selected workspaces. Older peers ignore the
+metadata or omit it. The Gateway pins the negotiated capability during installation
+or renewal. The RPC carries an instance, a workspace, an epoch, a bundle revision
+and a [bounded typed JSON event](src/billing.rs). Its scope comes from mTLS and
+the current server-side authorization. The response contains a Redis Stream ID
+only after persistence confirmation. Repeated IDs at the business layer may
+correspond to several transport IDs. The ID does not confirm a PG commit.
+See [shadow billing](../../docs/gateway-enterprise-state.md#shadow-billing).
+
 ## Build and offline material
 
 The crate pins tonic/tonic-prost/tonic-prost-build 0.14.9, prost 0.14.4 and

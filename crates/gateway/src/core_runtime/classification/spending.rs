@@ -79,7 +79,10 @@ pub(super) async fn response(
     guard.settle(settlement).await;
 }
 
-fn usage(body: &[u8], protocol: hiroute_domain::DecisionWireProtocolV2) -> Option<KeySpendUsageV1> {
+pub(super) fn usage(
+    body: &[u8],
+    protocol: hiroute_domain::DecisionWireProtocolV2,
+) -> Option<KeySpendUsageV1> {
     if protocol != hiroute_domain::DecisionWireProtocolV2::OpenaiDecisions {
         return None;
     }
@@ -123,6 +126,56 @@ fn usage(body: &[u8], protocol: hiroute_domain::DecisionWireProtocolV2) -> Optio
             .output_tokens_details
             .and_then(|details| details.reasoning_tokens),
     })
+}
+
+pub(super) fn billing(
+    snapshot: Option<&Arc<crate::server::remote::bundle::RequestSnapshot>>,
+    classifier: &RestBranchClassifierAuthorityV1,
+    lease: Option<&CredentialLease>,
+    spending: Option<&Arc<KeySpendGuard>>,
+) -> Option<Arc<crate::ports::billing::BillingGuard>> {
+    let snapshot = snapshot?;
+    let sink = snapshot.billing.clone()?;
+    let observation = crate::server::core_runtime::observation::active_request();
+    let request_id = observation
+        .as_ref()
+        .map(|o| o.logical_request_id().to_owned())
+        .or_else(crate::ports::billing::random_id)?;
+    let attempt_id = crate::ports::billing::random_id()?;
+    let binding = match &classifier.authentication {
+        ClassifierAuthenticationAuthorityV1::SharedDecision { binding } => Some(binding),
+        _ => None,
+    };
+    let pricing = spending.and_then(|guard| guard.pricing()).or_else(|| {
+        let binding = binding?;
+        snapshot.credentials.decision_billing_price(binding)
+    });
+    let event = hiroute_control_protocol::billing::BillingEvent {
+        request_id,
+        attempt_id,
+        session_id: observation.as_ref().and_then(|o| o.billing_session_id()),
+        model: binding
+            .map(|binding| binding.model.clone())
+            .or_else(|| classifier.system_one_model.clone())
+            .unwrap_or_else(|| "unknown".into()),
+        provider_id: classifier.decision_provider.clone(),
+        key_id: lease.map(|lease| lease.key_id().to_owned()),
+        reservation_id: spending.map(|guard| guard.reservation_id().to_owned()),
+        pricing,
+        call: hiroute_control_protocol::billing::CallKind::Classification,
+        kind: hiroute_control_protocol::billing::BillingKind::Intent,
+        occurred_at_ms: crate::ports::billing::now_ms(),
+        provider_request_id: None,
+        usage_complete: false,
+    };
+    Some(crate::ports::billing::BillingGuard::new(
+        sink,
+        snapshot.version.workspace_id.clone(),
+        snapshot.version.control_epoch.clone(),
+        snapshot.version.bundle_revision,
+        event,
+        spending.cloned(),
+    ))
 }
 
 #[cfg(test)]

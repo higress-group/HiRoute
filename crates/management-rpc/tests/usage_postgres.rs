@@ -1,7 +1,6 @@
 //! TLS/authenticated receiver acceptance with a dedicated PostgreSQL fixture.
 #![cfg(unix)]
 
-#[allow(dead_code)]
 mod support;
 use std::{
     path::Path,

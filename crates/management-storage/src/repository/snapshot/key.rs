@@ -55,6 +55,21 @@ impl SnapshotProtectionKey {
             .map_err(|_| crypto())
     }
 
+    /// Domain-separated Management-only envelope. Redis ACLs alone are not
+    /// evidence that an event was admitted by the authenticated RPC handler.
+    pub fn seal_billing_event(&self, stream: &str, payload: &[u8]) -> PortResult<Vec<u8>> {
+        let aad = format!("hiroute.billing.shadow/v1\0{stream}");
+        let (mut bytes, ciphertext) = self.seal(aad.as_bytes(), payload)?;
+        bytes.extend(ciphertext);
+        Ok(bytes)
+    }
+
+    pub fn open_billing_event(&self, stream: &str, bytes: &[u8]) -> PortResult<ProtectedSecret> {
+        let aad = format!("hiroute.billing.shadow/v1\0{stream}");
+        let (nonce, ciphertext) = bytes.split_at_checked(12).ok_or_else(crypto)?;
+        self.open(aad.as_bytes(), nonce, ciphertext)
+    }
+
     pub(crate) fn seal(&self, aad: &[u8], bytes: &[u8]) -> PortResult<(Vec<u8>, Vec<u8>)> {
         let key = self.derive(b"pg-aes-256-gcm");
         let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| crypto())?;

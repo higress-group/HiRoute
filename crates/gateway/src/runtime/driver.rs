@@ -197,6 +197,7 @@ pub struct ProductionAttemptState {
     runtime_state_namespace: Option<Arc<str>>,
     fingerprint_mode: crate::runtime_fingerprint::FingerprintMode,
     spending: Option<Arc<crate::ports::KeySpendGuard>>,
+    billing: Option<Arc<crate::ports::billing::BillingGuard>>,
     managed_cpa: bool,
     request_reasoning_projection: Option<RequestReasoningProjection>,
     reasoning_history_removed: usize,

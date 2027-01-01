@@ -1,11 +1,13 @@
 //! Exact side-effect ports used by the production Provider adapter.
 
+pub mod billing;
 mod credential;
 mod runtime_state;
 mod scope;
 mod send_guard;
 pub(crate) mod spending;
 
+pub use billing::BillingSink;
 pub use credential::*;
 pub use runtime_state::*;
 pub use scope::*;

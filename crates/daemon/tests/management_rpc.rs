@@ -4,7 +4,6 @@
 
 #[path = "management_rpc/child.rs"]
 mod child;
-#[allow(dead_code)]
 #[path = "../../management-rpc/tests/support/mod.rs"]
 mod support;
 

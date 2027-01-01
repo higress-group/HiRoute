@@ -94,6 +94,18 @@
         "caConfigMap": {"$ref": "#/definitions/optionalName"},
         "rootsSecret": {"$ref": "#/definitions/optionalName"},
         "nodeCaSecret": {"$ref": "#/definitions/optionalName"},
+        "billingShadow": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspaces": {
+              "type": "array", "uniqueItems": true,
+              "items": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$"}
+            },
+            "username": {"type": "string", "pattern": "^([A-Za-z0-9_.][A-Za-z0-9_.-]*)?$"},
+            "existingSecret": {"$ref": "#/definitions/optionalName"}
+          }
+        },
         "storage": {"$ref": "#/definitions/storage"},
         "resources": {"$ref": "#/definitions/resources"}
       }

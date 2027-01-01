@@ -53,6 +53,7 @@
     "hiroute.agent-surface-check/v1",
     "hiroute.api-equivalent-value/v1",
     "hiroute.assessment-context/v1",
+    "hiroute.billing.shadow/v1",
     "hiroute.borrowed-claude-binding/v1",
     "hiroute.borrowed-claude-evidence/v1",
     "hiroute.borrowed-codex-access-lease/v1",

@@ -5,7 +5,6 @@ mod context;
 mod credentials;
 #[cfg(any(test, feature = "e2e-test-control"))]
 #[doc(hidden)]
-#[cfg(any(test, feature = "e2e-test-control"))]
 pub mod fixture;
 mod identity;
 mod pricing;
@@ -185,8 +184,16 @@ impl BundleInstaller {
         &self,
         response: &SyncConfigResponse,
     ) -> Result<BundleVersion, BundleError> {
+        self.apply_with_billing(response, None)
+    }
+
+    pub(super) fn apply_with_billing(
+        &self,
+        response: &SyncConfigResponse,
+        billing: Option<Arc<dyn crate::ports::BillingSink>>,
+    ) -> Result<BundleVersion, BundleError> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let result = self.apply(response);
+        let result = self.apply(response, billing);
         match &result {
             Ok(_) => state.rejection = None,
             Err(error) => {
@@ -199,7 +206,11 @@ impl BundleInstaller {
         result
     }
 
-    fn apply(&self, response: &SyncConfigResponse) -> Result<BundleVersion, BundleError> {
+    fn apply(
+        &self,
+        response: &SyncConfigResponse,
+        billing: Option<Arc<dyn crate::ports::BillingSink>>,
+    ) -> Result<BundleVersion, BundleError> {
         let target = response
             .target_version
             .as_ref()
@@ -233,6 +244,7 @@ impl BundleInstaller {
                     self.environment.clone(),
                     self.redis.clone(),
                 )?;
+                context.billing = billing;
                 if context.managed_upstream_capture_enabled {
                     context.upstream_capture_sender = self.upstream_capture.as_ref().map(|queue| {
                         queue.for_source(context.version.clone(), context.upstream_capture_limits)
@@ -276,7 +288,9 @@ impl BundleInstaller {
                 {
                     return Err(BundleError::Rollback);
                 }
-                current.with_request_snapshot(Arc::new(context.renewed(validity)))
+                let mut renewed = context.renewed(validity);
+                renewed.billing = billing;
+                current.with_request_snapshot(Arc::new(renewed))
             }
         };
         if !publication

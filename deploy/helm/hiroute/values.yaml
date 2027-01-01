@@ -29,6 +29,8 @@ management:
   caConfigMap: "" # ca.pem (Management readiness and Gateway RPC trust)
   rootsSecret: "" # protection.key, cursor.key
   nodeCaSecret: "" # ca.pem, ca.key; node-signing CA for Management only
+  # Optional shadow accounting. Separate Management Redis ACL, no Gateway mount.
+  billingShadow: {workspaces: [], username: "", existingSecret: ""} # password, ca.pem
   storage:
     existingClaim: ""
     storageClassName: ""

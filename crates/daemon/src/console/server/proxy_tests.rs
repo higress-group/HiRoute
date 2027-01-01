@@ -425,7 +425,7 @@ fn management_pool_read_works_while_every_connection_is_held() {
     let pool = repository.usage_pool().unwrap();
     let fixture = Fixture::new(ConsoleRole::Management(
         Vec::new(),
-        Some(ContentCapture::from_repository(repository)),
+        Some(Box::new(ContentCapture::from_repository(repository))),
     ));
     let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
     let created = fixture
@@ -552,7 +552,7 @@ pub(crate) fn node_access_console(
     runtime: &crate::control::enterprise::EnterpriseRuntime,
 ) -> impl Fn(&str, Value) -> (u16, Value) + use<> {
     let capture = ContentCapture::new(runtime, None, None);
-    let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(capture)));
+    let fixture = Fixture::new(ConsoleRole::Management(vec![], Some(Box::new(capture))));
     let headers = "Host: 127.0.0.1:5838\r\nOrigin: http://127.0.0.1:5838\r\n";
     let token = fixture
         .console

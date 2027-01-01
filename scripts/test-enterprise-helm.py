@@ -360,6 +360,92 @@ class ChartTest(unittest.TestCase):
             self.assert_chart_error(self.template(*base, "--set", f"monitoring.{removed}"),
                                     f"Additional property {removed.split('=')[0]}")
 
+    def test_management_billing_shadow_defaults_off_and_mounts_only_management(self):
+        base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
+        config = {"workspaces": ["enterprise/main", "enterprise/research"],
+                  "username": "hiroute-management-billing", "existingSecret": "hiroute-redis-billing"}
+        enabled_options = ["--set-json", "management.billingShadow=" + json.dumps(config)]
+        for phase in ("management", "gateway", "serving"):
+            with self.subTest(phase=phase):
+                options = base + ["--set", "phase=" + phase]
+                default = self.render(*options)
+                default_sync = json.loads(default["ConfigMap", "hiroute-management-config"]["data"]["sync.json"])
+                self.assertNotIn("billing_shadow", default_sync)
+                self.assertNotIn("redis-billing", by_name(pod(default["Deployment", "hiroute-management"])["volumes"]))
+                enabled = self.render(*options, *enabled_options)
+                sync = json.loads(enabled["ConfigMap", "hiroute-management-config"]["data"]["sync.json"])
+                self.assertEqual(sync["billing_shadow"], {
+                    "workspaces": config["workspaces"],
+                    "redis": {
+                        "url": "rediss://redis.example.internal:6379/0",
+                        "prefix": "hiroute:enterprise:main:", "username": config["username"],
+                        "password_file": "/run/redis-billing/password", "ca_file": "/run/redis-billing/ca.pem",
+                        "connection_timeout_ms": 2000, "operation_timeout_ms": 200, "max_in_flight": 32,
+                    },
+                })
+                deployment = enabled["Deployment", "hiroute-management"]
+                spec = pod(deployment)
+                self.assertEqual(by_name(spec["volumes"])["redis-billing"]["secret"], {
+                    "secretName": config["existingSecret"], "defaultMode": 0o440,
+                    "items": [{"key": "password", "path": "password"}, {"key": "ca.pem", "path": "ca.pem"}],
+                })
+                self.assertEqual(by_name(spec["containers"][0]["volumeMounts"])["redis-billing"], {
+                    "name": "redis-billing", "mountPath": "/run/redis-billing", "readOnly": True,
+                })
+                self.assertNotEqual(deployment["spec"]["template"]["metadata"]["annotations"]["checksum/sync-config"],
+                                    default["Deployment", "hiroute-management"]["spec"]["template"]["metadata"]["annotations"]["checksum/sync-config"])
+                for (kind, name), value in enabled.items():
+                    if kind in ("Deployment", "Job") and name != "hiroute-management":
+                        self.assertNotIn(config["existingSecret"], json.dumps(pod(value)))
+                self.assert_no_secret_documents(enabled)
+        bootstrap = self.render(*base, *enabled_options, "--set", "phase=database,bootstrap.enabled=true")
+        self.assertNotIn("redis-billing", by_name(pod(bootstrap["Job", "hiroute-bootstrap-r1"])["volumes"]))
+
+    def test_management_billing_shadow_rejects_incomplete_and_shared_credentials(self):
+        base = self.values("external", "workloads") + list(IMAGES) + ["--set", "phase=management"]
+        config = {"workspaces": ["enterprise/main"], "username": "hiroute-management-billing",
+                  "existingSecret": "hiroute-redis-billing"}
+        for field in config:
+            with self.subTest(missing=field):
+                incomplete = dict(config)
+                incomplete[field] = [] if field == "workspaces" else ""
+                self.assert_chart_error(self.template(*base, "--set-json", "management.billingShadow=" + json.dumps(incomplete)),
+                                        "management.billingShadow." + field)
+        for setting, expected in [
+            ("management.billingShadow.username=hiroute-gateway", "billing Redis username must differ"),
+            ("management.billingShadow.existingSecret=hiroute-redis-gateway", "billing Redis Secret must differ"),
+            ("management.billingShadow.existingSecret=hiroute-pg-runtime", "separate Secret objects"),
+            ("redis.deletion.username=hiroute-management-billing,redis.deletion.existingSecret=hiroute-redis-deletion",
+             "billing Redis username must differ"),
+            ("redis.deletion.username=hiroute-deletion,redis.deletion.existingSecret=hiroute-redis-billing",
+             "billing Redis Secret must differ"),
+            ("redis.contentEncryption.enabled=true,redis.contentEncryption.existingSecret=hiroute-redis-billing",
+             "billing Redis Secret must differ"),
+            ("redis.url=", "redis.url"),
+            ("redis.prefix=", "redis.prefix"),
+        ]:
+            with self.subTest(setting=setting):
+                self.assert_chart_error(self.template(*base, "--set-json", "management.billingShadow=" + json.dumps(config),
+                                                       "--set", setting), expected)
+        for changed, expected in [
+            ({"workspaces": ["enterprise/main", "enterprise/main"]}, "management.billingShadow.workspaces"),
+            ({"workspaces": ["bad workspace"]}, "management.billingShadow.workspaces"),
+            ({"workspaces": ["*"]}, "management.billingShadow.workspaces"),
+            ({"password": "inline"}, "Additional property password"),
+        ]:
+            with self.subTest(invalid=changed):
+                self.assert_chart_error(self.template(*base, "--set-json", "management.billingShadow=" + json.dumps(config | changed)), expected)
+        self.assert_chart_error(self.template(*base, "--set", "gateway.billingShadow=true"),
+                                "Additional property billingShadow")
+        gateway = [{"name": "research", "workspace": "enterprise/research", "joinTokenSecret": "research-enrollment",
+                    "redis": {"username": config["username"], "existingSecret": "research-redis"}}]
+        for field, value in [("username", config["username"]), ("existingSecret", config["existingSecret"])]:
+            with self.subTest(gateway_override=field):
+                gateway[0]["redis"] = {"username": "research-gateway", "existingSecret": "research-redis", field: value}
+                self.assert_chart_error(self.template(*base, "--set-json", "management.billingShadow=" + json.dumps(config),
+                                                       "--set-json", "gateways=" + json.dumps(gateway)),
+                                        "billing Redis " + ("username" if field == "username" else "Secret") + " must differ")
+
     def test_management_deletion_redis_is_optional_and_uses_a_separate_identity(self):
         base = self.values("external", "workloads") + list(IMAGES) + ["--is-upgrade"]
         options = ["--set", "redis.deletion.username=hiroute-management-session,"

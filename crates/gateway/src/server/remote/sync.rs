@@ -140,14 +140,20 @@ impl SyncConfigClient {
             }
         };
         let response = match client.sync_config(request).await {
-            Ok(response) => response.into_inner(),
+            Ok(response) => response,
             Err(status) => {
                 self.channel.observe_status(&status);
                 self.mirrors.set_aligned(false);
                 return Err(SyncConfigError::Rpc(status.code()));
             }
         };
-        self.accept_response(response).await
+        let billing = super::billing::ShadowSink::negotiated(
+            response.metadata(),
+            &self.channel,
+            &self.identity,
+        );
+        self.accept_negotiated_response(response.into_inner(), billing)
+            .await
     }
 
     /// A received page can make progress while clearing is busy or a bundle is rejected.
@@ -156,9 +162,18 @@ impl SyncConfigClient {
         self.last_progress
     }
 
+    #[cfg(test)]
     async fn accept_response(
         &mut self,
         response: SyncConfigResponse,
+    ) -> Result<SyncProgress, SyncConfigError> {
+        self.accept_negotiated_response(response, None).await
+    }
+
+    async fn accept_negotiated_response(
+        &mut self,
+        response: SyncConfigResponse,
+        billing: Option<Arc<dyn crate::ports::BillingSink>>,
     ) -> Result<SyncProgress, SyncConfigError> {
         self.last_progress = None;
         let (Some(target), Some(page)) = (&response.target_version, &response.deletions) else {
@@ -190,7 +205,7 @@ impl SyncConfigClient {
         // An unauthorized recovery or corrupt candidate cannot advance the ACK
         // into an epoch this process has never accepted. Within the accepted
         // epoch, deletion clearing remains independent of candidate validity.
-        let installed = self.installer.apply_verified_response(&response);
+        let installed = self.installer.apply_with_billing(&response, billing);
         // Accounting follows the committed bundle, independently of mirror cleanup.
         // Notify only on scope changes: each notification cancels an in-flight report.
         if let Ok(version) = &installed {

@@ -1238,11 +1238,14 @@ impl ProductionGatewayRuntime {
         let proxied = network_route
             .as_ref()
             .is_some_and(|route| route.proxy.is_some());
+        let billing = spending::billing(
+            runtime_snapshot,
+            classifier,
+            shared_lease,
+            spending.as_ref(),
+        );
         let request = PreparedAttemptHttpRequest {
-            send_commit: spending.as_ref().map(|guard| {
-                Arc::clone(guard)
-                    as Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendCommit>
-            }),
+            send_commit: crate::ports::billing::send_commit(billing.as_ref(), spending.as_ref()),
             send_guard: crate::ports::outbound_guard(
                 runtime_snapshot.map(Arc::clone),
                 credential_send_guard,
@@ -1333,6 +1336,16 @@ impl ProductionGatewayRuntime {
                 let _ = exchange
                     .finish_or_abort_bounded(classifier_cleanup_timeout(call_deadline))
                     .await;
+                if let Some(billing) = &billing {
+                    let kind = if exchange.snapshot().upstream_request_fence
+                        == hiroute_gateway_core::runtime::attempt::CommitFence::Clear
+                    {
+                        hiroute_control_protocol::billing::BillingKind::Unsent
+                    } else {
+                        hiroute_control_protocol::billing::BillingKind::Unknown
+                    };
+                    billing.finish(kind, false, None).await;
+                }
                 spending::unsent(
                     spending.as_deref(),
                     exchange.snapshot().upstream_request_fence,
@@ -1357,6 +1370,16 @@ impl ProductionGatewayRuntime {
                 let _ = exchange
                     .finish_or_abort_bounded(classifier_cleanup_timeout(call_deadline))
                     .await;
+                if let Some(billing) = &billing {
+                    let kind = if exchange.snapshot().upstream_request_fence
+                        == hiroute_gateway_core::runtime::attempt::CommitFence::Clear
+                    {
+                        hiroute_control_protocol::billing::BillingKind::Unsent
+                    } else {
+                        hiroute_control_protocol::billing::BillingKind::Unknown
+                    };
+                    billing.finish(kind, false, None).await;
+                }
                 drop(response_reservation);
                 return active_failure_or_abort(
                     CallFailure::InvalidOutput,
@@ -1368,6 +1391,14 @@ impl ProductionGatewayRuntime {
             }
         };
         diagnostic.phase(Phase::ResponseFinalize);
+        if let Some(billing) = &billing {
+            let kind = spending::usage(&body, classifier.wire_protocol)
+                .map(hiroute_control_protocol::billing::BillingKind::Usage)
+                .unwrap_or(hiroute_control_protocol::billing::BillingKind::Unknown);
+            let complete = matches!(&kind, hiroute_control_protocol::billing::BillingKind::Usage(usage)
+                if usage.input_tokens.is_some() && usage.output_tokens.is_some());
+            billing.finish(kind, complete, None).await;
+        }
         spending::response(spending.as_deref(), &body, classifier.wire_protocol).await;
         exchange
             .submit_disposition_candidate(Disposition::Accept)

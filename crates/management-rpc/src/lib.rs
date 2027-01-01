@@ -1,5 +1,6 @@
 //! TLS and platform-independent node authorization for management RPCs.
 mod auth;
+mod billing;
 mod enrollment;
 mod identity;
 pub mod tier2;
@@ -10,11 +11,13 @@ pub mod usage;
 pub use auth::AuthBoundary;
 pub use identity::NodeIdentity;
 pub use tls::{ProjectedTls, TlsEvent};
+pub use usage::BillingAppender;
 
 use std::{future::Future, io, sync::Arc, time::Duration};
 
 use hiroute_control_protocol::v1::{
-    ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest, SyncConfigResponse,
+    AppendBillingEventRequest, AppendBillingEventResponse, ReportUsageBatchRequest,
+    ReportUsageBatchResponse, SyncConfigRequest, SyncConfigResponse,
     gateway_control_server::{GatewayControl, GatewayControlServer},
 };
 use tokio::net::TcpListener;
@@ -25,6 +28,18 @@ use tower::util::MapRequestLayer;
 /// Both receive the certificate-bound node identity and its current workspace grant.
 #[tonic::async_trait]
 pub trait ManagementHandlers: Send + Sync + 'static {
+    fn billing_shadow_enabled(&self, _workspace: &str) -> bool {
+        false
+    }
+
+    async fn append_billing_event(
+        &self,
+        _caller: NodeIdentity,
+        _request: AppendBillingEventRequest,
+    ) -> Result<AppendBillingEventResponse, Status> {
+        Err(Status::unimplemented("shadow billing ingress is disabled"))
+    }
+
     async fn sync_config(
         &self,
         caller: NodeIdentity,
@@ -40,7 +55,7 @@ pub trait ManagementHandlers: Send + Sync + 'static {
 
 struct ManagementRpc<H> {
     auth: AuthBoundary,
-    handlers: H,
+    handlers: Arc<H>,
 }
 
 #[tonic::async_trait]
@@ -53,10 +68,21 @@ impl<H: ManagementHandlers> GatewayControl for ManagementRpc<H> {
             .auth
             .check(&request, request.get_ref().instance.as_ref())
             .await?;
-        self.handlers
+        let billing = self.handlers.billing_shadow_enabled(&caller.workspace_id);
+        let body = self
+            .handlers
             .sync_config(Arc::unwrap_or_clone(caller), request.into_inner())
-            .await
-            .map(Response::new)
+            .await?;
+        let mut response = Response::new(body);
+        if billing {
+            response.metadata_mut().insert(
+                hiroute_control_protocol::billing::SHADOW_HEADER,
+                hiroute_control_protocol::billing::SHADOW_VERSION
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        Ok(response)
     }
 
     async fn report_usage_batch(
@@ -112,10 +138,13 @@ where
     let upstream_wire = internal
         .upstream_wire
         .map(|receiver| upstream_wire::service(auth.clone(), receiver));
+    let handlers = Arc::new(handlers);
+    let billing = billing::service(auth.clone(), handlers.clone());
     let server = tonic::transport::Server::builder()
         .layer(MapRequestLayer::new(auth::stamp_arrival))
         .add_service(GatewayControlServer::new(ManagementRpc { auth, handlers }))
         .add_service(enrollment)
+        .add_service(billing)
         .add_optional_service(tier2)
         .add_optional_service(upstream_wire)
         .serve_with_incoming_shutdown(incoming, shutdown);

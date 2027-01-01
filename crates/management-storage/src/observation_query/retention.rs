@@ -90,6 +90,9 @@ pub(crate) async fn retire_deleted_session(
             .await
             .map_err(|_| ReportError::Storage(PgError::Database))?;
         tx.execute("DELETE FROM observation_query_relation WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&ws,&epoch,&record.request_id]).await?;
+        if !tombstone.get::<_, bool>(0) {
+            crate::tier1::shadow::scrub_request(tx, ws, epoch, &record.request_id).await?;
+        }
     }
     Ok(inserted > 0)
 }
@@ -107,6 +110,11 @@ pub(super) async fn erase_request(
 ) -> Result<(), Error> {
     tx.execute("INSERT INTO observation_query_tombstone(workspace,control_epoch,request_id,session_id,content_only,delete_rollups,deleted_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace,control_epoch,request_id) DO UPDATE SET content_only=observation_query_tombstone.content_only AND excluded.content_only,delete_rollups=observation_query_tombstone.delete_rollups OR excluded.delete_rollups",&[&workspace,&epoch,&id,&session,&content_only,&delete_rollups,&now]).await.map_err(storage)?;
     scrub_reports(tx, workspace, epoch, id).await?;
+    if !content_only {
+        crate::tier1::shadow::scrub_request(tx, workspace, epoch, id)
+            .await
+            .map_err(storage)?;
+    }
     super::analysis::reasons::erase_request(tx, workspace, epoch, id, content_only).await?;
     super::tier2::purge_request(tx, workspace, epoch, id).await?;
     tx.execute("DELETE FROM observation_query_content WHERE workspace=$1 AND control_epoch=$2 AND request_id=$3",&[&workspace,&epoch,&id]).await.map_err(storage)?;
@@ -287,6 +295,15 @@ pub(crate) async fn erase_session_in(
         .map_err(storage)?;
     let content_only = spec.data_class == DeletionDataClass::ContentOnly;
     if !content_only {
+        crate::tier1::shadow::scrub_session(
+            tx,
+            spec.workspace_id.as_str(),
+            epoch,
+            spec.session_id.as_str(),
+            through,
+        )
+        .await
+        .map_err(storage)?;
         super::analysis::native::full_delete(
             tx,
             spec.workspace_id.as_str(),
@@ -422,3 +439,6 @@ impl PgObservationStore {
         result
     }
 }
+
+#[cfg(test)]
+mod shadow_tests;

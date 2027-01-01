@@ -1,9 +1,11 @@
 //! PostgreSQL accounting receipts and historical request-pinned records.
 mod billing;
 mod direct;
+pub(crate) mod shadow;
 pub use billing::BilledAttempt;
 pub(crate) use billing::{bill_projected_facts, rebill_retained_attempts};
 pub use direct::content_addressed_batch_id;
+pub use shadow::{BillingShadowAttempt, BillingShadowDisposition};
 
 use crate::{PgError, PgPool};
 use hiroute_control_protocol::v1::{UsageRecord, UsageStream};
@@ -41,6 +43,9 @@ impl PgPool {
         .await
         .map_err(PgError::database)?;
         tx.batch_execute(include_str!("schema.sql"))
+            .await
+            .map_err(PgError::database)?;
+        tx.batch_execute(include_str!("shadow.sql"))
             .await
             .map_err(PgError::database)?;
         tx.commit().await.map_err(PgError::database)

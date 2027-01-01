@@ -1,3 +1,5 @@
+mod billing;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -122,6 +124,7 @@ struct DecisionPool {
     keys: Vec<hiroute_domain::DecisionCredentialKeyV1>,
     references: BTreeMap<String, String>,
     state: hiroute_domain::CanonicalDigest,
+    billing_target: Option<hiroute_domain::PriceTargetV1>,
 }
 
 pub(super) struct SnapshotCredentials {
@@ -272,6 +275,7 @@ impl SnapshotCredentials {
         }
         let mut headers = BTreeSet::new();
         let mut decisions = BTreeMap::new();
+        let decision_target = billing::decision_targets(&prices, &publication.workspace_id);
         for classifier in validation::classifiers(publication)? {
             match &classifier.authentication {
                 ClassifierAuthenticationAuthorityV1::Header {
@@ -316,12 +320,14 @@ impl SnapshotCredentials {
                             keys,
                             references,
                             state,
+                            billing_target: decision_target(binding),
                         },
                     );
                 }
                 ClassifierAuthenticationAuthorityV1::None => {}
             }
         }
+        drop(decision_target);
         Ok(Arc::new(ObservedCredentialResolver::new(Arc::new(Self {
             values: decoded,
             targets,
@@ -345,6 +351,19 @@ impl SnapshotCredentials {
 
 #[async_trait]
 impl CredentialResolver for SnapshotCredentials {
+    fn decision_billing_price(
+        &self,
+        binding: &hiroute_domain::DecisionCredentialBindingV1,
+    ) -> Option<hiroute_domain::ExecutionPricingEvidenceV1> {
+        let pool = self
+            .decisions
+            .get(&binding.consumer_binding_id)
+            .filter(|pool| pool.binding == *binding)?;
+        let target = pool.billing_target.as_ref()?;
+        let at_ms = self.clock.sample().unix_ms.min(i64::MAX as u64) as i64;
+        self.freeze_decision_price(target, at_ms)
+    }
+
     fn acquire(&self, _: &str) -> Result<crate::server::composition::CredentialLease, PortError> {
         Err(PortError::Unavailable(
             "exact snapshot credential request required",
@@ -387,7 +406,6 @@ impl CredentialResolver for SnapshotCredentials {
             return BTreeMap::new();
         };
         let at_ms = self.clock.sample().unix_ms.min(i64::MAX as u64) as i64;
-        let handle = hiroute_domain::PriceSnapshotHandle::Available(self.prices.clone());
         currencies
             .into_iter()
             .filter_map(|currency| {
@@ -402,28 +420,11 @@ impl CredentialResolver for SnapshotCredentials {
                     currency: currency.clone(),
                     valuation_kind: PriceValuationKindV1::UsageEstimate,
                 };
-                let quote = handle
-                    .freeze_price(&target, at_ms / 1000, PriceBillingContextV1::StandardTokens)
-                    .ok()?;
                 let estimate = KeySpendEstimateV1 {
                     input_bound,
                     output_bound: 0,
                     input_price_tiers: vec![],
-                    pricing: ExecutionPricingEvidenceV1 {
-                        schema_version: EXECUTION_PRICING_SCHEMA_V1.into(),
-                        request_generation: Some(self.prices.generation_ref().clone()),
-                        captured_at_ms: at_ms,
-                        attempt_execution_at_ms: at_ms,
-                        unknown_reason: quote.unknown_reasons.first().copied(),
-                        quote: Some(quote),
-                        reference_quote: None,
-                        usage_semantics: UsageSemanticsV1 {
-                            frame_kind: UsageFrameKindV1::Cumulative,
-                            input: InputUsageMeaningV1::IncludesExclusiveCache,
-                            output: OutputUsageMeaningV1::IncludesReasoning,
-                            cache_buckets_exclusive: true,
-                        },
-                    },
+                    pricing: self.freeze_decision_price(&target, at_ms)?,
                 };
                 estimate.upper_bound_micros()?;
                 Some((currency, estimate))

@@ -31,6 +31,24 @@ service GatewayControl {
   rpc ReportUsageBatch(ReportUsageBatchRequest) returns (ReportUsageBatchResponse);
 }
 
+// Optional shadow accounting ingress. Existing Direct accounting remains authoritative.
+// Every call requires the same current node certificate and process authorization.
+service GatewayBilling {
+  rpc Append(AppendBillingEventRequest) returns (AppendBillingEventResponse);
+}
+
+message AppendBillingEventRequest {
+  InstanceIdentity instance = 1;
+  BundleVersion bundle_version = 2;
+  // Versioned content-free BillingEvent JSON. Identity is stamped by Management.
+  bytes event = 3;
+}
+
+message AppendBillingEventResponse {
+  // Returned only after the configured Redis persistence confirmation succeeds.
+  string stream_id = 1;
+}
+
 message InstanceIdentity {
   reserved 1 to 4;
   reserved "namespace", "service_account", "pod_name", "pod_uid";

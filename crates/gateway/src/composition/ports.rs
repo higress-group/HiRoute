@@ -525,6 +525,14 @@ impl RuntimePublicationFeed for GatewayPublicationInstaller {
 pub trait CredentialResolver: Send + Sync {
     fn acquire(&self, credential_ref: &str) -> Result<CredentialLease, PortError>;
 
+    /// Request-pinned cost evidence, independent of quota admission.
+    fn decision_billing_price(
+        &self,
+        _binding: &hiroute_domain::DecisionCredentialBindingV1,
+    ) -> Option<hiroute_domain::ExecutionPricingEvidenceV1> {
+        None
+    }
+
     fn decision_spend_estimates(
         &self,
         _binding: &hiroute_domain::DecisionCredentialBindingV1,

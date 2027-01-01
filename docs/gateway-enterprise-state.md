@@ -63,6 +63,53 @@ Pod replacement loses unacknowledged memory. There is no restart replay or exact
 count for an unobserved crash tail. Use provider evidence when reconciling a gap;
 do not infer zero usage or a complete bill from an empty queue.
 
+## Shadow billing
+
+Direct remains the sole source for existing reports. The optional shadow path
+records a second, independent sample for selected workspaces. It cannot spend,
+release or replenish quota, start a second inference, change live financial
+totals or repair historical losses. No local recovery files are created.
+
+The Gateway records intent before a model or classifier send, including calls
+without a budget. Completion records known usage, partial usage, an unknown
+outcome or evidence that nothing was sent. A missing receipt must never be
+interpreted as zero. The shadow transport waits at most 500 ms per event.
+This can affect request deadlines. An unconfirmed shadow write alone does not
+reject the request. A crash before delivery may still lose that event.
+
+Management authorizes the live node, process, workspace, control epoch and
+offered bundle revision. It protects the stamped event with the Management
+protection key and binds it to the stream key. Only Management needs access to
+the stream. The write path waits for XADD responses before issuing WAITAOF on
+the same physical connection. Each confirmed batch requires AOF persistence on
+the primary and at least one replica. Failover to a different replica can still
+lose data. The supplied pricing must be compared with the original bundle
+before any future promotion to authoritative billing.
+
+Each workspace has a billing-v1 consumer group starting at 0-0. A worker reads
+new entries and claims abandoned ones after 60 seconds. It checks the protected
+source without requiring the historical process to return. PostgreSQL records
+the authenticated attempt and phase with a unique key and a payload digest.
+Duplicates are harmless. Conflicts go into quarantine. Both phases must agree
+before valuation. The request and session erasure fences apply to replay.
+Content-only erasure keeps permitted accounting. Full erasure clears the
+evidence payload and valuation while retaining replay markers.
+
+The shadow-only cleanup script checks ACLs, then acknowledges and deletes just
+the pending entry with a committed PG disposition. There is one consumer group.
+Never attach another group, truncate the stream by age, reset its cursor or
+enable eviction. Unread and pending entries are needed for recovery. If decryption
+fails, the event stays pending. Restore the matching protection key and inspect
+the consumer logs before resuming. A lost pending entry is a data integrity incident.
+
+Run the observation bootstrap with the migration role before enabling this
+feature. Use a bounded trial, monitor memory, replication, AOF health, oldest
+pending age, unread backlog and PG shadow growth. Shadow rows require explicit
+retention planning. Quiesce traffic and verify all entries have been processed
+before removing the workspace from the allowlist, changing stream credentials
+or rotating protection keys. Backups of PG alone cannot restore in-flight events.
+Use [the deployment guide](enterprise-helm.zh-CN.md) for the allowlist and comparison queries.
+
 ## Graceful Gateway termination
 
 Gateway closes new request admission before listener shutdown. Readiness returns

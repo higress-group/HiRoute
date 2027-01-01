@@ -85,6 +85,37 @@ Chart 生成 `deletion_redis` 并沿用同一 URL 和 prefix，Management 以只
 
 启用后的 Pod 注解为 `configured`，它只证明部署配置已接通。实际验收仍需发起授权删除，核对 `distributed_cleanup.shared_cleanup_complete` 的真实 Redis 回执和 `replica_cleanup_pending`，最终以 `all_cleanup_complete` 为准。Redis 不可达或 ACL 不足时保持待办并查日志，不得记成已清理。完整提交与重放边界见[会话删除协议](management-session-deletion.md)。
 
+## 可选的计费影子验证
+
+此功能默认关闭，仅用于核对计费证据。既有 Direct 报表、实际额度结算和单机运行方式保持原样。启用前用迁移角色执行现有的 `bootstrap-observation`，并确认 Redis 7.2 或更高版本支持主从 AOF、同连接 `WAITAOF 1 1`、TLS、禁止淘汰和足够的可用空间。只在授权的工作区做限时试验。
+
+```yaml
+management:
+  billingShadow:
+    workspaces: [enterprise/main]
+    username: hiroute-billing
+    existingSecret: hiroute-billing-redis
+```
+
+Management 复用 `redis.url` 和 `redis.prefix`。上述 Secret 提供 `password` 和 `ca.pem`，仅挂载到 Management。Gateway 无需额外参数。计费账号应仅能访问对应的 `<prefix>billing:{<工作区 UTF-8 十六进制>}:v1` 流。除连接需要的命令外，需允许 `XGROUP CREATE`、`XADD`、`WAITAOF`、`XREADGROUP`、`XAUTOCLAIM`、`EVAL`、`XACK` 和 `XDEL`。禁止让 Gateway 账号写入该流。
+
+每个工作区第一次收到成功的 SyncConfig 后才按协商结果启用。网关在发送意图和提交结果时各最多等待 500 毫秒，可能影响既有请求的超时预算。确认失败时保留原有业务路径，单独记录告警。完整效果依赖在途请求结束和后台补消费。
+
+在业务 schema 下按工作区和控制代次核对记录。以下为只读查询，实际执行时替换工作区。用 `request_id` 关联 Direct 记录，在同一请求内分别核对多次模型调用和额外分类费用。影子尝试 ID 与 Direct 展示 ID 的生成规则不同。
+
+```sql
+SELECT control_epoch, state, count(*), min(updated_at)
+FROM billing_shadow_attempt WHERE workspace = 'enterprise/main'
+GROUP BY control_epoch, state ORDER BY control_epoch, state;
+
+SELECT reason, count(*) FROM billing_shadow_quarantine
+WHERE workspace = 'enterprise/main' GROUP BY reason;
+```
+
+`awaiting_result` 与 `awaiting_intent` 表示尚未配对。`unknown` 与 `incomplete_usage` 需要供应商证据。缺价和计价不完整应单独检查。`valued` 仅表示按事件中的冻结报价完成影子估值。不得据此重复扣款或自动释放未决额度。
+
+停用前先闭流，检查 Redis 消费组的未读量和待确认量均为零，再移除本节配置。若积压持续、待确认消息缺失或解密失败，保留原配置和保护密钥排查。关闭配置后后台消费者也会停止。影子事件在 PG 事务成功后逐条确认并删除，不能用这条验证链路承诺正式账务灾备。PG 验证记录没有自动到期策略，试验期间应监控表容量。
+
 ## 一、安装并初始化
 
 在仓库根目录执行[新装脚本](../scripts/enterprise_helm_install.py)。使用一个预先准备好的专用 namespace，release 固定为 `hiroute`。将工作区 `workspace`、两份镜像引用和环境差异写入 `SITE_VALUES`。工作区默认为 `enterprise/main`。用 `PG_VALUES` 选择随包或外接 PG。下例按顺序合并三个文件，已合并成一份完整配置时只需一次 `-f`。

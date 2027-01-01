@@ -1,4 +1,5 @@
 //! Standalone control-plane composition. The protocol owner supplies the ports.
+mod billing;
 pub mod bundle;
 pub mod channel;
 pub mod sync;

@@ -1027,31 +1027,34 @@ impl local_mirrors::RequestRuntime<'_> {
                 hold_ticket = tracking.hold_ticket;
                 let turn_history = tracking.history;
                 set_phase(LocalPhase::Decision);
-                let mut classification = Box::pin(self.classify_for_planner(
-                    &strategy,
-                    classification::ClassificationRequest {
-                        spending_request_id: Some(
-                            request_observation.metadata().request_id.as_str(),
-                        ),
-                        runtime_snapshot: authorized.request_snapshot().map(Arc::clone),
-                        native_network: native_network.clone(),
-                        admitted_network: None,
-                        request: routing_request,
-                        current_input: routing_view.current_input(),
-                        current_input_position: routing_view.current_input_position(),
-                        native_user_unavailable: native_user_unavailable
-                            || routing_view.current_input_unavailable(),
-                        current_input_origin_unverified,
-                        replay: &replay,
-                        classifier: authorized.classifier(),
-                        history: &turn_history,
-                        correlated: correlated_branch.as_deref(),
-                        publication_revision: authorized.publication_revision(),
-                        overall_deadline: authorized.deadline(),
-                        cancellation: classification_cancellation.clone(),
-                        started_at: classification_started,
-                        admitted_credential_state: None,
-                    },
+                let mut classification = Box::pin(with_active_request(
+                    request_observation.clone(),
+                    self.classify_for_planner(
+                        &strategy,
+                        classification::ClassificationRequest {
+                            spending_request_id: Some(
+                                request_observation.metadata().request_id.as_str(),
+                            ),
+                            runtime_snapshot: authorized.request_snapshot().map(Arc::clone),
+                            native_network: native_network.clone(),
+                            admitted_network: None,
+                            request: routing_request,
+                            current_input: routing_view.current_input(),
+                            current_input_position: routing_view.current_input_position(),
+                            native_user_unavailable: native_user_unavailable
+                                || routing_view.current_input_unavailable(),
+                            current_input_origin_unverified,
+                            replay: &replay,
+                            classifier: authorized.classifier(),
+                            history: &turn_history,
+                            correlated: correlated_branch.as_deref(),
+                            publication_revision: authorized.publication_revision(),
+                            overall_deadline: authorized.deadline(),
+                            cancellation: classification_cancellation.clone(),
+                            started_at: classification_started,
+                            admitted_credential_state: None,
+                        },
+                    ),
                 ));
                 let classification_result = tokio::select! {
                     // At the source deadline Pingora's liveness wait and the

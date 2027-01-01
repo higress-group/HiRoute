@@ -196,6 +196,16 @@ impl KeySpendGuard {
     pub(super) fn close(&self) {
         self.finished.store(true, Ordering::Release)
     }
+    pub(crate) fn reservation_id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn pricing(&self) -> Option<hiroute_domain::ExecutionPricingEvidenceV1> {
+        self.estimate
+            .as_ref()
+            .map(|estimate| estimate.pricing.clone())
+    }
+
     pub async fn mark_sent(&self) -> PortResult<()> {
         if self.finished.load(Ordering::Acquire) || self.proven_unsent.load(Ordering::Acquire) {
             return Err(unavailable());

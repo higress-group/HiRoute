@@ -137,10 +137,12 @@ impl PgControlRepository {
     }
 }
 
+type BudgetPeriods = BTreeMap<String, Vec<(String, String, String, i64, String)>>;
+
 struct PrefetchedBudgets {
     definitions: BTreeMap<String, (String, String, String)>,
     owners: BTreeMap<String, (String, bool)>,
-    periods: BTreeMap<String, Vec<(String, String, String, i64, String)>>,
+    periods: BudgetPeriods,
     grants: BTreeMap<String, tokio_postgres::Row>,
     key_counts: BTreeMap<String, u64>,
 }
@@ -212,7 +214,7 @@ async fn prefetch_entries(
         ))
         .await
         .map_err(database)?;
-    let mut periods: BTreeMap<String, Vec<(String, String, String, i64, String)>> = BTreeMap::new();
+    let mut periods: BudgetPeriods = BTreeMap::new();
     let mut addresses = BTreeSet::new();
     for row in tx
         .query(&period_stmt, &[&workspace.as_str(), &id_refs])
@@ -259,7 +261,11 @@ async fn prefetch_entries(
             ))
             .await
             .map_err(database)?;
-        for row in tx.query(&grant_stmt, &[&addr_refs]).await.map_err(database)? {
+        for row in tx
+            .query(&grant_stmt, &[&addr_refs])
+            .await
+            .map_err(database)?
+        {
             let address: String = field(&row, 6)?;
             grants.insert(address, row);
         }

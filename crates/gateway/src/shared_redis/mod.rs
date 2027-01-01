@@ -1,4 +1,5 @@
 //! Shared asynchronous Redis transport. Store state machines and business Lua remain callers.
+pub mod billing;
 mod config;
 mod connection;
 mod content;

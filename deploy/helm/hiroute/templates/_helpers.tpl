@@ -49,6 +49,7 @@
   {{- end -}}
 {{- end -}}
 {{- $deletion := .Values.redis.deletion | default dict -}}
+{{- $billing := .Values.management.billingShadow | default dict -}}
 {{- $gateways := .Values.gateways | default list -}}
 {{- $gwNames := list -}}
 {{- $gwWorkspaces := list -}}
@@ -69,6 +70,9 @@
   {{- if $entryRedis.username -}}
     {{- if and $deletion.username (eq $entryRedis.username $deletion.username) -}}
       {{- fail "Management deletion Redis username must differ from the Gateway username" -}}
+    {{- end -}}
+    {{- if and $billing.username (eq $entryRedis.username $billing.username) -}}
+      {{- fail "Management billing Redis username must differ from the Gateway username" -}}
     {{- end -}}
   {{- end -}}
   {{- if $entryRedis.existingSecret -}}
@@ -96,6 +100,22 @@
     {{- fail "Management deletion Redis Secret must differ from Gateway and content-key Secrets" -}}
   {{- end -}}
   {{- $secrets = append $secrets $deletion.existingSecret -}}
+{{- end -}}
+{{- if or $billing.workspaces $billing.username $billing.existingSecret -}}
+  {{- if not $billing.workspaces -}}
+    {{- fail "set management.billingShadow.workspaces to a nonempty explicit allowlist" -}}
+  {{- end -}}
+  {{- $_ := required "set management.billingShadow.username" $billing.username -}}
+  {{- $_ := required "set management.billingShadow.existingSecret" $billing.existingSecret -}}
+  {{- $_ := required "set redis.url for Management shadow billing" .Values.redis.url -}}
+  {{- $_ := required "set redis.prefix for Management shadow billing" .Values.redis.prefix -}}
+  {{- if or (eq $billing.username .Values.redis.username) (eq $billing.username $deletion.username) -}}
+    {{- fail "Management billing Redis username must differ from Gateway and deletion usernames" -}}
+  {{- end -}}
+  {{- if has $billing.existingSecret (concat (list .Values.redis.existingSecret (include "hiroute.redisContentSecret" .) $deletion.existingSecret) $gwRedisSecrets) -}}
+    {{- fail "Management billing Redis Secret must differ from Gateway, deletion and content-key Secrets" -}}
+  {{- end -}}
+  {{- $secrets = append $secrets $billing.existingSecret -}}
 {{- end -}}
 {{- if $gateway -}}
   {{- $_ := required "set management.caConfigMap for Gateway RPC trust" .Values.management.caConfigMap -}}

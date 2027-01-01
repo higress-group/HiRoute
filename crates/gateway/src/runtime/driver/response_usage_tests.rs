@@ -82,6 +82,7 @@ async fn attempt_state(ingress: IngressProtocol) -> ProductionAttemptState {
         runtime_state_namespace: None,
         fingerprint_mode: Default::default(),
         spending: None,
+        billing: None,
         managed_cpa: false,
         request_reasoning_projection: None,
         reasoning_history_removed: 0,
@@ -143,7 +144,17 @@ async fn completed_facts_with_write(
     with_usage: bool,
     write: Option<u64>,
 ) -> ProviderClassificationFacts {
+    completed_facts_with_shadow(ingress, with_usage, write, None).await
+}
+
+async fn completed_facts_with_shadow(
+    ingress: IngressProtocol,
+    with_usage: bool,
+    write: Option<u64>,
+    billing: Option<Arc<crate::ports::billing::BillingGuard>>,
+) -> ProviderClassificationFacts {
     let mut state = attempt_state(ingress).await;
+    state.billing = billing;
     let mut response = chat_response(with_usage);
     if let Some(write) = write {
         response["usage"]["prompt_tokens_details"]["cache_write_tokens"] = json!(write);
@@ -273,5 +284,75 @@ async fn converted_nonstream_without_required_usage_remains_a_protocol_failure()
         let facts = completed_facts(ingress, false).await;
         assert!(facts.error_class.is_some(), "{ingress:?}: {facts:?}");
         assert!(facts.usage.is_none());
+    }
+}
+
+#[derive(Default)]
+struct BillingRecorder(parking_lot::Mutex<Vec<hiroute_control_protocol::billing::BillingEvent>>);
+#[async_trait::async_trait]
+impl crate::ports::BillingSink for BillingRecorder {
+    async fn record(
+        &self,
+        _: &str,
+        _: &str,
+        _: u64,
+        event: &hiroute_control_protocol::billing::BillingEvent,
+    ) -> Result<(), ()> {
+        self.0.lock().push(event.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn actual_response_finalization_delivers_known_usage_and_missing_usage_to_shadow() {
+    use hiroute_control_protocol::billing::{BillingEvent, BillingKind, CallKind};
+    use hiroute_gateway_core::runtime::attempt::RequestSendCommit;
+    for ingress in [
+        IngressProtocol::Responses,
+        IngressProtocol::Messages,
+        IngressProtocol::ChatCompletions,
+    ] {
+        for with_usage in [false, true] {
+            let sink = Arc::new(BillingRecorder::default());
+            let billing = crate::ports::billing::BillingGuard::new(
+                sink.clone(),
+                "workspace".into(),
+                "epoch".into(),
+                1,
+                BillingEvent {
+                    request_id: "request".into(),
+                    attempt_id: "request:1".into(),
+                    session_id: None,
+                    occurred_at_ms: 1,
+                    model: "physical".into(),
+                    provider_id: "provider".into(),
+                    provider_request_id: None,
+                    usage_complete: false,
+                    key_id: None,
+                    reservation_id: None,
+                    pricing: None,
+                    call: CallKind::Model,
+                    kind: BillingKind::Intent,
+                },
+                None,
+            );
+            billing.prepare().await.unwrap();
+            completed_facts_with_shadow(ingress, with_usage, None, Some(billing)).await;
+            let events = sink.0.lock();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].attempt_id, events[1].attempt_id);
+            if with_usage {
+                assert!(
+                    matches!(&events[1].kind, BillingKind::Usage(usage)
+                    if usage.input_tokens == Some(32) && usage.output_tokens == Some(45)
+                    && usage.reasoning_tokens == Some(36)),
+                    "{ingress:?}"
+                );
+                assert!(events[1].usage_complete);
+            } else {
+                assert_eq!(events[1].kind, BillingKind::Unknown);
+                assert!(!events[1].usage_complete);
+            }
+        }
     }
 }

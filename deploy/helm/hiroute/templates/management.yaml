@@ -5,6 +5,7 @@
 {{- $handshake := printf "exec openssl s_client -brief -connect 127.0.0.1:7443 -servername %s -alpn h2" $dns }}
 {{- $claim := default "hiroute-management-state" $management.storage.existingClaim }}
 {{- $deletion := .Values.redis.deletion | default dict }}
+{{- $billing := $management.billingShadow | default dict }}
 {{- $gateways := .Values.gateways | default list }}
 {{- $testOrigins := dict }}
 {{- if $gateways }}
@@ -38,6 +39,12 @@
     "url" .Values.redis.url "prefix" .Values.redis.prefix "username" $deletion.username
     "password_file" "/run/redis-deletion/password" "ca_file" "/run/redis-deletion/ca.pem"
     "connection_timeout_ms" 2000 "operation_timeout_ms" 5000 "max_in_flight" 8) -}}
+{{- end }}
+{{- if $billing.workspaces }}
+{{- $_ := set $sync "billing_shadow" (dict "workspaces" $billing.workspaces "redis" (dict
+    "url" .Values.redis.url "prefix" .Values.redis.prefix "username" $billing.username
+    "password_file" "/run/redis-billing/password" "ca_file" "/run/redis-billing/ca.pem"
+    "connection_timeout_ms" 2000 "operation_timeout_ms" 200 "max_in_flight" 32)) -}}
 {{- end }}
 {{- $_ := set $sync "tier2" (dict "managed_capture" true "max_batch_records" 128 "max_batch_bytes" 4194304 "max_in_flight" 8 "timeout_ms" 3000) -}}
 apiVersion: v1
@@ -175,7 +182,17 @@ spec:
             {{- if $deletion.username }}
             - {name: redis-deletion, mountPath: /run/redis-deletion, readOnly: true}
             {{- end }}
+            {{- if $billing.workspaces }}
+            - {name: redis-billing, mountPath: /run/redis-billing, readOnly: true}
+            {{- end }}
       volumes:
+        {{- if $billing.workspaces }}
+        - name: redis-billing
+          secret:
+            secretName: {{ $billing.existingSecret | quote }}
+            defaultMode: 0440
+            items: [{key: password, path: password}, {key: ca.pem, path: ca.pem}]
+        {{- end }}
         {{- if $deletion.username }}
         - name: redis-deletion
           secret:

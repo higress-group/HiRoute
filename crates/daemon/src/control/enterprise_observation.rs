@@ -20,6 +20,12 @@ pub struct EnterpriseObservationPorts {
     shared_deletion: Option<crate::management::deletion::SharedDeletion>,
 }
 
+type ResolvedObservation = (
+    EnterpriseObservationPorts,
+    Option<Arc<hiroute_management_storage::observation_query::PgObservationStore>>,
+    Option<hiroute_management_storage::snapshot::SnapshotProtectionKey>,
+);
+
 impl EnterpriseObservationPorts {
     pub fn new(query: Arc<dyn ObservationQueryPort>, value_scope: Arc<dyn ValueScopePort>) -> Self {
         Self {
@@ -66,14 +72,7 @@ impl EnterpriseObservationPorts {
     pub(crate) fn resolve(
         mut self,
         repository: &hiroute_management_storage::repository::PgControlRepository,
-    ) -> Result<
-        (
-            Self,
-            Option<Arc<hiroute_management_storage::observation_query::PgObservationStore>>,
-            Option<hiroute_management_storage::snapshot::SnapshotProtectionKey>,
-        ),
-        String,
-    > {
+    ) -> Result<ResolvedObservation, String> {
         let Some(keys) = self.postgres.take() else {
             return Ok((self, None, None));
         };

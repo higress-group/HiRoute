@@ -293,6 +293,7 @@ pub(super) fn compile(
     Ok((
         publication,
         RequestSnapshot {
+            billing: None,
             version: version_value.clone(),
             runtime_state_namespace,
             managed_content_capture_enabled: manifest.managed_content_capture_enabled == Some(true),

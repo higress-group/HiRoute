@@ -653,13 +653,50 @@ pub(super) async fn materialize_attempt(
             .as_ref()
             .and_then(crate::ports::CredentialLease::send_guard),
     );
+    let billing = logical.request_snapshot.as_ref().and_then(|snapshot| {
+        let sink = snapshot.billing.clone()?;
+        let observation = crate::server::core_runtime::observation::active_request();
+        let request_id = observation
+            .as_ref()
+            .map(|o| o.logical_request_id().to_owned())
+            .or_else(crate::ports::billing::random_id)?;
+        let pricing = observation.as_ref().and_then(|o| {
+            o.billing_price(
+                stable_target,
+                &profile.capability.model_configuration_id,
+                expected_profile_digest,
+            )
+        });
+        let event = hiroute_control_protocol::billing::BillingEvent {
+            attempt_id: format!("{request_id}:{}", context.attempt_id().0),
+            request_id,
+            session_id: observation.as_ref().and_then(|o| o.billing_session_id()),
+            model: execution.upstream_model_id.to_string(),
+            provider_id: profile.connector.provider_id.clone(),
+            key_id: credential.as_ref().map(|lease| lease.key_id().to_owned()),
+            reservation_id: spending
+                .as_ref()
+                .map(|guard| guard.reservation_id().to_owned()),
+            pricing,
+            call: hiroute_control_protocol::billing::CallKind::Model,
+            kind: hiroute_control_protocol::billing::BillingKind::Intent,
+            occurred_at_ms: crate::ports::billing::now_ms(),
+            provider_request_id: None,
+            usage_complete: false,
+        };
+        Some(crate::ports::billing::BillingGuard::new(
+            sink,
+            snapshot.version.workspace_id.clone(),
+            snapshot.version.control_epoch.clone(),
+            snapshot.version.bundle_revision,
+            event,
+            spending.clone(),
+        ))
+    });
     Ok((
         PreparedAttemptHttpRequest {
             send_guard,
-            send_commit: spending.as_ref().map(|guard| {
-                Arc::clone(guard)
-                    as Arc<dyn hiroute_gateway_core::runtime::attempt::RequestSendCommit>
-            }),
+            send_commit: crate::ports::billing::send_commit(billing.as_ref(), spending.as_ref()),
             network_route,
             head: PreparedRequestHead {
                 method: Method::POST,
@@ -676,6 +713,7 @@ pub(super) async fn materialize_attempt(
                 |snapshot| snapshot.fingerprint_mode(),
             ),
             spending,
+            billing,
             request_reasoning_projection,
             reasoning_history_removed: prepared.reasoning_history_removed,
             reasoning_origin: native_output

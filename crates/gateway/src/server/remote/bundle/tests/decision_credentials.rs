@@ -1,6 +1,6 @@
 use super::*;
 
-fn shared_response(
+pub(super) fn shared_response(
     revision: u64,
 ) -> (
     v1::SyncConfigResponse,

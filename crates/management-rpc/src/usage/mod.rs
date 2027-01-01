@@ -1,5 +1,7 @@
 //! Workload-authenticated loss-tolerant usage ingestion.
+mod billing;
 use crate::{ManagementHandlers, NodeIdentity, identity::ProcessEpochValidation};
+pub use billing::BillingAppender;
 use hiroute_control_protocol::v1::{
     BundleVersion, ReportUsageBatchRequest, ReportUsageBatchResponse, SyncConfigRequest,
     SyncConfigResponse,
@@ -58,12 +60,14 @@ enum UsageScope {
 pub struct UsageReceiver {
     pool: PgPool,
     scope: UsageScope,
+    billing: Option<Arc<dyn BillingAppender>>,
 }
 impl UsageReceiver {
     pub fn new_direct(pool: PgPool, workspace: String, control_epoch: String) -> Self {
         Self {
             pool,
             scope: UsageScope::Static(Arc::new((workspace, control_epoch))),
+            billing: None,
         }
     }
 
@@ -71,7 +75,13 @@ impl UsageReceiver {
         Self {
             pool,
             scope: UsageScope::Dynamic(resolver),
+            billing: None,
         }
+    }
+
+    pub fn with_billing(mut self, billing: Arc<dyn BillingAppender>) -> Self {
+        self.billing = Some(billing);
+        self
     }
 
     pub fn with_sync_config<S, F>(self, sync: S) -> impl ManagementHandlers
@@ -153,6 +163,21 @@ where
     S: Fn(NodeIdentity, SyncConfigRequest) -> F + Send + Sync + 'static,
     F: Future<Output = Result<SyncConfigResponse, Status>> + Send,
 {
+    fn billing_shadow_enabled(&self, workspace: &str) -> bool {
+        self.usage
+            .billing
+            .as_ref()
+            .is_some_and(|billing| billing.enabled(workspace))
+    }
+
+    async fn append_billing_event(
+        &self,
+        caller: NodeIdentity,
+        request: hiroute_control_protocol::v1::AppendBillingEventRequest,
+    ) -> Result<hiroute_control_protocol::v1::AppendBillingEventResponse, Status> {
+        self.usage.append_billing_event(caller, request).await
+    }
+
     async fn sync_config(
         &self,
         caller: NodeIdentity,

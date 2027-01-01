@@ -50,7 +50,7 @@ struct Endpoints {
 }
 enum ConsoleRole {
     Local,
-    Management(Vec<ProxyOrigin>, Option<ContentCapture>),
+    Management(Vec<ProxyOrigin>, Option<Box<ContentCapture>>),
 }
 
 pub struct ConsoleService {
@@ -78,15 +78,19 @@ impl ConsoleService {
         )
     }
     pub(crate) fn start_management(
-        client: hiroute_client_core::Client,
-        base_daemon: crate::control::LocalControlDaemon,
-        budgets: crate::control::ControlConnectionBudgets,
+        transport: crate::control::InProcessControl,
         runtime: &crate::control::enterprise::EnterpriseRuntime,
         control: Arc<ConsoleControl>,
         layout: StandaloneLayout,
         assets: PathBuf,
         diagnostics: Option<Arc<hiroute_diagnostics::runtime::DiagnosticRuntime>>,
     ) -> Result<Self, String> {
+        let capture = ContentCapture::new(
+            runtime,
+            Some(transport.daemon.clone()),
+            Some(transport.budgets.clone()),
+        );
+        let client = hiroute_client_core::Client::in_process("console", Arc::new(transport));
         Self::start_with_client(
             client,
             runtime.authority(),
@@ -94,14 +98,7 @@ impl ConsoleService {
             layout,
             assets,
             diagnostics,
-            ConsoleRole::Management(
-                ProxyOrigin::from_environment()?,
-                Some(ContentCapture::new(
-                    runtime,
-                    Some(base_daemon),
-                    Some(budgets),
-                )),
-            ),
+            ConsoleRole::Management(ProxyOrigin::from_environment()?, Some(Box::new(capture))),
         )
         .map_err(|error| error.code().to_owned())
     }
@@ -116,7 +113,7 @@ impl ConsoleService {
     ) -> Result<Self, AuthError> {
         let (local_service_controls, proxy_origins, content_capture) = match role {
             ConsoleRole::Local => (true, Vec::new(), None),
-            ConsoleRole::Management(origins, capture) => (false, origins, capture),
+            ConsoleRole::Management(origins, capture) => (false, origins, capture.map(|c| *c)),
         };
         let assets = Assets::load(&assets).ok();
         if !local_service_controls && assets.is_none() {

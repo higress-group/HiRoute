@@ -15,6 +15,8 @@ use crate::{
     },
 };
 
+mod billing;
+pub use billing::BillingShadowDeployment;
 pub(crate) mod budget;
 pub(crate) mod deletion;
 mod mounted_file;
@@ -41,6 +43,7 @@ pub struct ManagementHandle {
     console: Option<ConsoleService>,
     control: ManagedControlHandle,
     rpc: Option<rpc::Handle>,
+    billing: Option<billing::Consumer>,
     stopped: bool,
     _runtime: EnterpriseRuntime,
     executor: runtime::ManagementRuntime,
@@ -71,6 +74,9 @@ impl ManagementHandle {
         self.stopped = true;
         self.control.freeze_admission();
         self._runtime.stop_maintenance();
+        if let Some(billing) = &self.billing {
+            billing.stop();
+        }
         let backup_drain = self.backup_freeze_requested();
         if let Some(rpc) = &mut self.rpc {
             if backup_drain {
@@ -96,6 +102,9 @@ impl ManagementHandle {
             .join(timeout.saturating_sub(started.elapsed()))
             .map_err(|error| error.to_string());
         rpc.and(control)?;
+        if let Some(billing) = &mut self.billing {
+            billing.join(timeout.saturating_sub(started.elapsed()))?;
+        }
         while !self.control.admitted_calls_drained() {
             if started.elapsed() >= timeout {
                 return Err("management admitted console/control calls still draining".into());
@@ -192,6 +201,7 @@ pub fn start_management(
         console: None,
         control,
         rpc: None,
+        billing: None,
         stopped: false,
         _runtime: runtime,
         executor,
@@ -203,17 +213,11 @@ pub fn start_management(
             .console
             .set(console_control.clone())
             .map_err(|_| "management console control is already installed")?;
-        let client = hiroute_client_core::Client::in_process(
-            "console",
-            Arc::new(crate::control::InProcessControl {
+        ConsoleService::start_management(
+            crate::control::InProcessControl {
                 daemon: handle.control.daemon.clone(),
                 budgets: handle.control.budgets.clone(),
-            }),
-        );
-        ConsoleService::start_management(
-            client,
-            handle.control.daemon.clone(),
-            handle.control.budgets.clone(),
+            },
             &handle._runtime,
             console_control,
             layout,

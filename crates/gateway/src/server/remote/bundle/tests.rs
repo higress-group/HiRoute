@@ -21,6 +21,9 @@ mod key_spending;
 #[path = "tests/decision_credentials.rs"]
 mod decision_credentials;
 
+#[path = "tests/decision_billing.rs"]
+mod decision_billing;
+
 struct TestClock {
     base: Instant,
     unix_ms: AtomicU64,
@@ -566,4 +569,60 @@ async fn expired_v1_credentials_and_captured_send_guards_never_borrow_v2_materia
         "Bearer enterprise-primary-a-v2"
     );
     assert!(current.send_guard().unwrap().check().is_ok());
+}
+
+#[test]
+fn billing_capability_changes_only_for_new_requests_after_valid_sync() {
+    use crate::server::remote::{billing::ShadowSink, channel::ManagementChannel};
+    use hiroute_control_protocol::billing::{SHADOW_HEADER, SHADOW_VERSION};
+    let (_, installer) = clocked();
+    let channel = ManagementChannel::new(
+        "https://localhost:7443".parse().unwrap(),
+        "/unused/ca".into(),
+        "/unused/join".into(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let identity = v1::InstanceIdentity {
+        node_id: "a".repeat(64),
+        process_epoch: installer.process_epoch().into(),
+    };
+    let mut meta = tonic::metadata::MetadataMap::new();
+    assert!(ShadowSink::negotiated(&meta, &channel, &identity).is_none());
+    meta.insert(SHADOW_HEADER, "future".parse().unwrap());
+    assert!(ShadowSink::negotiated(&meta, &channel, &identity).is_none());
+    meta.insert(SHADOW_HEADER, SHADOW_VERSION.parse().unwrap());
+    let sink = ShadowSink::negotiated(&meta, &channel, &identity).unwrap();
+    let first = fixture::full_response(1, 1_000_000, 120_000, None);
+    let version = installer.apply_with_billing(&first, Some(sink)).unwrap();
+    let pinned = installer.pin().unwrap();
+    assert!(pinned.request_snapshot.as_ref().unwrap().billing.is_some());
+    assert!(
+        installer
+            .apply_verified_response(&v1::SyncConfigResponse::default())
+            .is_err()
+    );
+    assert!(Arc::ptr_eq(&pinned, &installer.pin().unwrap()));
+    let unchanged = v1::SyncConfigResponse {
+        target_version: Some(version.clone()),
+        configuration: Some(sync_config_response::Configuration::Unchanged(
+            v1::UnchangedBundle {
+                version: Some(version),
+                validity: Some(fixture::validity(1_000_000, 300_000)),
+            },
+        )),
+        ..Default::default()
+    };
+    installer.apply_verified_response(&unchanged).unwrap();
+    assert!(
+        installer
+            .pin()
+            .unwrap()
+            .request_snapshot
+            .as_ref()
+            .unwrap()
+            .billing
+            .is_none()
+    );
+    assert!(pinned.request_snapshot.as_ref().unwrap().billing.is_some());
 }

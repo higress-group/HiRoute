@@ -5,11 +5,25 @@ use hiroute_gateway::server::remote::channel::ManagementChannel;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
 use std::fs;
 
+#[path = "node_enrollment/billing.rs"]
+mod billing;
+
 #[test]
 #[ignore = "requires an exclusive PostgreSQL fixture and actual management loopback listeners"]
 fn real_node_enrollment_to_configuration_and_revocation() {
     const CASE: &str = "management::sync::tests::node_enrollment::real_node_enrollment_to_configuration_and_revocation";
-    if crate::test_support::isolated_ignored_agent_home(CASE) {
+    run(CASE, false);
+}
+
+#[test]
+#[ignore = "requires exclusive PostgreSQL and primary/replica TLS Redis AOF fixtures"]
+fn real_node_enrollment_to_redis_billing_and_pg_shadow() {
+    const CASE: &str = "management::sync::tests::node_enrollment::real_node_enrollment_to_redis_billing_and_pg_shadow";
+    run(CASE, true);
+}
+
+fn run(case: &str, billing_enabled: bool) {
+    if crate::test_support::isolated_ignored_agent_home(case) {
         return;
     }
     let pg = common::Fixture::load_native();
@@ -56,6 +70,9 @@ fn real_node_enrollment_to_configuration_and_revocation() {
     fixture::publish(&management, &source, "node-plan");
     fixture::grant(&repository);
     let mut config: GatewaySyncDeployment = serde_json::from_value(deployment_config()).unwrap();
+    if billing_enabled {
+        config.billing_shadow = Some(crate::management::billing::tests::deployment(&ws));
+    }
     config.policy.manifest_ttl_ms = 60_000;
     config.policy.credential_ttl_ms = 120_000;
     config.policy.hmac_ttl_ms = 120_000;
@@ -107,10 +124,27 @@ fn real_node_enrollment_to_configuration_and_revocation() {
     let mut sync = request(&ws, "registered");
     sync.instance.as_mut().unwrap().node_id = node_id.clone();
     let (mut client, first) = runtime.block_on(node.prepare(sync.clone())).unwrap();
-    let first = runtime
-        .block_on(client.sync_config(first))
-        .unwrap()
-        .into_inner();
+    let first = runtime.block_on(client.sync_config(first)).unwrap();
+    assert_eq!(
+        first
+            .metadata()
+            .get(hiroute_control_protocol::billing::SHADOW_HEADER)
+            .map(|value| value.to_str().unwrap()),
+        billing_enabled.then_some(hiroute_control_protocol::billing::SHADOW_VERSION),
+    );
+    let first = first.into_inner();
+    let billing_request = billing_enabled.then(|| {
+        runtime.block_on(async {
+            let pool = PgPool::open(pg.config("runtime")).await.unwrap();
+            billing::exercise(
+                &node,
+                &pool,
+                sync.instance.as_ref().unwrap(),
+                first.target_version.as_ref().unwrap(),
+            )
+            .await
+        })
+    });
     assert_eq!(
         full(&first).version.as_ref().unwrap().workspace_id,
         ws.as_str()
@@ -148,10 +182,13 @@ fn real_node_enrollment_to_configuration_and_revocation() {
     );
     let status = runtime
         .block_on(client.sync_config(sync))
-        .err()
-        .expect("revoked node still authorized");
+        .map(|_| ())
+        .expect_err("revoked node still authorized");
     assert_eq!(status.code(), tonic::Code::PermissionDenied);
     assert_eq!(status.metadata().get("hiroute-node-revoked").unwrap(), "1");
+    if let Some(request) = billing_request {
+        runtime.block_on(billing::assert_revoked(&node, request));
+    }
     drop(client);
     drop(node);
     drop(console);
