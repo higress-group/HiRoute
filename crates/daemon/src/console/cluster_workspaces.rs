@@ -47,16 +47,8 @@ struct UpdateWorkspaceInput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ArchiveWorkspaceInput {
+struct WorkspaceInput {
     workspace_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IssueJoinTokenInput {
-    workspace_id: String,
-    ttl_seconds: u32,
-    max_nodes: u32,
 }
 
 #[derive(Deserialize)]
@@ -195,7 +187,7 @@ impl Command {
                     Ok(json!({ "workspace": workspace }))
                 }
                 Self::ArchiveWorkspace => {
-                    let input: ArchiveWorkspaceInput = parse_json_object(&body)?;
+                    let input: WorkspaceInput = parse_json_object(&body)?;
                     let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
                     if &ws == registry.default_workspace() {
                         return Err((StatusCode::CONFLICT, "WORKSPACE_DEFAULT_PROTECTED"));
@@ -206,11 +198,9 @@ impl Command {
                     Ok(json!({ "workspace": workspace }))
                 }
                 Self::IssueJoinToken => {
-                    let input: IssueJoinTokenInput = parse_json_object(&body)?;
+                    let input: WorkspaceInput = parse_json_object(&body)?;
                     let ws = WorkspaceId::parse(input.workspace_id).map_err(|_| INVALID)?;
-                    let (grant, token) = directory
-                        .create_join_token(&ws, input.ttl_seconds, input.max_nodes)
-                        .map_err(map_error)?;
+                    let (grant, token) = directory.create_join_token(&ws).map_err(map_error)?;
                     Ok(json!({"grant":grant,"token":token}))
                 }
                 Self::RevokeJoinToken => {
@@ -277,11 +267,12 @@ mod tests {
         assert!(Command::from_path("/cluster/join-tokens/create").is_some());
         assert!(Command::from_path("/cluster/join-tokens/revoke").is_some());
         assert!(Command::from_path("/cluster/nodes/revoke").is_some());
+        assert!(parse_json_object::<WorkspaceInput>(br#"{"workspace_id":"ws-a"}"#).is_ok());
         assert!(
-            parse_json_object::<IssueJoinTokenInput>(
+            parse_json_object::<WorkspaceInput>(
                 br#"{"workspace_id":"ws-a","ttl_seconds":600,"max_nodes":3}"#
             )
-            .is_ok()
+            .is_err()
         );
         assert!(
             parse_json_object::<RevokeNodeInput>(
@@ -303,7 +294,7 @@ mod tests {
         )
         .is_err());
         assert!(
-            parse_json_object::<ArchiveWorkspaceInput>(br#"{"workspace_id":"ws-a","force":true}"#)
+            parse_json_object::<WorkspaceInput>(br#"{"workspace_id":"ws-a","force":true}"#)
                 .is_err()
         );
     }

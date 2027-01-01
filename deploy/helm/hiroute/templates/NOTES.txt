@@ -2,8 +2,9 @@
 {{- $deletion := .Values.redis.deletion | default dict -}}
 {{- if ne $phase "database" }}
 Gateway enrollment uses HiRoute join credentials and independent node certificates.
-Before starting or replacing replicas, issue scoped, expiring registration slots for
-this rollout and place join.token in each Gateway group's configured Secret.
+Place each workspace's join.token in its Gateway group's configured Secret.
+Join tokens are reusable until manually disabled or the gateway is archived.
+Node certificates remain short-lived and renew through authenticated connections.
 The node-signing CA private key stays in Management only.
 
 {{- if $deletion.username }}

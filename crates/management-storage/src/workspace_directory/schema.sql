@@ -11,9 +11,6 @@ CREATE TABLE IF NOT EXISTS {schema}.enterprise_node_join_grants (
     workspace_id text NOT NULL REFERENCES {schema}.enterprise_workspaces(workspace_id),
     token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash)=32),
     created_at_ms bigint NOT NULL,
-    expires_at_ms bigint NOT NULL CHECK (expires_at_ms>created_at_ms),
-    max_nodes integer NOT NULL CHECK (max_nodes BETWEEN 1 AND 1000),
-    used_nodes integer NOT NULL DEFAULT 0 CHECK (used_nodes BETWEEN 0 AND max_nodes),
     revoked boolean NOT NULL DEFAULT false,
     UNIQUE (workspace_id, grant_id)
 );

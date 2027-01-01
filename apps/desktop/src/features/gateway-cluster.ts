@@ -99,26 +99,12 @@ export type GatewayNode = {
 export type JoinGrant = {
   grantId: string;
   createdAtMs: number;
-  expiresAtMs: number;
-  maxNodes: number;
-  usedNodes: number;
   revoked: boolean;
 };
 
 export function nodeIdentity(row: GatewayObservation): string {
   const id = row.nodeId ?? row.pod;
   return typeof id === 'string' ? id.trim() : '';
-}
-
-export function validJoinLimits(ttlSeconds: number, maxNodes: number): boolean {
-  return Number.isInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 86400
-    && Number.isInteger(maxNodes) && maxNodes >= 1 && maxNodes <= 1000;
-}
-
-export function grantState(grant: JoinGrant, now = Date.now()): 'revoked' | 'expired' | 'exhausted' | 'available' {
-  if (grant.revoked) return 'revoked';
-  if (grant.expiresAtMs <= now) return 'expired';
-  return grant.usedNodes >= grant.maxNodes ? 'exhausted' : 'available';
 }
 
 function validTime(value: number): boolean {
@@ -128,9 +114,6 @@ function validTime(value: number): boolean {
 function validGrant(grant: JoinGrant): boolean {
   return !!grant && typeof grant.grantId === 'string' && !!grant.grantId.trim()
     && validTime(grant.createdAtMs)
-    && validTime(grant.expiresAtMs) && grant.expiresAtMs > grant.createdAtMs
-    && Number.isInteger(grant.maxNodes) && grant.maxNodes >= 1 && grant.maxNodes <= 1000
-    && Number.isInteger(grant.usedNodes) && grant.usedNodes >= 0 && grant.usedNodes <= grant.maxNodes
     && typeof grant.revoked === 'boolean';
 }
 

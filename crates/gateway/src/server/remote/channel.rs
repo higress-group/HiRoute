@@ -206,8 +206,7 @@ impl ManagementChannel {
         }
         let roots = self.read_roots().await?;
         if node.workspace.is_none() {
-            // Persist the generated key before consuming a registration slot. A
-            // restart can retry the same public key if the response was lost.
+            // Persist the key before enrollment so a restart can reuse it if the reply is lost.
             self.persist(node)?;
             let token = read_join_token(&self.inner.join_token_path).await?;
             let channel = self

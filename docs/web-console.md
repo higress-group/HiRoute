@@ -208,7 +208,8 @@ with its own models, upstream endpoints, routing and observation data. The
 default gateway is protected from archival. **Node management** shows node
 registration, last contact and confirmed configuration separately.
 
-In **Access management**, choose an expiry and the maximum number of new nodes.
+In **Access management**, generate a credential for the selected gateway.
+It can register any number of nodes until disabled or the gateway is archived.
 Copy the join credential into a private file before closing the dialog. It cannot
 be displayed again. Disabling the credential prevents registration. To withdraw
 an existing node's access, drain it and confirm **Revoke node** separately.
@@ -240,8 +241,9 @@ Owner-authenticated cluster management endpoints under `/api/console/v1/cluster/
 - `POST /api/console/v1/cluster/workspaces/update` changes the display name.
 - `POST /api/console/v1/cluster/workspaces/archive` disables enrollment and
   node authorization for a non-default workspace.
-- `POST /api/console/v1/cluster/join-tokens/create` takes `workspace_id`,
-  `ttl_seconds` and `max_nodes`, and returns `grant` and the secret `token` once.
+- `POST /api/console/v1/cluster/join-tokens/create` takes only `workspace_id`.
+  The response includes `grant` with `grantId`, `createdAtMs` and `revoked`, plus
+  the secret `token` shown once. The API rejects obsolete limit fields.
 - `POST /api/console/v1/cluster/join-tokens/revoke` takes `workspace_id` and `grant_id`.
 - `POST /api/console/v1/cluster/nodes/revoke` takes `workspace_id` and `node_id`.
 

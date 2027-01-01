@@ -49,7 +49,7 @@ struct Cli {
     /// Management server CA bundle obtained through a trusted channel.
     #[arg(long, requires_all = ["control_plane", "node_credentials"])]
     control_plane_ca_file: Option<PathBuf>,
-    /// Short-lived registration credential. Used only for initial node enrollment.
+    /// Reusable gateway credential for enrollment. Disable it to block new registrations.
     #[arg(long, requires = "control_plane_ca_file")]
     join_token_file: Option<PathBuf>,
     /// Optional private identity directory for a fixed host. Never share it across nodes.

@@ -63,8 +63,8 @@ async fn real_pg_retained_claim_upgrade_is_atomic_idempotent_and_preserves_autho
     let client = runtime.get().await.unwrap();
     client.batch_execute(&format!(
         "INSERT INTO {schema}.enterprise_workspaces VALUES('ws','Preserved','active',1,1); \
-         INSERT INTO {schema}.enterprise_node_join_grants(grant_id,workspace_id,token_hash,created_at_ms,expires_at_ms,max_nodes,used_nodes) \
-         VALUES('join-existing','ws',decode(repeat('ab',32),'hex'),1,100,2,1); \
+         INSERT INTO {schema}.enterprise_node_join_grants(grant_id,workspace_id,token_hash,created_at_ms) \
+         VALUES('join-existing','ws',decode(repeat('ab',32),'hex'),1); \
          INSERT INTO {schema}.enterprise_gateway_nodes(node_id,workspace_id,grant_id,key_hash,created_at_ms) \
          VALUES(repeat('1',64),'ws','join-existing',decode(repeat('11',32),'hex'),2)"
     )).await.unwrap();

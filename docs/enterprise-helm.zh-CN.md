@@ -22,7 +22,7 @@
 | `management.caConfigMap` | 管理端就绪探针和 Gateway 使用的 RPC CA，从 management 阶段起提供 `ca.pem` |
 | `management.rootsSecret` | 两份独立的非零 32 字节原始二进制密钥 `protection.key`、`cursor.key` |
 | `management.nodeCaSecret` | 节点证书的独立签发 CA，包含 PEM 文件 `ca.pem` 和 `ca.key`，只挂载到 Management 的 `/run/node-ca` |
-| `gateway.joinTokenSecret`、`gateways[].joinTokenSecret` | 按业务网关分别创建的 Secret，键为 `join.token`，保存有有效期及注册名额限制的接入令牌 |
+| `gateway.joinTokenSecret`、`gateways[].joinTokenSecret` | 按业务网关分别创建的 Secret，键为 `join.token`，保存限定到该工作区的接入令牌，可长期复用直到手动禁用或网关归档 |
 | `redis.existingSecret` | Gateway 始终需要的 Redis 连接凭据，含 `password` 和 `ca.pem` |
 | `redis.contentEncryption.existingSecret` | 仅在启用会话内容加密时需要。单独的 Secret，键为 `content.key`，用 64 个十六进制字符编码 32 字节密钥 |
 
@@ -49,7 +49,7 @@ redis:
 - `securityContext.runAsNonRoot: true` 将初始化 Job、Management 和 Gateway 固定为 UID/GID 10001。
   设为 `false` 时允许使用镜像默认用户，不强制切换到 root。两种模式均保留 `fsGroup: 10001`、只读根文件系统、禁止提权、移除全部 capabilities 和默认 seccomp 策略。随包 PostgreSQL 继续按镜像发行版使用自身的非 root 账户。
 - `redis.contentEncryption.enabled: false` 时，Gateway 不挂载内容密钥，也不传入 `--redis-content-key-file`。Redis 连接始终使用 `rediss://`、密码和 CA。
-- 若希望对共享 AgentHistory 的主记录与 prepared 内容使用 AES-256-GCM，将上面的 `enabled` 改成 `true`，并将 `existingSecret` 设为已有独立 Secret 的名称，例如 `hiroute-redis-content-key`。两台 Gateway 会只读挂载同一份密钥。此开关不改变会话采集、上游报文采集或 PostgreSQL 存储策略。
+- 若希望对共享 AgentHistory 的快照使用 AES-256-GCM，将上面的 `enabled` 改成 `true`，并将 `existingSecret` 设为已有独立 Secret 的名称，例如 `hiroute-redis-content-key`。两台 Gateway 会只读挂载同一份密钥。此开关不改变会话采集、上游报文采集或 PostgreSQL 存储策略。
 
 **已有数据的环境**先检查 Management 卷属主、共享 Redis 缓存与密钥。改变 UID 可能使管理卷不可读，变更加密模式或密钥会使旧缓存无法复用。在维护窗口先排空请求，按实际部署约束更新身份与密钥，并确认全部 Gateway 使用相同配置后再开放流量。Gateway 使用滚动更新，新模板在替换 Pod 后生效。
 
@@ -107,7 +107,7 @@ deploy_hiroute install -f "$PG_VALUES" -f "$CHART/examples/workloads.yaml" -f "$
 
 ## 二、发布模型和授权
 
-Management 的 Console 只在 Pod loopback 上监听。通过 [Console 转发、首次发布与员工授权](enterprise-kubernetes.zh-CN.md#首次启动顺序)操作，或使用同一容器内的 `hiroute` 与 `hiroute-management-db`。容器名为 `management`，CLI 工作目录为 `/state/project`，数据库运行配置为 `/run/pg-config/runtime.json`。真实打开 Console、验证登录和静态资源、保存 Native 来源与价格、发布 Plan，并为两次验收请求签发最小权限员工授权。在各网关的「接入管理」创建有明确有效期和注册名额的接入令牌，通过私有文件写入对应 Secret 的 `join.token`。管理端镜像需提供 OpenSSL 3 的 `s_client`。启动与存活探针在回环地址完成 TLS 握手，就绪探针另用管理 RPC CA 校验证书及服务名。发布、节点注册、节点证书认证及配置确认在下一阶段验证。
+Management 的 Console 只在 Pod loopback 上监听。通过 [Console 转发、首次发布与员工授权](enterprise-kubernetes.zh-CN.md#首次启动顺序)操作，或使用同一容器内的 `hiroute` 与 `hiroute-management-db`。容器名为 `management`，CLI 工作目录为 `/state/project`，数据库运行配置为 `/run/pg-config/runtime.json`。真实打开 Console、验证登录和静态资源、保存 Native 来源与价格、发布 Plan，并为两次验收请求签发最小权限员工授权。在各网关的「接入管理」创建限定工作区的接入令牌，通过私有文件写入对应 Secret 的 `join.token`。管理端镜像需提供 OpenSSL 3 的 `s_client`。启动与存活探针在回环地址完成 TLS 握手，就绪探针另用管理 RPC CA 校验证书及服务名。发布、节点注册、节点证书认证及配置确认在下一阶段验证。
 
 注册与业务 RPC 共用 Management 的 7443 TLS 端口。注册仅使用接入令牌申请节点身份，业务 RPC 使用节点客户端证书，并逐次检查节点归属、代次与撤销状态。PG 连接池获取超时固定为 1 秒，连接超时 2 秒。`postgresql.statementTimeoutMs` 仍可按数据库负载调整，默认 10000 毫秒。
 
@@ -162,7 +162,7 @@ gateway:
 
 在「集群管理」中选择工作区，进入「模型」配置该网关使用的上游模型和端点。节点实例页会显示是否已配置网关测试端点。未配置时仍可测试上游接入，「模型映射」中不会显示网关测试按钮。总览按最近 60 秒联系的节点计数，滚动更新期间可能短暂包含旧 Pod，开流前仍需核对 Kubernetes 就绪状态。
 
-在「节点管理 → 接入管理」为该网关创建注册凭据，再启动节点。注册失败时核对服务端工作区、令牌有效期和名额，不能退回默认工作区。撤销节点前先停止新流量并排空请求，控制台和管理端分别显示注册身份、最近联系和配置确认状态。
+在「节点管理 → 接入管理」为该网关创建注册凭据，再启动节点。注册失败时核对服务端工作区、令牌是否已禁用及工作区是否归档，不能退回默认工作区。撤销节点前先停止新流量并排空请求，控制台和管理端分别显示注册身份、最近联系和配置确认状态。
 
 同一套 Management 和 PostgreSQL 可以通过顶层列表 `gateways` 管理多个业务网关。一个业务网关对应一个 Workspace 和独立的 Service、Deployment、PodDisruptionBudget，命名为 `hiroute-gateway-<name>`。每组使用一份限定到该工作区的接入 Secret；工作区归属以服务端注册结果为准，`--sync-workspace` 只用于部署校验。`gateways` 为空或省略时使用单 `hiroute-gateway`，其凭据引用为 `gateway.joinTokenSecret`。
 
@@ -200,9 +200,9 @@ Chart 在 `sync.json` 生成每组的 `test_gateway_origins`，默认指向该�
 
 `traffic: closed` 可让新增组在 `serving` 阶段继续闭流，脚本按名称报告各组状态。下线时先设置该项 `traffic: closed` 并单独升级，核对无 endpoint、在途请求与用量已排空，再从列表移除该组并等待旧 Pod 退出，最后撤销节点身份及未使用的接入令牌，再归档工作区。列表为空会恢复单网关部署，不能用清空列表表示全部网关停机。
 
-### 接入令牌容量与轮换
+### 接入令牌与轮换
 
-接入令牌用于注册，节点进程各自生成私钥和证书。不要把某个节点的私钥保存到共用 Deployment Secret。无状态 Pod 重建会申请新节点身份，计划内扩容、故障替换和 `gateway` 到 `serving` 阶段的 Pod 标签滚动都会消耗新注册名额。先核对各组剩余名额与有效期能覆盖整轮操作及预留重试，再启动或滚动。一次性令牌不能供多副本共同长期使用，现有有效证书的续期不依赖接入令牌。
+接入令牌限定到所属工作区，可供该组副本长期复用，直到手动禁用或网关归档。扩容、故障替换和 `gateway` 到 `serving` 阶段的滚动均可继续使用同一份已启用的令牌，每个新节点各自生成私钥和证书。不要把某个节点的私钥保存到共用 Deployment Secret。节点证书仍为短期证书，使用当前有效节点身份自动续期；接入令牌只用于注册，不随业务 RPC 发送。
 
 可在 Secret 创建前先把对象名称写入完整 values；安装预检只渲染引用。Management 就绪后为各组创建令牌，并通过文件创建 Secret，再执行 `gateway` 阶段。文件及令牌原文不进入 values、镜像、脚本参数或验收日志。
 
@@ -211,7 +211,7 @@ Chart 在 `sync.json` 生成每组的 `test_gateway_origins`，默认指向该�
 k create secret generic "$JOIN_SECRET" --from-file="join.token=$JOIN_TOKEN_FILE"
 ```
 
-轮换时在相应网关重新签发短期令牌，将其保存为新的 Secret 名称，更新该组 `joinTokenSecret` 后用当前明确阶段与完整 values 执行 Helm upgrade。引用变化会滚动替换该组 Pod；先闭流并排空可避免注册失败影响业务。只更新同名 Secret 内容不会主动重建 Pod；确需重启时，在确认投射文件已更新、名额及有效期充足后执行该组的 `k rollout restart "deployment/$GW_DEPLOYMENT"` 和 `k rollout status "deployment/$GW_DEPLOYMENT"`，重新核验节点注册、配置确认和回执。确认新节点正常后作废旧接入令牌。禁用接入令牌只阻止新注册，撤销既有节点在「节点管理」单独操作。注册名额耗尽或过期时停止扩容和滚动，补充授权后再恢复；不能切回旧 Kubernetes 认证或借用其他工作区凭据。
+需要轮换时，可在相应网关签发新令牌，将其保存为新的 Secret 名称，更新该组 `joinTokenSecret` 后用当前明确阶段与完整 values 执行 Helm upgrade。引用变化会滚动替换该组 Pod；先闭流并排空可避免注册失败影响业务。只更新同名 Secret 内容不会主动重建 Pod；确需重启时，在确认挂载文件已更新且新令牌处于启用状态后执行该组的 `k rollout restart "deployment/$GW_DEPLOYMENT"` 和 `k rollout status "deployment/$GW_DEPLOYMENT"`，重新核验节点注册、配置确认和回执。确认新节点正常后可禁用旧接入令牌。禁用令牌只阻止后续注册，撤销既有节点在「节点管理」单独操作。令牌泄露时应禁用它，并核对其已登记节点、按需撤销。不能切回旧 Kubernetes 认证或借用其他工作区凭据。
 
 保持节点 CA 的证书和私钥跨部署稳定。节点 CA 更换属于身份信任切换，应在隔离环境核验后安排维护窗口，保留旧证书、备份和匹配的恢复材料，并按新的信任重新接入节点，不能通过覆盖 Secret 假定旧节点自动获得新信任。
 
@@ -266,7 +266,7 @@ h upgrade "$RELEASE" "$CHART" -f "$PG_VALUES" -f "$CHART/examples/workloads.yaml
 1. 保存匹配的旧镜像 digest、部署 values、PG 备份和 Management 持久卷信息。先关闭外部入口及其他业务入流，保留当前 Pod。排空在途请求和 Direct 队列并核对 PG 回执，然后单独升级到 `phase=gateway`，保持 Management 运行和 bootstrap 关闭。核对 ClusterIP 的关闭 selector 和空 EndpointSlice，确认 Gateway 无剩余业务请求或待投递用量。Management 不可达时，以实际回执为准。
 2. 确认关流和排空后，用一次独立 Helm upgrade 设置 `phase=gateway,management.paused=true,management.gatewayDrained=true,bootstrap.enabled=false`。这个确认仅用于本次维护。Chart 在暂停期间将 Management 和全部 Gateway Deployment 的目标副本数设为零，保留 Service、持久卷和配置中的单组或各组 `replicas`。等待旧 Gateway、Management Pod 和数据库会话全部退出。
 3. 用新候选 Management 镜像和同样的暂停参数执行下一次 upgrade，改为 `bootstrap.enabled=true` 并使用 `--wait --wait-for-jobs`。按迁移时长设置 `bootstrap.activeDeadlineSeconds`，Helm 的 `--timeout` 应留出更长时间供资源更新和等待。Management 和全部 Gateway Deployment 在引导期间均无需 Ready Pod，Job 即使超过 300 秒的 Gateway 快照租约也可完成。以当前修订号的 Job Complete 和运行身份 probe 为迁移关卡。失败后保持停流和暂停，确认失败原因及 Job、数据库会话状态后再决定重试。
-4. 以 `phase=management,management.paused=false,management.gatewayDrained=false,bootstrap.enabled=false` 先恢复 Management，此时不运行 Gateway。为每个网关分别签发接入令牌并准备 Secret，核对名额和有效期后执行 `deploy_hiroute gateway`。节点完成注册并确认有效配置后恢复 Ready。核对节点归属、证书、配置摘要、TLS、发布和用量接收，重验各组每个副本的新请求、跨工作区拒绝、计费及 PG 回执，通过后执行 `deploy_hiroute serve --accepted`，复核 Service 后再开放外部入口。
+4. 以 `phase=management,management.paused=false,management.gatewayDrained=false,bootstrap.enabled=false` 先恢复 Management，此时不运行 Gateway。为每个网关分别签发接入令牌并准备 Secret，核对令牌已启用及工作区未归档后执行 `deploy_hiroute gateway`。节点完成注册并确认有效配置后恢复 Ready。核对节点归属、证书、配置摘要、TLS、发布和用量接收，重验各组每个副本的新请求、跨工作区拒绝、计费及 PG 回执，通过后执行 `deploy_hiroute serve --accepted`，复核 Service 后再开放外部入口。
 
 完成上述第 1 步的入口关闭和业务排空后，可以使用下面的维护命令。`UPGRADE_VALUES` 必须是已核对的完整配置；每次命令都覆盖当前阶段的暂停和 bootstrap 开关。第一个命令完成后先确认所有旧 Pod 和数据库写会话已退出，再执行第二个命令。
 

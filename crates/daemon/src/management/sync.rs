@@ -122,6 +122,10 @@ impl super::ManagementHandle {
                 return Err("management SyncConfig paths must be absolute".into());
             }
         }
+        let directory = PgWorkspaceDirectory::new(self._runtime.repository());
+        directory
+            .require_schema()
+            .map_err(|_| "management workspace schema requires bootstrap-gateway-sync")?;
         self._runtime.set_protection_key(key.clone());
         let service = self.gateway_sync(key, config.policy)?;
         let tls = ProjectedTls::load(&config.tls_directory, tls_alerts())
@@ -140,7 +144,7 @@ impl super::ManagementHandle {
         )
         .map_err(|_| "management system clock overflow")?;
         let default_ws = service.snapshots().workspace();
-        PgWorkspaceDirectory::new(self._runtime.repository())
+        directory
             .ensure_default_workspace(default_ws, default_ws.as_str(), now_ms)
             .map_err(|_| "management workspace directory bootstrap failed")?;
         let pool = service

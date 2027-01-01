@@ -27,7 +27,7 @@ async fn deny_enrollment(
 }
 
 impl PgPool {
-    /// Consume one grant seat for a new key. Repeating the same enrollment is idempotent.
+    /// One enabled grant can enroll many distinct keys. Repeating a key is idempotent.
     pub async fn enroll_node(
         &self,
         token_hash: &[u8],
@@ -51,33 +51,27 @@ impl PgPool {
         if expected_workspace.is_some_and(|expected| expected != workspace_id) {
             return deny_enrollment(tx).await;
         }
-        let Some(grant) = tx.query_opt(
-            &format!("SELECT grant_id, max_nodes, used_nodes, expires_at_ms, revoked FROM \"{schema}\".enterprise_node_join_grants WHERE token_hash=$1 AND workspace_id=$2 FOR UPDATE"),
-            &[&token_hash, &workspace_id],
-        ).await.map_err(PgError::database)? else { return deny_enrollment(tx).await };
+        // Shared locks allow independent registrations while fencing grant revocation.
+        let Some(grant) = tx
+            .query_opt(
+                &format!(
+                    r#"SELECT grant_id FROM "{schema}".enterprise_node_join_grants
+                        WHERE token_hash=$1 AND workspace_id=$2 AND NOT revoked FOR SHARE"#
+                ),
+                &[&token_hash, &workspace_id],
+            )
+            .await
+            .map_err(PgError::database)?
+        else {
+            return deny_enrollment(tx).await;
+        };
         let grant_id: String = grant.try_get(0).map_err(|_| PgError::Schema)?;
-        let max_nodes: i32 = grant.try_get(1).map_err(|_| PgError::Schema)?;
-        let used_nodes: i32 = grant.try_get(2).map_err(|_| PgError::Schema)?;
-        let expires_at_ms: i64 = grant.try_get(3).map_err(|_| PgError::Schema)?;
-        let revoked: bool = grant.try_get(4).map_err(|_| PgError::Schema)?;
         tx.query_one(
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             &[&format!("hiroute-node:{schema}:{node_id}")],
         )
         .await
         .map_err(PgError::database)?;
-        let now: i64 = tx
-            .query_one(
-                "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-                &[],
-            )
-            .await
-            .map_err(PgError::database)?
-            .try_get(0)
-            .map_err(|_| PgError::Schema)?;
-        if revoked || expires_at_ms <= now {
-            return deny_enrollment(tx).await;
-        }
         if let Some(node) = tx.query_opt(
             &format!("SELECT workspace_id,grant_id,key_hash,generation,revoked FROM \"{schema}\".enterprise_gateway_nodes WHERE node_id=$1"),
             &[&node_id],
@@ -91,17 +85,16 @@ impl PgPool {
             tx.commit().await.map_err(PgError::database)?;
             return Ok(Some(NodeAccess { workspace_id, generation: u64::try_from(generation).map_err(|_| PgError::Schema)? }));
         }
-        if used_nodes >= max_nodes {
-            return deny_enrollment(tx).await;
-        }
         let inserted = tx.execute(
-            &format!("INSERT INTO \"{schema}\".enterprise_gateway_nodes(node_id,workspace_id,grant_id,key_hash,created_at_ms) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING"),
-            &[&node_id,&workspace_id,&grant_id,&key_hash,&now],
+            &format!(r#"INSERT INTO "{schema}".enterprise_gateway_nodes
+                        (node_id,workspace_id,grant_id,key_hash,created_at_ms)
+                        VALUES ($1,$2,$3,$4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+                        ON CONFLICT DO NOTHING"#),
+            &[&node_id,&workspace_id,&grant_id,&key_hash],
         ).await.map_err(PgError::database)?;
         if inserted != 1 {
             return deny_enrollment(tx).await;
         }
-        tx.execute(&format!("UPDATE \"{schema}\".enterprise_node_join_grants SET used_nodes=used_nodes+1 WHERE grant_id=$1"), &[&grant_id]).await.map_err(PgError::database)?;
         tx.commit().await.map_err(PgError::database)?;
         Ok(Some(NodeAccess {
             workspace_id,
@@ -109,7 +102,7 @@ impl PgPool {
         }))
     }
 
-    /// Recheck current persisted authority on every RPC. Grant expiry only gates enrollment.
+    /// Recheck current persisted authority on every RPC. Disabling a grant does not revoke existing nodes.
     pub async fn authorize_node(
         &self,
         node_id: &str,

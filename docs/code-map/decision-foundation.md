@@ -173,6 +173,10 @@ loads owned scope state before admission and CAS-writes after completed capture.
 It fences epochs/deletions, bounds process-local coordination and keeps network
 waits outside the state lock. [Real Redis protocol scenarios](../../crates/gateway/src/agent_turn_history/shared/protocol_tests.rs)
 cover lost acknowledgements, conflict, expiry and operation-window overflow.
+The [request lifecycle](../../crates/gateway/src/core_runtime.rs) confirms the
+terminal body write before recording downstream completion. The shared history
+commit and [continuation checks](../gateway-enterprise-state.md#session-continuity-and-deletion-completion)
+are separate from the client's receipt or use of a tool.
 Both Gateway crates use [Cloudflare Pingora](https://github.com/cloudflare/pingora/commit/0046038bd402bc82912da862dadf9a479f31e9f1)
 directly. The [downstream adapter](../../crates/gateway-core/src/transport/pingora/server.rs)
 uses Pingora’s response writes without inspecting HTTP/2 stream IDs. Keep both

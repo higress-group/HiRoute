@@ -86,11 +86,10 @@ fn real_node_enrollment_to_configuration_and_revocation() {
     fs::write(&config.node_ca_key_file, signing_key.serialize_pem()).unwrap();
     let addr = management.start_gateway_sync(config, key).unwrap();
     let console = crate::console::node_access_console(&management._runtime);
-    let (status, issued) = console(
-        "join-tokens/create",
-        json!({"workspace_id":ws.as_str(),"ttl_seconds":300,"max_nodes":1}),
-    );
+    let (status, issued) = console("join-tokens/create", json!({"workspace_id":ws.as_str()}));
     assert_eq!(status, 200);
+    assert_eq!(issued["grant"].as_object().unwrap().len(), 3);
+    assert_eq!(issued["grant"]["revoked"], false);
     let token = issued["token"].as_str().unwrap();
     fs::write(dir.join("join.token"), token).unwrap();
     let node = ManagementChannel::new(

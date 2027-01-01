@@ -39,7 +39,7 @@ Local Control 和已配置的控制台监听。进程在前台运行，Unix 下�
 `--management-sync-config /absolute/path/sync.json`。服务端 TLS、独立节点签发 CA、外部保护根及有效期策略
 均需显式配置，详见[管理端 Gateway 同步](management-gateway-sync.md)。该监听同时接收 Direct 用量批次，
 只在 PostgreSQL 提交对应事务后返回 ACK。
-Gateway 先用限定工作区、有效期和名额的接入令牌注册，随后在同一 TLS 端口用各自的客户端证书调用业务 RPC。此流程不需要 Kubernetes API、ServiceAccount Token 或 Pod 参数。固定主机使用独占的 `--node-identity-dir` 保存私钥和证书，凭有效的已保存身份重连时不再消耗注册名额。撤销或过期后需明确重新授权，不能用旧接入令牌静默恢复。可复用[独立 CA 与原生进程启动示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)。
+Gateway 先用限定工作区的接入令牌注册，随后在同一 TLS 端口用各自的客户端证书调用业务 RPC。此流程不需要 Kubernetes API、ServiceAccount Token 或 Pod 参数。固定主机使用独占的 `--node-identity-dir` 保存私钥和证书，凭有效的已保存身份重连时沿用原节点密钥和证书。接入令牌可在该工作区长期复用，直到手动禁用或网关归档。撤销或过期后需明确重新授权，不能用旧接入令牌静默恢复。可复用[独立 CA 与原生进程启动示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)。
 
 PG 会话、费用和质量查询需先由迁移身份安装 T95 查询 schema，并在 SyncConfig 参数之外添加
 `--management-observation-key-file /absolute/path/observation-cursor.key`。该挂载是独立、非零的

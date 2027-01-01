@@ -1,7 +1,7 @@
 syntax = "proto3";
 package hiroute.control.v1;
 
-// Enroll uses server-authenticated TLS and a bounded join grant. Renew and
+// Enroll uses server-authenticated TLS and a reusable join grant. Renew and
 // every business RPC require a verified client certificate and an active node.
 service NodeEnrollment {
   rpc Enroll(EnrollNodeRequest) returns (NodeCertificate);

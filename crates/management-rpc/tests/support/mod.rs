@@ -239,7 +239,7 @@ impl Harness {
         });
         let node_key = KeyPair::generate().unwrap();
         let (_, secret) = directory
-            .create_join_token(&WorkspaceId::parse(workspace.to_owned()).unwrap(), 60, 8)
+            .create_join_token(&WorkspaceId::parse(workspace.to_owned()).unwrap())
             .unwrap();
         let channel = Self::channel_at(address, &ca_pem, None).await.unwrap();
         let reply = NodeEnrollmentClient::new(channel)

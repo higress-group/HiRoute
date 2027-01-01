@@ -145,10 +145,34 @@ pub(crate) async fn require<C: GenericClient + Sync>(db: &C, schema: &str) -> Re
         .map_err(PgError::database)?
         .try_get(0)
         .map_err(|_| PgError::Schema)?;
-    if count != TABLES.len() as i64 {
+    if count != TABLES.len() as i64 || has_legacy_grant_limits(db, schema).await? {
         return Err(PgError::Schema);
     }
     Ok(())
+}
+
+// Only the complete layout shipped in 228c54025 is eligible for conversion.
+// Reject partially removed or nullable limits instead of granting access by accident.
+async fn has_legacy_grant_limits<C: GenericClient + Sync>(
+    db: &C,
+    schema: &str,
+) -> Result<bool, PgError> {
+    let columns = db
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE attnotnull AND
+          ((attname='expires_at_ms' AND atttypid='bigint'::regtype) OR
+           (attname IN ('max_nodes','used_nodes') AND atttypid='integer'::regtype)))
+         FROM pg_attribute WHERE attrelid=to_regclass($1) AND NOT attisdropped
+         AND attname IN ('expires_at_ms','max_nodes','used_nodes')",
+            &[&format!("{schema}.enterprise_node_join_grants")],
+        )
+        .await
+        .map_err(PgError::database)?;
+    match (columns.get::<_, i64>(0), columns.get::<_, i64>(1)) {
+        (0, 0) => Ok(false),
+        (3, 3) => Ok(true),
+        _ => Err(PgError::Schema),
+    }
 }
 
 pub(crate) async fn install_in(
@@ -160,6 +184,18 @@ pub(crate) async fn install_in(
     tx.batch_execute(&include_str!("schema.sql").replace("{schema}", &quoted))
         .await
         .map_err(PgError::database)?;
+    if has_legacy_grant_limits(tx, schema).await? {
+        // The migration transaction owns the table before sampling a single cutoff.
+        // Preserve the original token hashes, IDs and all registered node identities.
+        tx.batch_execute(&format!(
+            "LOCK TABLE {quoted}.enterprise_node_join_grants IN ACCESS EXCLUSIVE MODE;
+             WITH cutoff AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms)
+             UPDATE {quoted}.enterprise_node_join_grants g SET revoked=true FROM cutoff
+             WHERE NOT g.revoked AND (g.expires_at_ms <= cutoff.ms OR g.used_nodes >= g.max_nodes);
+             ALTER TABLE {quoted}.enterprise_node_join_grants
+                 DROP COLUMN expires_at_ms, DROP COLUMN used_nodes, DROP COLUMN max_nodes;"
+        )).await.map_err(PgError::database)?;
+    }
     // Preserve historical SA rows while retiring their runtime authority.
     if tx
         .query_one(

@@ -25,7 +25,7 @@ fn hash(token: &str) -> Vec<u8> {
 
 #[test]
 #[ignore = "requires an exclusive owned PostgreSQL fixture"]
-fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
+fn real_pg_workspace_node_join_reuse_revoke_and_archive() {
     let fixture = directory_fixture();
     let ws = common::workspace();
     let other = common::workspace();
@@ -40,19 +40,11 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
         created
     );
     directory.create_workspace(&other, "Other", 3).unwrap();
-    for (ttl, maximum) in [(59, 1), (86401, 1), (60, 0), (60, 1001)] {
-        assert_eq!(
-            directory
-                .create_join_token(&ws, ttl, maximum)
-                .unwrap_err()
-                .code,
-            PortErrorCode::InvalidData
-        );
-    }
-    let (grant, secret) = directory.create_join_token(&ws, 60, 1).unwrap();
-    assert_eq!(grant.expires_at_ms - grant.created_at_ms, 60_000);
-    assert_eq!(grant.max_nodes, 1);
-    assert_eq!(grant.used_nodes, 0);
+    let (grant, secret) = directory.create_join_token(&ws).unwrap();
+    assert_eq!(
+        serde_json::to_value(&grant).unwrap(),
+        json!({"grantId": grant.grant_id, "createdAtMs": grant.created_at_ms, "revoked": false})
+    );
     let digest = hash(&secret);
     assert!(digest != secret.as_bytes());
     let (id, bytes) = key(ws.as_str());
@@ -97,7 +89,7 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
             pool.enroll_node(&digest, &second_key, &second_id, None)
                 .await
                 .unwrap()
-                .is_none()
+                .is_some()
         );
     });
     let overview = directory.list_cluster_overview().unwrap();
@@ -105,9 +97,14 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
         .iter()
         .find(|entry| entry.workspace_id == ws.as_str())
         .unwrap();
-    assert_eq!(entry.nodes.len(), 1);
-    assert_eq!(entry.nodes[0].node_id, id);
-    assert_eq!(entry.grants[0].used_nodes, 1);
+    assert_eq!(entry.nodes.len(), 2);
+    assert!(entry.nodes.iter().any(|node| node.node_id == id));
+    assert!(
+        entry
+            .nodes
+            .iter()
+            .all(|node| node.grant_id == grant.grant_id)
+    );
     assert!(!serde_json::to_string(entry).unwrap().contains(&secret));
     assert_eq!(
         directory.revoke_node(&other, &id).unwrap_err().code,
@@ -136,7 +133,7 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
     });
     directory.revoke_node(&ws, &id).unwrap();
     directory.revoke_node(&ws, &id).unwrap();
-    let (_, retry) = directory.create_join_token(&ws, 60, 1).unwrap();
+    let (_, retry) = directory.create_join_token(&ws).unwrap();
     runtime.block_on(async {
         assert!(pool.authorize_node(&id, &bytes).await.unwrap().is_none());
         assert!(
@@ -146,33 +143,25 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
                 .is_none()
         );
     });
-    let (expires, expired) = directory.create_join_token(&other, 60, 1).unwrap();
-    let (other_id, other_key) = key(&format!("{}-node-before-expiry", other.as_str()));
+    let (permanent, reusable) = directory.create_join_token(&other).unwrap();
+    // Age the grant beyond any former TTL without changing the host clock.
+    fixture.operator_sql(&format!(
+        "UPDATE hiroute.enterprise_node_join_grants SET created_at_ms=1 WHERE grant_id='{}';",
+        permanent.grant_id
+    ));
+    let (other_id, other_key) = key(&format!("{other}-own-node"));
     runtime.block_on(async {
+        // Reusing a grant cannot move another gateway's registered key.
+        let (previous_id, previous_key) = key(other.as_str());
         assert!(
-            pool.enroll_node(&hash(&expired), &other_key, &other_id, None)
-                .await
-                .unwrap()
-                .is_some()
-        );
-    });
-    fixture.operator_sql(&format!("UPDATE hiroute.enterprise_node_join_grants SET created_at_ms=1,expires_at_ms=2 WHERE grant_id='{}';",expires.grant_id));
-    runtime.block_on(async {
-        let (new_id, new_key) = key(&format!("{}-expired-unknown-node", other.as_str()));
-        assert!(
-            pool.enroll_node(&hash(&expired), &new_key, &new_id, None)
+            pool.enroll_node(&hash(&reusable), &previous_key, &previous_id, None)
                 .await
                 .unwrap()
                 .is_none()
         );
+
         assert!(
-            pool.enroll_node(&hash(&expired), &other_key, &other_id, None)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            pool.authorize_node(&other_id, &other_key)
+            pool.enroll_node(&hash(&reusable), &other_key, &other_id, None)
                 .await
                 .unwrap()
                 .is_some()
@@ -190,9 +179,31 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
                 .is_some()
         );
     });
+    runtime.block_on(async {
+        let token_hash = hash(&reusable);
+        // The previous maximum was 1,000 registrations per grant.
+        for n in 0..1_001 {
+            let (node_id, public_key) = key(&format!("{other}-{n}"));
+            assert!(
+                pool.enroll_node(&token_hash, &public_key, &node_id, None)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    });
+    let directory = PgWorkspaceDirectory::new(fixture.repository(other.clone()));
+    let scope = directory
+        .list_cluster_overview()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.workspace_id == other.as_str())
+        .unwrap();
+    assert_eq!(scope.nodes.len(), 1_002);
+    assert_eq!(scope.grants.len(), 1);
     directory.archive_workspace(&other, 4).unwrap();
     assert_eq!(
-        directory.create_join_token(&other, 60, 1).unwrap_err().code,
+        directory.create_join_token(&other).unwrap_err().code,
         PortErrorCode::Conflict
     );
     assert_eq!(
@@ -211,7 +222,7 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
                 .is_none()
         );
         assert!(
-            pool.enroll_node(&hash(&expired), &other_key, &other_id, None)
+            pool.enroll_node(&hash(&reusable), &other_key, &other_id, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -229,12 +240,12 @@ fn real_pg_workspace_node_join_replay_revoke_expiry_and_archive() {
 
 #[test]
 #[ignore = "requires an exclusive owned PostgreSQL fixture"]
-fn real_pg_workspace_node_join_concurrency_preserves_capacity_and_replay() {
+fn real_pg_workspace_node_join_concurrency_allows_distinct_keys_and_replay() {
     let fixture = directory_fixture();
     let ws = common::workspace();
     let directory = PgWorkspaceDirectory::new(fixture.repository(ws.clone()));
     directory.create_workspace(&ws, "Concurrent", 1).unwrap();
-    let (_, secret) = directory.create_join_token(&ws, 60, 1).unwrap();
+    let (_, secret) = directory.create_join_token(&ws).unwrap();
     let barrier = Arc::new(Barrier::new(2));
     let handles = ["left", "right"].map(|name| {
         let config = fixture.config("runtime");
@@ -255,11 +266,7 @@ fn real_pg_workspace_node_join_concurrency_preserves_capacity_and_replay() {
         })
     });
     let outcomes = handles.map(|handle| handle.join().unwrap());
-    assert_eq!(
-        outcomes.iter().filter(|outcome| outcome.is_some()).count(),
-        1
-    );
-    let (_, secret) = directory.create_join_token(&ws, 60, 1).unwrap();
+    assert!(outcomes.iter().all(Option::is_some));
     let barrier = Arc::new(Barrier::new(2));
     let handles = [0, 1].map(|_| {
         let config = fixture.config("runtime");
@@ -291,8 +298,8 @@ fn real_pg_workspace_node_join_concurrency_preserves_capacity_and_replay() {
         .into_iter()
         .find(|entry| entry.workspace_id == ws.as_str())
         .unwrap();
-    assert_eq!(entry.nodes.len(), 2);
-    assert!(entry.grants.iter().all(|grant| grant.used_nodes == 1));
+    assert_eq!(entry.nodes.len(), 3);
+    assert_eq!(entry.grants.len(), 1);
 }
 
 #[test]
@@ -302,7 +309,7 @@ fn real_pg_workspace_node_join_archive_serializes_with_enrollment() {
     let ws = common::workspace();
     let directory = PgWorkspaceDirectory::new(fixture.repository(ws.clone()));
     directory.create_workspace(&ws, "Archive race", 1).unwrap();
-    let (_, secret) = directory.create_join_token(&ws, 60, 1).unwrap();
+    let (_, secret) = directory.create_join_token(&ws).unwrap();
     let barrier = Arc::new(Barrier::new(2));
     let archive_barrier = Arc::clone(&barrier);
     let archive_directory = directory.clone();

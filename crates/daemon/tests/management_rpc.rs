@@ -223,7 +223,7 @@ async fn real_management_process_auth_rotation_and_shutdown() {
     directory
         .ensure_default_workspace(&ws, "process", 1)
         .unwrap();
-    let (grant, token) = directory.create_join_token(&ws, 600, 1).unwrap();
+    let (grant, token) = directory.create_join_token(&ws).unwrap();
     let roots = root_path.join("server.pem");
     let credential = root_path.join("join.token");
     std::fs::write(&roots, first.pem()).unwrap();

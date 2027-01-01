@@ -47,11 +47,12 @@ To enable the optional internal SyncConfig listener, prepare `bootstrap-gateway-
 `--management-sync-config /absolute/path/sync.json`. Its explicit server TLS, dedicated node-signing CA, protected
 root and lease-policy inputs are described in [management Gateway synchronization](management-gateway-sync.md).
 The listener also receives Direct usage batches and acknowledges them only after PostgreSQL commits.
-Gateway nodes first enroll with a scoped, expiring join credential and then use
+Gateway nodes first enroll with a workspace-scoped join credential and then use
 individual client certificates for business RPCs on the same TLS port. No Kubernetes
 API, ServiceAccount token or Pod fields are required. A fixed host preserves its
 private key and certificate in an exclusive `--node-identity-dir`; a valid saved
-identity reconnects without consuming another registration slot. Revoked or expired
+identity reconnects using its saved key and certificate. The join credential remains
+reusable for this workspace until manually disabled or gateway archival. Revoked or expired
 identity requires explicit recovery and cannot silently re-enroll with the old join
 credential. See the [dedicated CA and native startup example](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca).
 

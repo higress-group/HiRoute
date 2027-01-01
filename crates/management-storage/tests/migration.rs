@@ -4,6 +4,8 @@
 
 #[path = "migration/common.rs"]
 mod common;
+#[path = "migration/join_grants.rs"]
+mod join_grants;
 #[path = "migration/legacy_registration.rs"]
 mod legacy_registration;
 

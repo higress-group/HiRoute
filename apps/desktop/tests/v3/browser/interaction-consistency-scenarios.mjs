@@ -400,7 +400,7 @@ export const interactionConsistencyScenarios = [
           const result = { ...row, nodeId: 'node-' + i + '-' + index }; delete result.pod; return result;
         }), truncated: false, testGatewayOriginConfigured: !i,
         nodes: [{ nodeId: 'node-' + i + '-0', grantId: 'grant-' + i, createdAtMs: now - 1000, revoked: false }],
-        grants: [{ grantId: 'grant-' + i, createdAtMs: now - 1000, expiresAtMs: now + 3600000, maxNodes: 2, usedNodes: 1, revoked: false }],
+        grants: [{ grantId: 'grant-' + i, createdAtMs: now - 1000, revoked: false }],
       }));
       let fail = true;
       c.handlers.cluster_workspaces_read = () => {
@@ -442,16 +442,14 @@ export const interactionConsistencyScenarios = [
       assert(document.documentElement.scrollWidth <= innerWidth + 1, 'Gateway exceeds viewport');
       all('.gateway-cluster button').find(button => button.textContent === (zh ? '接入管理' : 'Access management')).click();
       await until(() => all('.cluster-access-form').length, 'Open access management');
-      const fields = all('.cluster-access-form input');
-      setTestInput(fields[0], '59');
-      await until(() => all('.cluster-access-form .btn-primary')[0].disabled, 'Short TTL was accepted');
-      setTestInput(fields[0], '180'); setTestInput(fields[1], '2');
-      await until(() => !all('.cluster-access-form .btn-primary')[0].disabled, 'Valid access limits rejected');
+      assert(!all('.cluster-access-form input').length, 'Join credentials still ask for registration limits');
+      assert(all('.cluster-access-dialog')[0].textContent.includes(zh ? '长期有效' : 'valid until disabled'), 'Join credential lifetime is unclear');
+      assert(all('.cluster-access-dialog')[0].textContent.includes('QA'), 'Gateway ownership is missing');
       let release;
       const secret = 'fixture-join-secret-' + language;
       c.handlers.cluster_join_token_create = payload => new Promise(resolve => {
         release = () => {
-          const grant = { grantId: 'issued-' + language, createdAtMs: now, expiresAtMs: now + payload.ttl_seconds * 1000, maxNodes: payload.max_nodes, usedNodes: 0, revoked: false };
+          const grant = { grantId: 'issued-' + language, createdAtMs: now, revoked: false };
           workspaces[1].grants.push(grant); resolve({ grant, token: secret });
         };
       });
@@ -459,7 +457,7 @@ export const interactionConsistencyScenarios = [
       await until(() => !!release, 'Credential creation not sent');
       assert(all('.cluster-access-form .btn-primary')[0].disabled, 'Credential issue permits duplicate submits');
       const issues = c.commands.filter(item => item.command === 'cluster_join_token_create');
-      assert(issues.length === 1 && issues[0].payload.workspace_id === 'team/qa' && issues[0].payload.ttl_seconds === 180 && issues[0].payload.max_nodes === 2, 'Wrong gateway or join limits');
+      assert(issues.length === 1 && JSON.stringify(issues[0].payload) === JSON.stringify({ workspace_id: 'team/qa' }), 'Join creation must contain only gateway ownership');
       release();
       await until(() => all('.cluster-issued-credential textarea')[0]?.value === secret, 'Issued credential not displayed');
       const copy = navigator.clipboard.writeText;

@@ -405,7 +405,7 @@ owns actual source-default save/reopen and publication-option effects.
 
 
 The management cluster scenario `desktop.interactions.cluster-workspaces` covers
-creating a gateway, issuing join credentials with lifetime and node allowances,
+creating a gateway, issuing join credentials that stay valid until disabled,
 copying the one-time secret and clearing it when the dialog closes. It checks
 that credential disablement leaves registered nodes active, node revocation is
 scoped to the selected gateway, failures can be retried, and archived gateways

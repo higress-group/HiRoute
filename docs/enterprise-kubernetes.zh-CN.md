@@ -4,6 +4,79 @@
 
 已有 kind 集群可参考[本机启动命令](#本机-kind-启动命令)，其他已有部署见[查看运行状态](#查看运行状态)。首次部署依次执行下面各节；集群对象、容器命令、参数、挂载和端口均由 [Helm Chart 模板](../deploy/helm/hiroute/templates/) 唯一定义。
 
+## 集群架构与数据流
+
+**扩容 Gateway 可以增加同时处理模型请求的能力。能否及时入账，还取决于 Management 和 PostgreSQL。**
+默认拓扑是一个 Management、两个 Gateway。模型请求直接经过 Gateway 到达供应商，配置同步与用量上报分别通过管理端的 gRPC 接口完成。
+
+```mermaid
+flowchart LR
+    client["模型客户端"] --> svc["Gateway Service · 8317"]
+    svc --> a["Gateway A"]
+    svc --> b["Gateway B"]
+    a & b --> provider["模型供应商"]
+    a & b <-->|"会话、冷却、额度"| redis[("TLS Redis")]
+    a & b -->|"节点注册 / mTLS · 7443"| mgr["Management"]
+    admin["管理员"] -->|"Console / CLI"| mgr
+    mgr --> pg[("PostgreSQL")]
+    mgr -.->|"按配置执行共享删除、额度维护"| redis
+    collector["可选 Prometheus"] -.->|"逐 Pod 抓取 9317"| a & b
+```
+
+| 组件 | 负责什么 | 重启或中断的影响 |
+| --- | --- | --- |
+| Gateway | 鉴权、路由、协议转换、流式响应、用量入队 | 新进程须重新获取完整快照。临时卷仅承载临时工作数据，不能恢复待上报用量。 |
+| Management | 发布配置、验证工作负载、接收观测、提供管理查询 | 默认单副本，更新使用 Recreate。中断期间配置不能续约，用量可能积压。 |
+| PostgreSQL | 保存配置版本、同步确认、用量事实、账务和查询投影 | 提交后才有持久回执。数据库不可用时，Gateway 可在原快照剩余有效期内继续处理符合条件的请求。 |
+| Redis | 跨副本协调上下文、Agent 历史、推理来源、冷却探测和受限 Key 的预占 | 不能证明连续性时标记缺口。无法预占额度的受限 Key 停止新调用。 |
+
+Gateway 不持有 PG 凭据，也不需要独立 PVC。Helm 支持随包或外接 PG，Redis 由部署方提供。
+两个 Gateway 副本不能保证管理端、PG 或 Redis 自动故障转移。验收时还要核对实际节点分布。
+
+### 配置更新期间的请求
+
+1. **同步。** Gateway 用限定工作区的接入令牌注册，独立生成节点私钥并取得客户端证书；之后通过 mTLS 同步配置。Management 核对节点归属、授权代次、撤销状态和进程代次，Pod 信息不参与授权。正常同步周期默认为 5 秒，包含同步耗时。Chart 配置的提前刷新窗口为 30 秒。
+   未变更的快照也要读取 PG 当前状态，
+   只有已验证的版本、元数据和有效期均匹配才可复用校验结果。发布端为 64 MiB 的响应上限预留元数据空间。
+2. **执行。** 请求在 A 上准入时固定 V1 的路由、模型、凭据和价格。发布 V2 后，已发出的 V1 流可以完成。
+   若还要重试或换供应商，每次发送都用 V1 重新校验；不能借用 V2 的新凭据。
+3. **返回。** 普通调用已经成功时，若 Redis 短暂断连或恢复，只有能证明健康共享版本与未修改的本地副本对应，
+   才能跨这次切换确认结果。冷启动默认值不能提供证明。版本变化、禁用、冷却及探测租约仍严格检查。
+   看到 503 不能推断供应商没有执行；重发模型请求前先核对调用和用量。
+4. **接续。** 下一轮到达 B 时，B 核对共享身份、历史版本、删除屏障和本轮输入。
+   若 A 尚未写入可验证的历史，B 不能凭相似前缀接续，也不会为了补历史而重放上游请求。
+
+### Redis 故障与额度维护
+
+Redis 中的上下文、Agent 历史和推理来源用于接续请求，模型与凭据的冷却状态决定目标能否使用。
+受限 Key 还要按额度周期预占。发送结果不确定时保留占额并等待对账，不按零费用释放。
+
+Management 配置 `budget_redis` 后才启动[过期额度清理](management-postgres.md#prune-retired-key-reservations)。
+默认 Chart 不提供该连接。`redis.deletion` 只配置共享会话删除，不能代替预算连接。
+清理要求周期已过期且记录处于 settled 或 released 满 7 天，未解决的 sent、unknown 继续保留。
+成功后 24 小时再次执行，失败或部分完成后 15 分钟重试。部署时需另外验证实际 Redis 权限。
+
+### 如何判断请求是否已入账
+
+企业 Gateway 只走 Direct。三类事件先进入各自的有界队列，再进入进程内投递缓冲。
+投递缓冲的内存记账上限为每进程 32 MiB，最多保留 4,096 批，单批最多 32 条或 256 KiB。容量耗尽可能丢弃并计数。
+进程没有本地用量 WAL，崩溃时无法准确统计尚未被观测的尾部损失。
+
+Management 在同一 PG 事务内校验身份、写入事件并更新投影。不同请求可以并行准备，公共投影仍按顺序发布。
+事务提交后丢失 ACK，原进程可以用相同批次和事件 ID 重试；这不会再次调用供应商。
+可选的会话正文和上游报文采集另走独立接口，两者默认关闭。
+
+| 需要确认的事实 | 验收方法 |
+| --- | --- |
+| 流量能否切换 | 分别核对 Pod UID、就绪状态和 Service 的 EndpointSlice，再确认各活跃进程近期上报的目标版本、确认版本和摘要。旧实例记录不能计为在线副本。 |
+| 会话能否跨副本 | 明确指定 A 处理首轮、B 处理次轮，分别测试可验证前序和证据缺失两种情况。 |
+| 是否完整入账 | 对齐供应商调用、请求 ID、事件 ID、PG 回执、Token 和价格。未知价格单列，不能按零费用计算。 |
+| 能否持续跟上 | 同时记录 HTTP 成功率与 P95、每秒新增回执、停压时积压和补齐时间，并观察每个副本的重试、拒收、丢弃。队列归零不能证明没有丢账。 |
+| 删除是否完成 | 分开核对 PG 擦除、Redis 屏障与共享清理、各副本本地镜像的清除或实际过期。仅失联不能证明已清除。 |
+
+详见[同步与身份](management-gateway-sync.md)、[共享状态](gateway-redis.md)、
+[用量交付](gateway-enterprise-state.md)、[PG 事务](management-postgres.md#tier-1-observation-batches)和[会话删除](management-session-deletion.md)。
+
 ## 准备环境
 
 在有 Helm、支持 `wait --for=create` 的 `kubectl`、Bash、OpenSSL 和 Python 3 的终端，从**包含本页和部署清单的提交**运行。准备以下输入：
@@ -37,7 +110,7 @@ kubectl --context "$KUBE_CONTEXT" create namespace "$NS"
 | `pg-ca.pem`、`pg-migration.password`、`pg-runtime.password` | PG 管理员。迁移密码仅供初始化 Job 使用 |
 | `rpc-ca.pem`、`tls.crt`、`tls.key` | 平台证书服务。Gateway 挂载服务端 CA，管理端挂载服务证书链与叶证书私钥 |
 | `node-ca.pem`、`node-ca.key` | 独立节点签发 CA，证书具有 CA 约束及 `keyCertSign`，只挂载给 Management；[准备示例](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca) |
-| `gateway-join.token` | Management 就绪后从该网关的「接入管理」签发，具有有效期和注册名额；只作为该网关的注册凭据 |
+| `gateway-join.token` | Management 就绪后从该网关的「接入管理」签发，可长期复用直到手动禁用或网关归档；只作为该网关的注册凭据 |
 | `redis-ca.pem`、`redis-gateway.password` | Redis 管理员。Gateway 验证 Redis 主机名并使用指定 ACL 用户 |
 | `protection.key`、`cursor.key` | 两份独立、非零的 32 字节原始二进制密钥；分别保护管理端材料和观测游标，随管理备份保管 |
 | `redis-content.key` | 独立的 32 字节 AES-256-GCM 密钥，编码为 64 个十六进制字符，可带一个末尾换行；所有 Gateway 使用相同文件，保护 Redis 共享 AgentHistory 内容 |
@@ -177,7 +250,7 @@ k exec deployment/hiroute-management -c management -- sh -ec \
 
 收据列出获授权的模型别名。员工密钥保存在管理卷的私有文件中，通过组织的凭据交付渠道提供给获授权调用者。首次签发结果不确定时，保留同一文件、授权 ID 及原版本参数再核对结果。
 
-在该网关的「接入管理」签发短期接入令牌，通过私有文件保存为 `$INPUTS/gateway-join.token`。注册名额须覆盖当前副本、后续 `serving` 标签滚动和预留重建次数。先创建 Secret，再以 `gateway` 阶段启动 Gateway。此时 Service 选择器保持关闭，先确认没有业务端点。每个新 Pod 独立生成私钥并用挂载的 `--join-token-file` 注册；`--sync-workspace` 只校验返回归属。两个副本使用 Deployment，配置快照和待投递用量驻内存。完整参数见 [gateway.yaml](../deploy/helm/hiroute/templates/gateway.yaml)。
+在该网关的「接入管理」签发限定该工作区的接入令牌，通过私有文件保存为 `$INPUTS/gateway-join.token`。同一份已启用的令牌可供该组副本长期复用，直到手动禁用或网关归档。先创建 Secret，再以 `gateway` 阶段启动 Gateway。此时 Service 选择器保持关闭，先确认没有业务端点。每个新 Pod 独立生成私钥并用挂载的 `--join-token-file` 注册；`--sync-workspace` 只校验返回归属。两个副本使用 Deployment，配置快照和待投递用量驻内存。完整参数见 [gateway.yaml](../deploy/helm/hiroute/templates/gateway.yaml)。
 
 ```bash
 k create secret generic hiroute-gateway-enrollment --from-file="join.token=$INPUTS/gateway-join.token"
@@ -268,7 +341,7 @@ for pod in $(k get pods -l app.kubernetes.io/name=hiroute-gateway -o jsonpath='{
 done
 ```
 
-预期管理端 `1/1`、Gateway `2/2`，两个 readiness 响应均为 HTTP 200，发布版本与摘要与管理员实际发布相符，Redis 状态为 `healthy`。新进程取得首份有效快照前返回 503。若长时间没有就绪，先查 `k get jobs` 和对应的引导日志（本例为 `k logs job/hiroute-bootstrap-r1`）、`k logs deployment/hiroute-management -c management` 和 `k logs deployment/hiroute-gateway -c gateway`，对照 PG 证书名、RPC 服务端 CA、节点签发 CA、注册令牌的剩余名额及有效期、节点撤销状态、Plan 发布和当前节点／进程身份。
+预期管理端 `1/1`、Gateway `2/2`，两个 readiness 响应均为 HTTP 200，发布版本与摘要与管理员实际发布相符，Redis 状态为 `healthy`。新进程取得首份有效快照前返回 503。若长时间没有就绪，先查 `k get jobs` 和对应的引导日志（本例为 `k logs job/hiroute-bootstrap-r1`）、`k logs deployment/hiroute-management -c management` 和 `k logs deployment/hiroute-gateway -c gateway`，对照 PG 证书名、RPC 服务端 CA、节点签发 CA、接入令牌是否已禁用、工作区是否已归档、节点撤销状态、Plan 发布和当前节点／进程身份。
 
 需要从本机访问模型接口时，可转发 Gateway Service：
 
@@ -287,7 +360,7 @@ k rollout restart deployment/hiroute-management
 k rollout status deployment/hiroute-management --timeout=3m
 ```
 
-Gateway 使用 Deployment 滚动更新。先确认另一副本可用及待投递缓冲已排空，再更新匹配镜像并等待 rollout 完成。终止过程会拒绝新请求、排尽已接收请求并在有限窗口内提交用量；超时尾部会丢弃并计数。滚动前确认接入 Secret 中的令牌仍有效且名额充足。新 Pod 使用接入令牌注册，凭各自客户端证书安装完整配置后才就绪。只更新同名 Secret 不主动重建 Pod；轮换及按组重建见 [接入令牌容量与轮换](enterprise-helm.zh-CN.md#接入令牌容量与轮换)。
+Gateway 使用 Deployment 滚动更新。先确认另一副本可用及待投递缓冲已排空，再更新匹配镜像并等待 rollout 完成。终止过程会拒绝新请求、排尽已接收请求并在有限窗口内提交用量；超时尾部会丢弃并计数。滚动前确认接入 Secret 中的令牌已启用且工作区未归档。新 Pod 使用接入令牌注册，凭各自客户端证书安装完整配置后才就绪。只更新同名 Secret 不主动重建 Pod；轮换及按组重建见 [接入令牌与轮换](enterprise-helm.zh-CN.md#接入令牌与轮换)。
 
 ### 本机 kind 启动命令
 
@@ -318,4 +391,4 @@ kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT" -n "$NS" \
 仅在已确认的原节点容器存在且停止时启动这些容器，再核对两个 Gateway 的快照与投递指标。
 节点本地卷的跨节点迁移取决于实际 StorageClass。
 
-若 VM 重启导致 Gateway 进程重建，先核对接入令牌有效期和注册名额、节点身份、完整配置同步与实际 Pod／进程代次。未确认的内存用量不能恢复；按供应商与 PostgreSQL 证据对账。
+若 VM 重启导致 Gateway 进程重建，先核对接入令牌启用状态、工作区状态、节点身份、完整配置同步与实际 Pod／进程代次。未确认的内存用量不能恢复；按供应商与 PostgreSQL 证据对账。

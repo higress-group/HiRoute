@@ -8,9 +8,6 @@ use std::collections::BTreeMap;
 pub struct JoinGrant {
     pub grant_id: String,
     pub created_at_ms: u64,
-    pub expires_at_ms: u64,
-    pub max_nodes: u32,
-    pub used_nodes: u32,
     pub revoked: bool,
 }
 
@@ -18,26 +15,13 @@ fn grant_row(row: &Row) -> PortResult<JoinGrant> {
     Ok(JoinGrant {
         grant_id: row.try_get(0).map_err(db_error)?,
         created_at_ms: to_u64(row.try_get(1).map_err(db_error)?)?,
-        expires_at_ms: to_u64(row.try_get(2).map_err(db_error)?)?,
-        max_nodes: u32::try_from(row.try_get::<_, i32>(3).map_err(db_error)?)
-            .map_err(|_| corrupt("workspace_directory.grant.capacity"))?,
-        used_nodes: u32::try_from(row.try_get::<_, i32>(4).map_err(db_error)?)
-            .map_err(|_| corrupt("workspace_directory.grant.used"))?,
-        revoked: row.try_get(5).map_err(db_error)?,
+        revoked: row.try_get(2).map_err(db_error)?,
     })
 }
 
 impl PgWorkspaceDirectory {
     /// Return the join secret once. Only its SHA-256 digest is persisted.
-    pub fn create_join_token(
-        &self,
-        workspace: &WorkspaceId,
-        ttl_seconds: u32,
-        max_nodes: u32,
-    ) -> PortResult<(JoinGrant, String)> {
-        if !(60..=86400).contains(&ttl_seconds) || !(1..=1000).contains(&max_nodes) {
-            return Err(invalid("workspace_directory.grant.limits"));
-        }
+    pub fn create_join_token(&self, workspace: &WorkspaceId) -> PortResult<(JoinGrant, String)> {
         let mut entropy = zeroize::Zeroizing::new([0; 48]);
         getrandom::fill(entropy.as_mut())
             .map_err(|_| unavailable("workspace_directory.grant.entropy"))?;
@@ -46,9 +30,6 @@ impl PgWorkspaceDirectory {
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
         let schema = self.repository.schema().to_owned();
         let ws = workspace.to_string();
-        let ttl_ms = i64::from(ttl_seconds) * 1000;
-        let capacity =
-            i32::try_from(max_nodes).map_err(|_| invalid("workspace_directory.grant.limits"))?;
         let grant = self.repository.run(move |pool| async move {
             let mut client = pool.get().await.map_err(|_| unavailable("workspace_directory.pg.acquire"))?;
             let tx = client.transaction().await.map_err(db_error)?;
@@ -57,8 +38,11 @@ impl PgWorkspaceDirectory {
                 return Err(conflict("workspace_directory.archived"));
             }
             let row = tx.query_one(
-                &format!("INSERT INTO \"{schema}\".enterprise_node_join_grants(grant_id,workspace_id,token_hash,created_at_ms,expires_at_ms,max_nodes) SELECT $1,$2,$3,now_ms,now_ms+$4,$5 FROM (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) t RETURNING grant_id,created_at_ms,expires_at_ms,max_nodes,used_nodes,revoked"),
-                &[&grant_id,&ws,&token_hash,&ttl_ms,&capacity],
+                &format!(r#"INSERT INTO "{schema}".enterprise_node_join_grants
+                             (grant_id,workspace_id,token_hash,created_at_ms)
+                             VALUES ($1,$2,$3,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+                             RETURNING grant_id,created_at_ms,revoked"#),
+                &[&grant_id,&ws,&token_hash],
             ).await.map_err(db_error)?;
             let grant = grant_row(&row)?;
             tx.commit().await.map_err(db_error)?;
@@ -89,9 +73,9 @@ impl PgWorkspaceDirectory {
         let schema = self.repository.schema().to_owned();
         self.repository.run(move |pool| async move {
             let client = pool.get().await.map_err(|_| unavailable("workspace_directory.pg.acquire"))?;
-            let rows = client.query(&format!("SELECT grant_id,created_at_ms,expires_at_ms,max_nodes,used_nodes,revoked,workspace_id FROM \"{schema}\".enterprise_node_join_grants ORDER BY workspace_id,created_at_ms,grant_id"), &[]).await.map_err(db_error)?;
+            let rows = client.query(&format!("SELECT grant_id,created_at_ms,revoked,workspace_id FROM \"{schema}\".enterprise_node_join_grants ORDER BY workspace_id,created_at_ms,grant_id"), &[]).await.map_err(db_error)?;
             let mut result: BTreeMap<String, Vec<JoinGrant>> = BTreeMap::new();
-            for row in rows { result.entry(row.try_get(6).map_err(db_error)?).or_default().push(grant_row(&row)?); }
+            for row in rows { result.entry(row.try_get(3).map_err(db_error)?).or_default().push(grant_row(&row)?); }
             Ok(result)
         })
     }

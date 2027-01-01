@@ -776,24 +776,25 @@ Management assigns its workspace from the registration credential. Optional
 `--sync-workspace` checks this result and rejects a mismatch. All subsequent RPCs
 use the node certificate through mutual TLS. Registration credentials are never
 sent with business RPCs, and certificate renewal uses the existing authenticated
-node. Revoked or expired identities require a new operator authorization.
+node. Revoked or expired identities require explicit operator recovery.
 
 For a fixed host, `--node-identity-dir /var/lib/hiroute/node` keeps the node key,
 certificate and workspace in a private, exclusively locked directory. A restart
 reuses that identity and does not need the registration file while its certificate
 is valid. Each process obtains a fresh process epoch. Do not share this directory
 between replicas. With no identity directory the key stays in memory, so each
-new replica needs a registration slot from a currently valid join grant.
+new replica enrolls using an enabled join credential for its workspace. Join
+credentials remain reusable until manually disabled or the gateway is archived.
 
-In Kubernetes, mount the management server CA and a short-lived join token from
-ordinary Secrets. No Pod identity environment variables, projected ServiceAccount
+In Kubernetes, mount the management server CA and the workspace's reusable join
+token from ordinary Secrets. No Pod identity environment variables, projected ServiceAccount
 token or TokenReview permission is required. Each new Pod generates its own key.
-Provision enough grant slots for the planned replica count and rollout before
-starting the workloads. Deployment or autoscaling does not issue fresh join grants
-on its own.
+Replicas can use the same enabled workspace credential during rollout, replacement
+and autoscaling. Keep the credential private and rotate it when required; disabling
+it prevents further enrollment without revoking existing nodes.
 
-Every RPC checks the node identity and management CA path. A node certificate
-renews before expiry over its authenticated connection. Changing the CA bundle
+Every RPC checks the node identity and management CA path. Node certificates remain
+short-lived and renew before expiry over its authenticated connection. Changing the CA bundle
 retires the connection and requires a new TLS handshake. During root rotation,
 publish both roots first, switch the server leaf and verify a fresh connection,
 then remove the retired root.
@@ -889,7 +890,7 @@ Tier 1 用量由进程内有界缓冲区异步发送，管理端不可用或退�
 
 固定主机可配置 `--node-identity-dir` 保存私钥、证书和归属，身份有效时重启不需要
 注册文件。该目录采用私密权限、原子写入和独占锁，不得供多个副本共用。
-无状态副本各自生成身份，重建前需提供仍有效且有足够名额的接入凭据。
+无状态副本各自生成身份，可复用该工作区已启用的接入令牌完成重建和扩容，直到令牌被手动禁用或网关归档。接入令牌不替代短期节点证书，证书仍使用当前有效身份自动续期。
 Kubernetes 只需挂载普通 Secret，无需 Pod 环境变量、投射的 ServiceAccount Token
 或 TokenReview 权限。
 
@@ -929,7 +930,7 @@ Key 预算通过独立 `RequestSendCommit` 在连接完成后准备发送意图�
 显式 `e2e-test-control` 构建可将现有受 nonce 保护的端点装配到远程模式。
 企业命令以 base64 携带同一 Protobuf 响应，并提供可控快照时钟，用于真实 Gateway 进程验收。
 它走内存安装路径，只输出受限的版本元数据。[同步进程用例](tests/sync_config_process.rs) 在可监听主机上验证共用连接和凭据轮换；
-节点撤销和基于 PG 的注册名额需要接入真实管理进程复验。
+节点撤销、接入令牌禁用或网关归档后的拒绝需要接入真实管理进程复验。
 
 ## Representative capability tests
 

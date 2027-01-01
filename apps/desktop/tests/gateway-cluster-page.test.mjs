@@ -9,8 +9,6 @@ import {
   readClusterOverview,
   readClusterView,
   rejectionLabel,
-  validJoinLimits,
-  grantState,
   readJoinCredential,
   nodeIdentity,
   validWorkspaceId,
@@ -116,11 +114,9 @@ test('the console accepts complete observations and rejects malformed versions o
   }
 });
 
-test('gateway IDs and join limits reject invalid syntax and fractional or excessive limits', () => {
+test('gateway IDs reject invalid syntax', () => {
   for (const id of ['enterprise/main', 'dev', 'team_a/prod-1', 'a.b/c_d']) assert.equal(validWorkspaceId(id), true);
   for (const bad of ['', ' ', '/leading', 'trailing/', 'double//slash', 'bad space', 'a'.repeat(129)]) assert.equal(validWorkspaceId(bad), false);
-  for (const pair of [[60, 1], [86400, 1000], [3600, 5]]) assert.equal(validJoinLimits(...pair), true);
-  for (const pair of [[59, 1], [86401, 1], [60, 0], [60, 1001], [60.5, 1], [60, 1.1], [NaN, 1]]) assert.equal(validJoinLimits(...pair), false);
 });
 
 test('cluster overview parsing and summary aggregate active, archived and instance health', () => {
@@ -135,7 +131,7 @@ test('cluster overview parsing and summary aggregate active, archived and instan
         createdAtMs: 1000,
         updatedAtMs: 2000,
         nodes: [{ nodeId: 'node-a', grantId: 'grant-a', createdAtMs: 1500, revoked: false }],
-        grants: [{ grantId: 'grant-a', createdAtMs: 1000, expiresAtMs: 61000, maxNodes: 2, usedNodes: 1, revoked: false }],
+        grants: [{ grantId: 'grant-a', createdAtMs: 1000, revoked: false }],
         target: instances[0].target,
         instances,
         truncated: false,
@@ -181,8 +177,8 @@ test('cluster overview parsing and summary aggregate active, archived and instan
       { nodes: [{ ...raw.workspaces[0].nodes[0], createdAtMs: Number.MAX_SAFE_INTEGER }] },
       { createdAtMs: '1000' },
       { nodes: [raw.workspaces[0].nodes[0], raw.workspaces[0].nodes[0]] },
-      { grants: [{ ...raw.workspaces[0].grants[0], usedNodes: 3 }] },
-      { grants: [{ ...raw.workspaces[0].grants[0], expiresAtMs: 1 }] },
+      { grants: [{ ...raw.workspaces[0].grants[0], revoked: 'false' }] },
+      { grants: [{ ...raw.workspaces[0].grants[0], createdAtMs: '1000' }] },
       { grants: [{ ...raw.workspaces[0].grants[0], grantId: 9 }] },
       { grants: [raw.workspaces[0].grants[0], raw.workspaces[0].grants[0]] },
       { nodes: undefined }, { grants: undefined },
@@ -255,14 +251,11 @@ test('registered nodes remain distinct from recent contacts, and new node IDs su
   assert.throws(() => readClusterView({ instances: [{ ...native, nodeId: 4 }], truncated: false }), /RESPONSE_DATA_INVALID/);
 });
 
-test('join credential results validate secret data and show expiry, exhaustion and disablement separately', () => {
-  const grant = { grantId: 'grant-a', createdAtMs: 1000, expiresAtMs: 61000, maxNodes: 2, usedNodes: 1, revoked: false };
-  assert.equal(grantState(grant, 2000), 'available');
-  assert.equal(grantState(grant, 61000), 'expired');
-  assert.equal(grantState({ ...grant, usedNodes: 2 }, 2000), 'exhausted');
-  assert.equal(grantState({ ...grant, revoked: true }, 2000), 'revoked');
+test('join credential results require only identity, creation time and disablement state', () => {
+  const grant = { grantId: 'grant-a', createdAtMs: 1000, revoked: false };
   assert.deepEqual(readJoinCredential({ grant, token: 'fixture-secret' }), { grant, token: 'fixture-secret' });
-  for (const value of [{ grant, token: '' }, { grant, token: 'token\nsecret' }, { grant: { ...grant, maxNodes: 0 }, token: 'fixture' }]) {
+  assert.deepEqual(readJoinCredential({ grant: { ...grant, revoked: true }, token: 'fixture-secret' }).grant, { ...grant, revoked: true });
+  for (const value of [{ grant, token: '' }, { grant, token: 'token\nsecret' }, { grant: { ...grant, createdAtMs: '1000' }, token: 'fixture' }, { grant: { ...grant, grantId: '' }, token: 'fixture' }, { grant: { ...grant, revoked: null }, token: 'fixture' }]) {
     assert.throws(() => readJoinCredential(value), /RESPONSE_DATA_INVALID/);
   }
 });
@@ -282,7 +275,7 @@ test('console join and node administration uses cluster endpoints with explicit 
   setActiveConsoleWorkspace('other/gateway');
   const grant = { workspace_id: 'team/qa', grant_id: 'grant-9' };
   const node = { workspace_id: 'team/qa', node_id: 'node-9' };
-  const create = { workspace_id: 'team/qa', ttl_seconds: 60, max_nodes: 1 };
+  const create = { workspace_id: 'team/qa' };
   await consoleTransport.call('cluster_join_token_create', create);
   await consoleTransport.call('cluster_join_token_revoke', grant);
   await consoleTransport.call('cluster_node_revoke', node);

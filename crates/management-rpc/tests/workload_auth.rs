@@ -194,12 +194,12 @@ async fn both_tls_rpcs_require_registered_certificate_and_reject_forged_identity
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires an exclusive owned PostgreSQL fixture"]
-async fn enrollment_replay_capacity_renewal_and_revocation_on_open_connection() {
+async fn enrollment_reuse_replay_renewal_and_revocation_on_open_connection() {
     let pool = fixture_pool().await;
     let ws = workspace();
     let mut h = Harness::start(pool, &ws).await;
     let workspace = WorkspaceId::parse(ws.clone()).unwrap();
-    let (grant, secret) = h.directory.create_join_token(&workspace, 60, 1).unwrap();
+    let (grant, secret) = h.directory.create_join_token(&workspace).unwrap();
     let key = KeyPair::generate().unwrap();
     assert_eq!(
         h.enroll(&secret, &key, "foreign")
@@ -236,14 +236,12 @@ async fn enrollment_replay_capacity_renewal_and_revocation_on_open_connection() 
     assert_eq!(reply.node_id, replay.node_id);
     assert_eq!(reply.node_id, node_id(&key));
     assert_eq!(reply.workspace_id, ws);
-    assert_eq!(
-        h.enroll(&secret, &KeyPair::generate().unwrap(), &ws)
-            .await
-            .err()
-            .expect("request must be rejected")
-            .code(),
-        Code::PermissionDenied
-    );
+    let second = h
+        .enroll(&secret, &KeyPair::generate().unwrap(), &ws)
+        .await
+        .unwrap();
+    assert_ne!(second.node_id, reply.node_id);
+    assert_eq!(second.workspace_id, ws);
     let entry = h
         .directory
         .list_cluster_overview()
@@ -253,12 +251,11 @@ async fn enrollment_replay_capacity_renewal_and_revocation_on_open_connection() 
         .unwrap();
     assert_eq!(
         entry
-            .grants
+            .nodes
             .iter()
-            .find(|g| g.grant_id == grant.grant_id)
-            .unwrap()
-            .used_nodes,
-        1
+            .filter(|n| n.grant_id == grant.grant_id)
+            .count(),
+        2
     );
     let channel = h
         .channel(Some(Identity::from_pem(
@@ -347,7 +344,7 @@ async fn enrollment_replay_capacity_renewal_and_revocation_on_open_connection() 
             .code(),
         Code::PermissionDenied
     );
-    let (_, replacement) = h.directory.create_join_token(&workspace, 60, 1).unwrap();
+    let (_, replacement) = h.directory.create_join_token(&workspace).unwrap();
     assert_eq!(
         h.enroll(&replacement, &key, &ws)
             .await

@@ -66,8 +66,10 @@ Redis client, TLS/ACL and script-failure behavior.
 
 The original T24 implementation left the ordinary Gateway CLI configuration-empty
 until the authenticated client was wired. Current remote deployments enroll each
-node with a scoped join credential, then use its client certificate for configuration
-and usage RPCs. The registered node, workspace and process epoch identify that
+node with a workspace-scoped join credential, then use its client certificate for
+configuration and usage RPCs. Join credentials remain reusable until manually
+disabled or gateway archival. Node certificates are short-lived and automatically
+renew using the current authenticated node identity. The registered node, workspace and process epoch identify that
 control-plane connection. The Agent/session identities described here remain the
 request-level continuity boundary. See [node enrollment](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)
 for the current startup path. Explicit `e2e-test-control` builds can emit redacted identity
@@ -101,8 +103,7 @@ Boundary/tool comparisons require equal stamps. Their serializers reject Local
 proof, and readers reject absent/unknown stamps or unsupported input versions.
 The shared Store envelope additionally owns workspace/control epoch, source
 revision, state/branch/revision CAS and deletion fencing. A digest stamp alone
-cannot authorize a read, continuation, migration or write. Existing prepared vs
-confirmed downstream tool-delivery semantics stay intact.
+cannot authorize a read, continuation, migration or write. A successful final write still cannot establish that the client executed a tool.
 
 The Store/core integration must select the request-pinned current generation for
 new proof. A still-valid previous read generation can recompute proof from the
@@ -149,24 +150,12 @@ Offline access never renews the trusted mirror deadline.
 Owned import/export and JSON encoding also reserve temporary Store budget; losing
 that optional reservation discloses a history gap without rejecting forwarding.
 
-## Prepared terminal output
+## Response completion and continuation
 
-Shared Agent history writes an indexed `:prepared` sibling before the first bytes
-of an encoder-certified terminal batch. One absolute 200ms deadline covers the
-bounded canonical worker preview, blocking snapshot/encoding work and Redis write.
-The preview leaves accepted offsets, usage and delivery observations untouched.
-The record explicitly carries `phase=prepared`, original business IDs, the owned
-scope and separate strong response/tool candidates. The existing unconfirmed
-snapshot still imports as a gap; the new sibling grants no delivered authority.
+The Gateway records successful terminal writes separately from the shared
+history commit. A later request must establish continuity from its own input
+and the available history. See [session continuity and deletion](gateway-enterprise-state.md#session-continuity-and-deletion-completion)
+for the commit boundary and behavior when a different replica receives the next turn.
 
-An unavailable Redis or exhausted optional reservation releases the original
-output at the deadline without repeating inference. Encoded local candidate bytes
-remain charged until the request lease completes; the existing Store continues
-capturing genuinely accepted response bytes. The final state write preserves the
-prepared sibling's phase. Request-level delivered promotion and takeover consume
-their own later contracts; this step does not infer client receipt or tool use.
-
-共享历史在编码器确认的终态批次首字节写出前保存带会话索引的 `prepared` 候选。
-规范化预览、快照编码与 Redis 写入共用 200ms 绝对时限；失败后放行原响应，
-保留预算内本机状态，不重放供应商请求。`prepared` 只表示生成结果已准备，
-不表示本跳或客户端已接收；已接受字节与后续交付晋升仍由各自边界确认。
+最终响应写入成功和共享历史提交是两个独立事件。下一轮请求需要结合本轮输入和可验证的
+历史判断是否接续。无法确认时记录缺口，不重放供应商请求。

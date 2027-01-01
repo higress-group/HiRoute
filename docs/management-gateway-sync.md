@@ -41,13 +41,13 @@ request and resolves a join credential to one active workspace in PostgreSQL.
 An optional `--sync-workspace` assertion must match. The node identity is the
 lowercase SHA-256 digest of its public key's DER SubjectPublicKeyInfo.
 
-From **Cluster management → Access management**, issue a grant for 60–86400
-seconds and 1–1000 distinct nodes. Transfer its one-time display value as a
-private file. PostgreSQL stores the token digest. Replaying the same key under
-the same valid grant does not consume another seat. A disabled or expired
-grant blocks further registration. Revoke a registered node separately. If
-a bearer credential was exposed, disable the grant too, inspect all nodes
-created with it, and rotate any credentials the affected nodes could access.
+From **Cluster management → Access management**, create a join credential.
+Transfer its one-time display value as a private file. PostgreSQL stores the
+token digest. The credential can enroll any number of distinct nodes in its
+workspace until disabled or the workspace is archived. Repeating a registration
+with the same key and credential returns the same identity. Revoke an existing
+node separately. If a join credential was exposed, disable the grant, inspect
+all nodes created with it, and rotate any credentials they could access.
 
 ```sh
 hirouted --role gateway --control-plane https://management.example.com:7443 \
@@ -59,10 +59,9 @@ hirouted --role gateway --control-plane https://management.example.com:7443 \
 These arguments illustrate identity only. Supply the deployment's listener,
 Redis and optional capture settings separately. A fixed host can retain its
 private identity directory across restarts. Keep that directory exclusive to
-one node. Ephemeral replicas each generate a new key and consume a new seat.
-Provision enough seats for replacement and scale-out, and install a new grant
-before expiry if new replicas must join. HiRoute does not distribute grant
-files to hosts or autoscalers.
+one node. Ephemeral replicas generate separate keys and can use the same
+enabled grant after replacement or scale-out. Distribute the credential
+through the host or orchestrator's secret store.
 
 Business calls and renewal require the issued client certificate. The server
 checks the peer and current workspace and node state on each RPC, including
@@ -74,9 +73,10 @@ node may still serve under its valid local configuration and identity until
 expiry. Remove the node from traffic first if immediate isolation is required.
 
 For upgrades, drain old Gateway processes, back up the database and protected
-keys, apply the migration with the migration role, and issue fresh grants for
-the existing workspaces. Retained service-account records do not authorize
-nodes. Old wire fields are reserved. Roll out matched Management, Gateway and
+keys and apply the [grant migration](management-postgres.md#gateway-join-credentials)
+with the migration role. Existing live grants continue working. Issue a new
+credential for any workspace that has no enabled grant. Retained
+service-account records do not authorize nodes. Old wire fields are reserved. Roll out matched Management, Gateway and
 manifests before accepting traffic. See the [native enrollment example](enterprise-deployment-acceptance.md#native-node-enrollment-and-dedicated-ca)
 and [maintenance sequence](enterprise-helm.zh-CN.md).
 

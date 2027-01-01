@@ -24,7 +24,7 @@ hirouted --role gateway --control-plane https://hiroute-control.example.invalid:
 | `--redis-password-file PATH` | UTF-8 password, preserving spaces, with an optional final newline |
 | `--redis-ca-file PATH` | Explicit PEM server trust bundle |
 | `--redis-prefix PREFIX:` | Literal namespace required on every supplied key |
-| `--redis-content-key-file PATH` | Optional AES-256-GCM key for shared AgentHistory main and prepared payloads |
+| `--redis-content-key-file PATH` | Optional AES-256-GCM key for shared AgentHistory snapshots |
 | `--redis-max-in-flight N` | Positive admitted operation bound, initial default 32 |
 | `--redis-connect-timeout-ms MS` | Positive connection budget, initial default 2000 |
 | `--redis-operation-timeout-ms MS` | Positive command/script-recovery budget, initial default 200 |
@@ -68,10 +68,12 @@ always require their original generation.
 
 The shared implementation uses the pinned redis-rs low-level multiplexed
 connection with rustls. Async operations take ExecutionScope and respect its
-cancellation/deadline plus configured transport budgets. A bounded worker keeps
-an admitted wire slot until its reply drains or its deadline invalidates the
-connection. Cancellation atomically closes a queued submission before returning
-NotExecuted, while an already submitted command retains Unknown. Credential file reads and network work stay on asynchronous paths.
+cancellation/deadline plus configured transport budgets. The caller polls
+an admitted operation directly. If the caller drops a submitted operation,
+a background task drains the reply or invalidates the connection on timeout.
+Cancellation atomically closes a queued submission before returning NotExecuted,
+while an already submitted command retains Unknown. Credential file reads and
+network work stay on asynchronous paths.
 Diagnostic reads perform no I/O. Connection creation is single-flight, and
 business Store locks remain outside network awaits.
 
@@ -233,8 +235,8 @@ Shared AgentHistory allows up to 4 KiB of UTF-8 per visible text part or tool na
 and 64 KiB in total per scope snapshot. Truncation marks the history partial.
 For application encryption, mount the same 32-byte key, encoded as 64 hex digits
 with an optional trailing newline, on every Gateway replica and pass
-`--redis-content-key-file PATH`. Both the main and prepared payloads are bound to
-their Redis addresses. Changing the key or enabling encryption on an existing
+`--redis-content-key-file PATH`. Each shared history payload is bound to
+its Redis address. Changing the key or enabling encryption on an existing
 plaintext cache makes earlier payloads unavailable for history reuse. Existing
 data follows its usual expiry or explicit deletion.
 
@@ -247,5 +249,5 @@ Store 的分支、辅助键和过渡索引。若旧密钥过期前没有请求�
 共享历史中的单段可见文字或工具名称最多保留 4 KiB，每个快照合计最多 64 KiB，
 截断后标记为部分历史。启用应用层加密时，各 Gateway 副本通过
 `--redis-content-key-file` 读取相同的 64 位十六进制密钥，可带一个末尾换行。
-主记录和 prepared 记录分别绑定自己的 Redis 地址。启用或更换密钥后，旧内容可能
+共享历史快照绑定其 Redis 地址。启用或更换密钥后，旧内容可能
 无法接续，仍可按原有效期过期或显式清理。

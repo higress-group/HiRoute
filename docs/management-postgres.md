@@ -961,3 +961,21 @@ exercise session retirement, replacement rollback, confirmation and rejection ag
 仅取 PG 服务端毫秒，清单和凭据的有效期仍使用原服务时钟。保留已退役身份记录
 以隔离迟到请求；退役不表示删除义务已完成或进程已销毁。原已下发前缀和 sticky
 reset 清理校验继续约束删除 ACK，失败时一起回滚。查询只读 PG。
+
+
+## Gateway join credentials
+
+Before starting the new Management listener, drain older writers, back up
+PostgreSQL and run `bootstrap-gateway-sync` (also included in
+`bootstrap-observation`) using the migration identity. Use matching Console and
+Management versions. The listener rejects the old limited grant schema.
+
+For the layout at `228c54025`, the migration locks the grants table and samples
+one PostgreSQL timestamp. It marks already expired and exhausted grants disabled,
+preserves manual revocations and removes the three obsolete limit columns in the
+same transaction. A partial legacy layout is rejected. Existing enabled
+credentials retain their IDs and hashes and can register new nodes without a
+deadline or cumulative limit. Existing node identities and certificate renewal
+are independent of registration grant status. Repeating the migration does
+not reset grant state. Restore an old binary with its matching pre-upgrade
+backup only after reconciling subsequent revocations.

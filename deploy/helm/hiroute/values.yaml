@@ -38,7 +38,7 @@ management:
     limits: {cpu: "2", memory: 1Gi}
 
 gateway:
-  joinTokenSecret: "" # join.token; scoped, expiring enrollment token with enough registration slots
+  joinTokenSecret: "" # join.token; workspace-scoped enrollment token, reusable until disabled or archived
   image: ""
   imagePullPolicy: IfNotPresent
   replicas: 2

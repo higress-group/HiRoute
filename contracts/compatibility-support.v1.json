@@ -3207,6 +3207,18 @@
         "crates/management-storage/tests/snapshot/instance_registry.rs",
         "apps/desktop/src/features/gateway-cluster.ts"
       ]
+    },
+    {
+      "contract": "hiroute.observation.ack/v2",
+      "field": "retained workspace join grants with registration limits at 228c54025",
+      "mode": "legacy_adapter",
+      "owner": "management-storage/workspace_directory",
+      "reason": "Convert legacy expiring or capacity-limited grants once under the gateway bootstrap transaction. Expired, exhausted and manually disabled grants remain disabled. Preserve certificate node identities, token digests and existing process acknowledgement fences.",
+      "removal_condition": "Retire this migration only once all databases and supported recovery copies have moved past the bounded grant layout.",
+      "allowed_paths": [
+        "crates/management-storage/src/workspace_directory/mod.rs",
+        "crates/management-storage/tests/migration/join_grants.rs"
+      ]
     }
   ]
 }

@@ -39,7 +39,7 @@ private key have independent authority.
 | Migration owner | Private PG migration config | `bootstrap-control`, `bootstrap-observation` receipts |
 | Management administrator | Existing Console/Local Control owner, normal source/price/Plan operations | Stable operation IDs, terminal state, source/binding/Plan revisions, price quote |
 | Employee access issuer | Employee credential bound to the intended Plan/protocol and publication | Grant identity/generation and actual active publication; not the key |
-| Node enrollment operator | Workspace-scoped join credential with expiry and registration slots | Grant ID, remaining slots, registered node ID and workspace; exclude the token |
+| Node enrollment operator | Workspace-scoped join credential reusable until disabled or gateway archival | Grant ID, enabled state, registered node ID and workspace; exclude the token |
 | Management certificate issuer | Dedicated node CA certificate and private key, available only to Management | CA fingerprint, validity, key usage and issuer configuration; exclude the private key |
 | Gateway | Trusted Management server CA, per-node client certificate/private key, private Replay/Content roots | Registered node/workspace/process, readiness, applied publication, original producer/event IDs |
 
@@ -182,10 +182,11 @@ Local Control context. Configure and publish the gateway's models and Plan, then
 create a scoped join credential in its node access page. Save the one-time displayed
 credential to the intended node's private `join.token` file through the approved
 secret-delivery channel. The join credential is separate from the employee model
-access key. A fixed host can use a one-node credential; a planned replica batch needs
-enough unexpired registration slots for new processes and rollout retries.
+access key. The same enabled credential may register multiple replicas and remains
+reusable for later restarts or scaling until it is manually disabled or the gateway
+is archived. Each node still generates and keeps its own private key.
 
-固定节点首次启动可同时传入 `--join-token-file` 和专属 `--node-identity-dir`，见下文双节点命令。目录中的私钥和证书须由该节点进程独占，重启时保留目录；凭有效已保存身份重连时无需再消耗注册名额。第二个进程不能共用该目录或复制其中身份冒充第一台节点。证书到期或节点被撤销时业务调用及续期停止，需要管理员重新授权接入，不能通过保留旧接入令牌绕过撤销。普通证书续期仍使用当前有效节点身份。管理员明确批准重新接入时，先停止旧进程并保全旧身份目录，核对撤销记录，再签发新授权并选择新的独占身份目录生成新节点密钥；不要把清除目录作为自动恢复动作。
+固定节点首次启动可同时传入 `--join-token-file` 和专属 `--node-identity-dir`，见下文双节点命令。目录中的私钥和证书须由该节点进程独占，重启时保留目录；凭有效已保存身份重连时沿用原节点身份。第二个进程不能共用该目录或复制其中身份冒充第一台节点。证书到期或节点被撤销时业务调用及续期停止，需要管理员重新授权接入，不能通过保留旧接入令牌绕过撤销。普通证书续期仍使用当前有效节点身份。管理员明确批准重新接入时，先停止旧进程并保全旧身份目录，核对撤销记录，再使用已启用的接入令牌并选择新的独占身份目录生成新节点密钥；不要把清除目录作为自动恢复动作。
 
 Disable or revoke a join grant to stop new enrollment from that credential. Revoke
 an enrolled node to deny its business RPCs and renewal, including an already open
@@ -374,8 +375,9 @@ Start Gateway A and B with independent node identity directories and Replay root
 Use a separate host/network namespace or separate listening addresses for the two
 processes. The private metrics listener uses port 9317 on the same address as the
 model listener, so changing only the model port on one address does not isolate it.
-Issue join credentials for the intended workspace before the first start. A limited
-batch credential may cover a planned set of stateless replicas; each replica still
+Issue a join credential for the intended workspace before the first start. The same
+enabled credential can enroll this workspace's replicas, including later replacements
+and scaling, until manually disabled or the gateway is archived. Each replica still
 generates its own node key. The two fixed-host examples below use distinct loopback
 addresses, identities and join files.
 

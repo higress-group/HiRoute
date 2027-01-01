@@ -5,6 +5,36 @@ TLS-authenticated SyncConfig and report usage directly to Management. PostgreSQL
 is the durable authority for committed accounting, configuration and observations.
 Gateway has no local accounting journal or configuration-recovery store.
 
+## Cluster architecture
+
+A client sends model traffic to the Gateway Service on port 8317. Each Gateway
+calls the provider directly. It initiates TLS RPCs to Management on port 7443
+and uses Redis for cross-replica state. Only Management and its database tools
+need PostgreSQL access. The [Helm chart](../deploy/helm/hiroute/) defaults to
+two Gateway replicas and one Management replica. Replicating the Gateway does
+not provide failover for Management, Redis or PostgreSQL.
+
+| Boundary | What to verify |
+| --- | --- |
+| Configuration | Match the current Pod UID and process epoch to a recent sync. Compare the control epoch, offered and confirmed bundle revisions and digests. A prior process can still have a historical row. |
+| Dispatch | Pin routing, credentials and prices at admission. If a new version arrives mid-stream, validate every subsequent send against the original snapshot. Never borrow credentials from a newer version. |
+| Continuation | Route consecutive turns to different replicas. Verify both a proven predecessor and a gap when the input cannot establish continuity. A completed provider call must not be replayed to fill a history gap. |
+| Accounting | Match independent provider attempts to request IDs, event IDs, receipts and valuation. A missing price is unknown. Queue depth alone cannot establish billing completeness. |
+| Capacity | Measure HTTP success and latency separately from committed receipts per second, backlog at the end of the load window and time to drain. Record resource limits, request shape and image digests. |
+
+The [control protocol](../crates/control-protocol/README.md) separates
+configuration sync and usage delivery from optional content and wire capture.
+The [sync contract](management-gateway-sync.md) describes workload identity,
+lease renewal and the 64 MiB response limit. An unchanged response still
+requires fresh database authority. A live Gateway can serve eligible requests
+within its existing validity window during an outage. A new process must
+obtain and validate a full snapshot before serving.
+
+Ordinary batches can prepare independent requests concurrently. The
+[PostgreSQL transaction](management-postgres.md#tier-1-observation-batches)
+orders publication of shared projections before commit. Adding Gateway replicas
+can therefore increase model concurrency without increasing receipt throughput.
+
 ## Direct Tier 1 delivery
 
 The existing `execution_fact`, `run_relation` and `native_continuation` producers
@@ -202,21 +232,28 @@ Gateway process's volatile queue after a crash.
 
 ## Redis key and mutation boundaries
 
-All keys share a configured tenant prefix and Redis hash tag derived from
-workspace/control_epoch. Keys contain HMAC-derived session identities, not raw
-client IDs. Management and Gateway use distinct least-privilege ACLs and TLS/CA
-configuration. Optional application encryption protects stage snippets; it never
-changes identity, deletion or CAS semantics.
+The configured prefix is omitted below. Session state starts with
+`session:<realm>:<session-id>:`. The [key builder](../crates/gateway/src/shared_state/mod.rs)
+derives the realm from workspace and control epoch. Each observation session ID
+has its own index and deletion barrier. During HMAC rotation, verified aliases
+link the old and new identities so deletion can fence both. Family addresses
+include a digest derived with the selected identity key.
 
-| Family | Data / lifetime | Mutation and recovery |
-|---|---|---|
-| `session:<session>:history:<branch>` | AgentTurnHistory, 1h idle TTL | Four-tuple CAS and write-through bounded local mirror. |
-| `session:<session>:hold:<branch>` | ContextHold fingerprints/route stickiness, 1h idle TTL | Four-tuple CAS; conflicts invalidate stickiness instead of overwriting. |
-| `session:<session>:reasoning:<branch>` | Reasoning source fingerprints, bounded LRU/relative TTL | Same version/deletion checks; absent origin uses existing conservative behavior. |
-| `runtime:<scope>:<generation>` | Key/model cooldown and probe lease | Own cooldown/lease TTL, independent of session idle TTL. Recovery reads shared state; a local mirror never overwrites global cooldown. |
-| `session:<session>:index` | Branch/key membership and HMAC transition aliases | Updated atomically with session mutations and covered by deletion scripts. |
-| `session:<session>:barrier` | Deletion generation and operation ID | Establish before branch/index removal. Retain through every admissible replay horizon; retain indefinitely when safety cannot be proved. |
-| `quota:<key>:<period>` | Shared limited-Key reservation/settlement | Atomic reserve → mark_sent → settle. No new reservation means no outbound attempt for that limited Key. |
+| Key family | Stored data | Lifetime and handling |
+| --- | --- | --- |
+| [`hold:<digest>:<branch>`](../crates/gateway/src/context_hold/mirror.rs) | Message count, instruction and history digests, preference fingerprint, native checkpoint, response evidence and revision metadata | Default idle lifetime of one hour. A conflict prevents stale affinity from overriding a newer decision. |
+| [`ah:<digest>`](../crates/gateway/src/agent_turn_history/store/shared_codec.rs) and `:gap` | Owned turn and branch snapshots, decisions, execution evidence, bounded visible text and tool names, and a gap marker | Default idle lifetime of one hour. Visible parts are limited to 4 KiB each and 64 KiB per scope. Treat snapshots as sensitive even when optional Tier 2 capture is off. |
+| [`reasoning:<digest>`](../crates/gateway/src/responses_reasoning/store.rs) | Fingerprints, source identity and protocol flag, or an ambiguous-source marker. The `:lru`, `:expiry` and `:operations` sorted sets track eviction and retries. | Bounded source evidence with a one-hour idle lifetime. An unknown origin cannot establish continuity. |
+| [`index`, `aliases`, `barrier`](../crates/gateway/src/shared_state/namespace.lua) | Session members, linked identities during key rotation and a deletion generation | Fence linked identities before clearing indexed state. The barrier has no automatic expiry. |
+| [`runtime:<namespace>:<target>`](../crates/gateway/src/runtime_state/redis.rs) | A binding or credential generation's health, generation and backoff step in `:state`, with separate `:cooldown` and `:lease` keys | Cooldown and lease keys expire independently. The state generation can outlive them. |
+| [`quota:<ledger-address>`](../crates/gateway/src/key_spending/redis.rs) | Policy and grant digests, opening, available, occupied and spent amounts, reconciliation flag, per-request `:reservation:<id>` hashes, `:pending` and `:reservations` indexes | Recover expired unsent reservations. Preserve unresolved sent or unknown outcomes. [Pruning](management-postgres.md#prune-retired-key-reservations) requires both an expired period and seven days in a settled or released state. |
+
+The last two families use independent addresses outside the session prefix.
+Session deletion cannot release a spending reservation. TLS protects transport.
+[Optional content encryption](gateway-redis.md#shared-session-invalidation)
+binds an Agent history payload to its Redis address. A hashed address alone
+does not encrypt its contents. Redis does not hold pending Direct batches,
+the authoritative configuration or the committed Tier 1 ledger.
 
 Each session CAS supplies `(state_epoch, branch_id, base_revision, op_id)`.
 Creation allocates a fresh unique state_epoch. In one Lua execution, check deletion
@@ -234,65 +271,26 @@ gap and continue permitted single-node processing without replaying upstream wor
 Explicit Local mode differs from losing Redis while using a limited shared Key;
 the latter cannot bypass reserve by switching to Local. Redis failover is excluded.
 
-## Prepared, delivered and deletion completion
+## Session continuity and deletion completion
 
-Before a terminal downstream frame, write prepared with a short bounded deadline
-(initial proposal 150–200ms, awaiting T65). Failure keeps the local mirror and lets
-the original stream finish; it never replays the provider. Promote asynchronously
-only after this request's transport boundary: HTTP/1.1 final zero-length chunk,
-HTTP/2 terminal END_STREAM, or the entire fixed Content-Length body.
+The [Gateway request lifecycle](../crates/gateway/src/core_runtime.rs) records
+completion of the final downstream body write and confirms the tool handoff
+only after the write succeeds. That observation cannot prove client receipt
+or tool execution. An interrupted write cannot supply this evidence.
 
-The concrete transport returns request-local write evidence. Pingora H1 waits for
-its framing completion and flush. H2 queue admission is insufficient: the
-connection's plaintext writer observes the complete target stream END_STREAM
-frame and successful underlying flush. Other streams and later disconnects
-cannot create or revoke that already completed fact. Nonstream Content-Length
-is calculated from the fully materialized rewritten client bytes, not borrowed
-from the provider's original body.
+The [shared history coordinator](../crates/gateway/src/agent_turn_history/shared.rs)
+commits the captured history at request completion. It checks ownership,
+the current branch and revision, identity validity and deletion fences.
+The commit has a 500 ms budget. A failed commit marks a local gap and attempts
+to record the gap in Redis. The Gateway never repeats inference to repair history.
 
-Promotion updates the same indexed candidate only when its original request,
-state/branch/revision, operation and payload hash still match. It keeps the
-payload and TTL unchanged and checks session deletion before every update.
-Failed writes or flushes leave prepared without a delivery proof. The asynchronous
-promotion never delays response bytes or replays the provider.
-
-本跳完成按请求单独确认。HTTP/2 的发送队列接纳不代表写出；只有对应流的完整
-END_STREAM 帧实际写入并成功 flush 后才可晋升。其他流或后续断连不能替代或撤销
-已成立的事实。晋升保留候选内容和原 TTL，始终检查删除屏障，不表示员工已收到或执行工具。
-
-Delivered proves only Gateway's completed downstream write. A takeover may use it
-as a candidate predecessor; it does not prove employee receipt/tool execution.
-Optional content encryption authenticates each payload against its exact Redis
-address. Takeover verifies the stored-envelope hash before decoding the sibling
-with its `:prepared` address, and main state with its own address. Wrong address,
-key or ciphertext detaches optional history; a positive Redis refusal also clears
-old offline-mirror trust. Promotion preserves the original opaque envelope.
-
-The takeover reader atomically checks main state, the latest indexed candidate,
-identity, deletion barrier, gap token and Redis time/remaining TTL.
-Both phases still require the next input to identify that latest request: a
-complete matching response immediately before the current input, or the strict
-complete tool-result batch and original request prefix. A public ancestor,
-ordinary text, ambiguous sibling, changed latest candidate or missing durable
-record produces an explicit gap; the provider is never replayed.
-
-A completed newer main-state request can supersede an older sibling candidate.
-The latest CAS actor, completed request proof and independently matching current
-input must agree; a revision increase alone cannot select a predecessor. Ordinary
-text or an old A response cannot bypass a completed newer B request. Current
-request response completeness is separate from permanently partial stage scoring:
-a later complete response can establish its own edge without repairing old text.
-
-A client-verified prepared predecessor carries separate request-local association
-proof. It does not set the local-hop delivery flag or rewrite the Redis phase.
-Import allocates fresh process ownership tokens and retains original turn,
-branch, decision and execution identities. The pre-terminal snapshot cannot
-recover missing scoring text or final provider facts; those remain partial or
-unknown. Trusted Redis age, candidate remaining TTL and the producer's bounded
-capture window constrain import; local access cannot renew an offline record.
-
-接手同时核对主状态、最新候选、索引、屏障、gap 与 Redis 剩余 TTL。两种阶段都须以次轮完整响应前缀或严格工具结果独立确认最新前序。prepared 的
-客户端关联证明不等于本跳写出；缺失的评分正文和最终供应商事实仍保持 partial/unknown。
+A replica loading the next turn reads the current shared snapshot directly.
+It checks identity and remaining TTL and needs independent evidence in the
+new input to continue the prior turn. A common prefix alone is insufficient.
+If the next request arrives before the prior update is visible, the reader
+cannot assume the missing update was delivered. There is no separate prepared
+record or promotion poll. [Responses reasoning](../crates/gateway/src/responses_reasoning/store.rs)
+uses its own source evidence and direct Redis reads and writes.
 
 Deletion has three separate completion points: PG transaction commits existing
 tombstones/body deletion/compensation; Redis barrier plus indexed branch cleanup
@@ -316,7 +314,7 @@ Redis and compensation work.
 | Session expired, then old CAS | New state_epoch; reject old mutation/gap. |
 | Lost CAS reply, op_id inside / outside N | Return original outcome / reject ambiguous late write with gap. |
 | A mirror v1, B committed v2, then Redis loss | Common prefix cannot authorize v1 continuation or overwrite; gap if latest state cannot be proved. |
-| Prepared, delivered, interrupted terminal | Apply the three per-request transport boundaries; employee tool consumption remains separate. |
+| Interrupted final write or failed history commit | Never infer client receipt. Require independent evidence for continuation and expose a gap if continuity cannot be established. |
 | Limited Key, upstream sent but usage missing | Keep Unknown settlement; no fabricated zero or reusable unreserved quota. |
 | Late CAS or usage after deletion | Barrier/tombstone wins; no resurrection. |
 | Disconnected mirror during deletion | Report PG/Redis completion separately; retain mirror obligation until actual clear/destruction/expiry. |

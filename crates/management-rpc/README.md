@@ -1,7 +1,7 @@
 # Enterprise management RPCs
 
 Management exposes `NodeEnrollment.Enroll` and `NodeEnrollment.Renew`
-on the existing TLS listener. Enrollment requires a short-lived join grant and
+on the existing TLS listener. Enrollment requires an enabled workspace join grant and
 a signed CSR. Renewal and business calls require an authenticated client
 certificate and current node authorization in PostgreSQL. The caller cannot
 choose a workspace by changing request fields. Service-account tokens and
