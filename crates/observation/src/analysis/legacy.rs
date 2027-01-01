@@ -7,7 +7,7 @@ use hiroute_domain::*;
 use rusqlite::{Connection, named_params};
 use std::collections::BTreeSet;
 
-pub(crate) struct ProjectedComparison {
+pub struct ProjectedComparison {
     pub total: u64,
     pub compared: u64,
     /// Full-scope routed estimate, independent of reference-price coverage.

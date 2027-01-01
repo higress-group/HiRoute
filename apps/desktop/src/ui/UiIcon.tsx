@@ -7,6 +7,7 @@ export type UiIconName =
   | 'sessions'
   | 'tasks'
   | 'settings'
+  | 'signOut'
   | 'sparkles'
   | 'plus'
   | 'plug'

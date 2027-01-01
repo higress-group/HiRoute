@@ -188,15 +188,21 @@ pub fn preview_plan_content(
     };
     let mut aliases = state.aliases.clone();
     let model_alias = if let Some(head) = &state.current_head {
-        if change
+        if let Some(custom) = change
             .editor
             .custom_alias
-            .as_ref()
-            .is_some_and(|alias| alias != head.model_alias.as_str())
+            .as_deref()
+            .filter(|name| *name != head.model_alias.as_str())
         {
-            return Err(PlanPreviewError::AliasImmutable);
+            let alias =
+                ModelAlias::parse_custom(custom).map_err(|_| PlanPreviewError::AliasUnavailable)?;
+            aliases
+                .rename(&plan_id, &head.model_alias, alias.clone())
+                .map_err(|_| PlanPreviewError::AliasUnavailable)?;
+            alias
+        } else {
+            head.model_alias.clone()
         }
-        head.model_alias.clone()
     } else if let Some(custom) = &change.editor.custom_alias {
         aliases
             .allocate_custom(
@@ -259,8 +265,6 @@ pub enum PlanPreviewError {
     Stale,
     #[error("the requested alias is unavailable")]
     AliasUnavailable,
-    #[error("published aliases are immutable")]
-    AliasImmutable,
     #[error(transparent)]
     Compiler(#[from] AgentPlanCompilerError),
 }

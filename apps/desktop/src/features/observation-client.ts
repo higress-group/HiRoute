@@ -25,11 +25,13 @@ export async function observationReadOnce<T>(view: string, query: object, signal
   try {
     signal?.throwIfAborted();
     if (visibleOnly && document.hidden) throw observationReadPaused;
+    const selectedQuery = view === 'facts' ? { ...query, include_routing_observations: true, include_failure_evidence: true }
+      : view === 'plan_quality' ? { ...query, include_routing_observations: true } : query;
     return await invoke<T>('observation_read', {
       request: {
         schema: 'hiroute.observation.query/v2',
         read_failure_details: true,
-        intent: { view, query: view === 'facts' || view === 'plan_quality' ? { ...query, include_routing_observations: true } : query },
+        intent: { view, query: selectedQuery },
       },
     });
   } finally {

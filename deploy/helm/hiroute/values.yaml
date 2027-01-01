@@ -1,0 +1,73 @@
+# Fresh install: scripts/enterprise_helm_install.py manages phases and initialization.
+workspace: enterprise/main
+imagePullSecrets: []
+
+securityContext:
+  # HiRoute workloads only. false uses the image user and retains container hardening.
+  runAsNonRoot: true
+
+postgresql:
+  # Choose bundled or external explicitly. The unused mode's object must remain empty.
+  mode: ""
+  external: {} # host, port
+  bundled: {} # See examples/bundled.yaml for the locked image and storage settings.
+  database: hiroute_enterprise
+  schema: hiroute
+  migrationRole: hiroute_migration
+  runtimeRole: hiroute_runtime
+  migrationSecret: "" # password
+  runtimeSecret: "" # password
+  caConfigMap: "" # ca.pem
+  poolMaxSize: 8
+  statementTimeoutMs: 10000
+
+management:
+  image: ""
+  imagePullPolicy: IfNotPresent
+  paused: false
+  tlsSecret: "" # tls.crt, tls.key
+  caConfigMap: "" # ca.pem (Management readiness and Gateway RPC trust)
+  rootsSecret: "" # protection.key, cursor.key
+  nodeCaSecret: "" # ca.pem, ca.key; node-signing CA for Management only
+  # Optional shadow accounting. Separate Management Redis ACL, no Gateway mount.
+  billingShadow: {workspaces: [], username: "", existingSecret: ""} # password, ca.pem
+  storage:
+    existingClaim: ""
+    storageClassName: ""
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 1Gi}
+
+gateway:
+  joinTokenSecret: "" # join.token; workspace-scoped enrollment token, reusable until disabled or archived
+  image: ""
+  imagePullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "2", memory: 1Gi}
+
+# Optional multi-workspace gateways. When empty, a single hiroute-gateway is
+# deployed for `workspace`. Each entry requires its own joinTokenSecret and renders
+# a Service, Deployment and PodDisruptionBudget (`hiroute-gateway-<name>`).
+gateways: []
+
+monitoring:
+  # Import the generated configuration into an existing Prometheus collector.
+  enabled: false
+  serviceAccount: ""
+  namespace: ""
+
+redis:
+  url: "" # rediss://HOST:PORT/DB, without credentials
+  username: ""
+  prefix: ""
+  existingSecret: "" # Gateway password, ca.pem
+  # Separate Management ACL. Empty values leave shared deletion pending.
+  deletion:
+    username: ""
+    existingSecret: "" # Management deletion password, ca.pem
+  contentEncryption:
+    enabled: false
+    existingSecret: "" # Separate Secret containing content.key

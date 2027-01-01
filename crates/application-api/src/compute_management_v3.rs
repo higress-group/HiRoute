@@ -1,7 +1,8 @@
 //! Versioned source presentation. V2 operations keep their strict published response shape.
 use crate::{ComputeManagedSourceViewV2, ComputeManagementRuntimeReadStateV2};
-use hiroute_domain::RevisionSetV1;
+use hiroute_domain::{NativeNetworkModeV1, RevisionSetV1};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const LIST_COMPUTE_OPERATION_V3: &str = "ListComputeV3";
 pub const GET_COMPUTE_OPERATION_V3: &str = "GetComputeV3";
@@ -30,6 +31,9 @@ pub struct ComputeManagementSnapshotV3 {
     pub revisions: RevisionSetV1,
     pub runtime_state: ComputeManagementRuntimeReadStateV2,
     pub sources: Vec<ComputeManagedSourceViewV2>,
+    /// Saved policy modes from the same source snapshot, when projected by the host.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_network_modes: BTreeMap<String, NativeNetworkModeV1>,
     pub subscription_modes: Vec<ComputeSubscriptionModeViewV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_api_links: Option<Vec<hiroute_domain::ComputeSubscriptionApiLinkV1>>,

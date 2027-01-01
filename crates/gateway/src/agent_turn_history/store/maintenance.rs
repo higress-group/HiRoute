@@ -51,7 +51,7 @@ impl StoreInner {
         if self.entries.get(key).is_some_and(|entry| {
             entry.pending_request.is_none()
                 && entry.snapshot_pins == 0
-                && now.saturating_duration_since(entry.last_access) >= ttl
+                && entry.idle_age(now) >= ttl
         }) {
             self.remove(key);
         }

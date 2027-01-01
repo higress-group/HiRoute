@@ -10,7 +10,7 @@ import {
   applySourceDefault, chooseMode, chooseProvider, chooseSource, comparable, currentBundle, displayName, editBundle, endpointHost,
   independentPresets, knownSources, lineageChanged, nativeIssues, nativeService, presetName, retainedIndependentAuth, sameBundle,
   sameEndpointOrigin, sourceChoiceLabels, sourceFor, sourceName, sourceStateLabel, suggestedBundle, resetToSuggested,
-  type DecisionMode, type NativeDraft, type NativeIssueKey, type SourceRead,
+  type DecisionBundle, type DecisionMode, type NativeDraft, type NativeIssueKey, type SourceRead,
 } from './form-state';
 import { DecisionIcon } from './DecisionIcon';
 
@@ -18,10 +18,11 @@ export type NativeSaveOutcome = 'committed' | 'conflict' | 'failed';
 const protocolName = (protocol: DecisionWireProtocol, language: 'zh' | 'en') => protocol === 'openai_decisions'
   ? (language === 'zh' ? 'OpenAI 决策接口' : 'OpenAI decisions') : 'System One';
 
-export function DecisionModelForm({ initial, saved, view, revision, sources, language, mutable, onRetrySources, onManageSource, onSave, onCancel, onNetworkDirty }: {
+export function DecisionModelForm({ initial, saved, view, revision, sources, language, mutable, onRetrySources, onManageSource, onSave, onCancel, onNetworkDirty, workstationModelTools = true }: {
   initial: NativeDraft; saved: boolean; view: DecisionServiceView | null; revision: number; sources: SourceRead;
   language: 'zh' | 'en'; mutable: boolean; onRetrySources(): void | Promise<void>; onManageSource?(sourceId: string): void;
   onNetworkDirty?(dirty: boolean): void;
+  workstationModelTools?: boolean;
   onSave(service: DecisionServiceV3, secret: string | null, test: boolean, sourceIds: string[]): Promise<NativeSaveOutcome>;
   onCancel(): void;
 }) {
@@ -39,14 +40,16 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
   const [urlOpen, setUrlOpen] = useState(false), [protocolOpen, setProtocolOpen] = useState(false);
   const secret = useRef<HTMLInputElement>(null), form = useRef<HTMLFormElement>(null);
   const source = sourceFor(draft, sources, view);
-  const bundle = currentBundle(draft, source);
+  const reviewingUnselected = !workstationModelTools && draft.mode === 'shared' && !draft.sourceId;
+  const [reviewBundle, setReviewBundle] = useState<DecisionBundle>({ model: '', endpoint: '', wire_protocol: null });
+  const bundle = reviewingUnselected ? reviewBundle : currentBundle(draft, source);
   const resolved = bundle && contextPreview?.state === 'ready' && contextPreview.signature === contextSignature(bundle) ? contextPreview.resolved : null;
   const savedContext = view?.service && 'context' in view.service ? view.service.context?.resolved : null;
   const contextAdoption = saved && !!resolved && (!savedContext || savedContext.context_digest !== resolved.context_digest);
   const listed = knownSources(sources);
   const retained = retainedIndependentAuth(draft, source);
   const dirty = !saved || comparable(draft, source, language) !== baseline || hasSecret;
-  useDiscardGuard('decisions', dirty || busy || networkDirty, language, async () => {
+  useDiscardGuard('decisions', (mutable && dirty) || busy || networkDirty, language, async () => {
     if (busy || networkDirty || !await confirmDiscard(language)) return false;
     if (secret.current) secret.current.value = '';
     onCancel();
@@ -75,8 +78,14 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
     update(next);
   }
   function setMode(mode: DecisionMode) { if (mode !== draft.mode || !draft.modeChosen) switchContext(chooseMode(draft, mode, source)); }
+  function editCurrentBundle(patch: Partial<DecisionBundle>) {
+    if (reviewingUnselected) setReviewBundle(current => ({ ...current, ...patch }));
+    else setDraft(editBundle(draft, source, patch));
+    setIssues({});
+  }
   function setEndpoint(endpoint: string) {
     if (!bundle) return;
+    if (reviewingUnselected) { setUrlOpen(true); editCurrentBundle({ endpoint }); return; }
     setUrlOpen(true);
     const next = editBundle(draft, source, { endpoint });
     clearChangedOrigin(next);
@@ -125,7 +134,7 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
   const sharedPanel = <>
     {sources.status === 'loading' && !listed.length && <div className="decision-source-loading" role="status"><UiIcon name="clock" /><span>{t('正在读取 API 接入…', 'Reading API connections…')}</span></div>}
     {sources.status === 'error' && <div className="callout bad decision-source-error" role="alert"><p>{t('暂时无法读取 API 接入的状态。', 'API connection state could not be read.')}</p><button className="btn" type="button" onClick={onRetrySources}><UiIcon name="refresh" />{t('重试', 'Retry')}</button></div>}
-    {(sources.status === 'ready' || listed.length > 0 || draft.sourceId) && <label className="field"><span className="field-label">{t('API 接入', 'API connection')}</span>
+    {(!workstationModelTools || sources.status === 'ready' || listed.length > 0 || draft.sourceId) && <label className="field"><span className="field-label">{t('API 接入', 'API connection')}</span>
       <select className="input" data-native-field="source" disabled={networkDirty} aria-invalid={!!issues.source} value={rebind ? '' : draft.sourceId ?? ''} onChange={event => {
         const id = event.target.value || null;
         const next = listed.find(item => item.source_id === id) ?? null;
@@ -137,18 +146,18 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
       </select>{fieldError('source')}
       {sources.status === 'ready' && !sources.sources.length && <span className="field-help">{t('还没有可复用的 API 接入。可以改为独立配置。', 'No API connection is available to reuse yet. You can configure independently instead.')}</span>}
     </label>}
-    {source && !rebind && <div className="decision-shared-credential" data-state={source.state}>
+    {((source && !rebind) || reviewingUnselected) && <div className="decision-shared-credential" data-state={source?.state ?? 'unknown'}>
       <UiIcon name="lock" /><div><strong>{t('使用 API 接入的凭据', 'Credentials from API connection')}</strong>
-        <span className="field-help">{[sourceName(source, language), source.provider_label, source.endpoint_host].filter(Boolean).join(' · ')} · {sourceStateLabel(source.state, language)}</span>
+        <span className="field-help">{source ? <>{[sourceName(source, language), source.provider_label, source.endpoint_host].filter(Boolean).join(' · ')} · {sourceStateLabel(source.state, language)}</> : t('尚未选择 API 接入，凭据状态未知。', 'Choose an API connection to read its credential state.')}</span>
         <span className="field-help">{t('“本地可用”表示已启用且有已配置的 Key，不代表上游已授权。', '“Ready locally” means enabled with a configured key; it does not confirm upstream access.')}</span></div>
-      {onManageSource && <button className="btn" type="button" disabled={networkDirty} onClick={() => onManageSource(source.source_id)}>{t('管理 API 接入', 'Manage API connection')}</button>}
+      {source && onManageSource && <button className="btn" type="button" disabled={networkDirty} onClick={() => onManageSource(source.source_id)}>{t('管理 API 接入', 'Manage API connection')}</button>}
     </div>}
   </>;
 
   const credentialField = <div className="field"><label className="field-label" htmlFor="decision-credential">API Key</label>
     {retained && !replacing && <div className="decision-credential-saved"><UiIcon name="lock" /><span>{t('已配置', 'Configured')}</span><button className="btn btn-quiet" type="button" onClick={() => { setReplacing(true); requestAnimationFrame(() => secret.current?.focus()); }}>{t('更换', 'Replace')}</button></div>}
     <SecretTransportWarning language={language} />
-    <div className="decision-secret-input" hidden={!!retained && !replacing}><input ref={secret} id="decision-credential" data-native-field="credential" className="input" type={revealed ? 'text' : 'password'} autoComplete="new-password" maxLength={32768} aria-invalid={!!issues.credential} placeholder={t('输入 API Key', 'Enter an API key')} onChange={event => { setHasSecret(!!event.target.value); setCredentialNotice(''); setIssues({}); }} /><button className="btn btn-quiet" type="button" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? t('隐藏', 'Hide') : t('显示', 'Show')}</button></div>
+    <div className="decision-secret-input" hidden={!!retained && !replacing}><input ref={secret} id="decision-credential" data-native-field="credential" className="input" disabled={!mutable} type={revealed ? 'text' : 'password'} autoComplete="new-password" maxLength={32768} aria-invalid={!!issues.credential} placeholder={t('输入 API Key', 'Enter an API key')} onChange={event => { setHasSecret(!!event.target.value); setCredentialNotice(''); setIssues({}); }} /><button className="btn btn-quiet" type="button" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? t('隐藏', 'Hide') : t('显示', 'Show')}</button></div>
     {replacing && retained && <button className="btn btn-quiet" type="button" onClick={() => clearSecret()}>{t('保留已保存的 Key', 'Keep saved key')}</button>}
     {fieldError('credential')}
   </div>;
@@ -162,7 +171,8 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
   </>;
 
   return <form ref={form} noValidate className="decision-connection-form" onSubmit={event => { event.preventDefault(); void submit(true); }}>
-    <fieldset className="detail-fieldset" disabled={!mutable || busy}>
+    {!workstationModelTools && !mutable && <p className="field-help" role="status">{t('可查看和展开配置字段；保存与测试需要可写的管理服务连接。', 'Review and expand the configuration fields. Saving and testing require a writable management connection.')}</p>}
+    <fieldset className="detail-fieldset" disabled={(workstationModelTools && !mutable) || busy}>
       <header className="editor-section decision-heading"><DecisionIcon provider={preset ?? undefined} language={language} /><div><h2>{title}</h2><p>{t('HiRoute 提供决策逻辑，只需连接模型。', 'HiRoute supplies the decision logic. Connect a model to get started.')}</p></div></header>
       <section className="editor-section decision-form-fields">
         <div className="field"><span className="field-label">{t('凭据', 'Credentials')}</span>
@@ -174,27 +184,28 @@ export function DecisionModelForm({ initial, saved, view, revision, sources, lan
           {!draft.mode && sources.status === 'error' && <div className="callout bad decision-source-error" role="alert"><p>{t('暂时无法读取 API 接入。', 'API connections could not be read.')}</p><div className="field-actions"><button className="btn" type="button" onClick={onRetrySources}><UiIcon name="refresh" />{t('重试', 'Retry')}</button><button className="btn" type="button" onClick={() => setMode('independent')}>{t('独立配置', 'Configure independently')}</button></div></div>}
         </div>
         {draft.mode === 'shared' && sharedPanel}
+        {reviewingUnselected && <p className="field-help" role="status">{t('下方空白草稿可供审阅。选择 API 接入后显示该接入的实际设置。', 'Review the blank draft below. Selecting an API connection loads its actual settings.')}</p>}
         {draft.mode === 'independent' && independentPanel}
         {credentialNotice && <p className="field-help decision-credential-notice" role="status">{credentialNotice}</p>}
         {bundle && <>
           <label className="field"><span className="field-label">{t('模型 ID', 'Model ID')}</span>
-            <input className="input" data-native-field="model" list={modelOptions ? 'decision-model-options' : undefined} maxLength={256} aria-invalid={!!issues.model} value={bundle.model} onChange={event => { setDraft(editBundle(draft, source, { model: event.target.value })); setIssues({}); }} />
+            <input className="input" data-native-field="model" list={modelOptions ? 'decision-model-options' : undefined} maxLength={256} aria-invalid={!!issues.model} value={bundle.model} onChange={event => editCurrentBundle({ model: event.target.value })} />
             {modelOptions && <datalist id="decision-model-options">{modelOptions.map(model => <option key={model} value={model} />)}</datalist>}
             {fieldError('model')}</label>
           <div className="field decision-address"><span className="field-label">{t('完整地址', 'Complete URL')}</span>
             {showUrlInput ? <input className="input" data-native-field="endpoint" type="url" maxLength={2048} aria-invalid={!!issues.endpoint} aria-label={t('完整地址', 'Complete URL')} value={bundle.endpoint} placeholder="https://…" onChange={event => setEndpoint(event.target.value)} />
               : <div className="decision-address-value"><span className="decision-endpoint">{bundle.endpoint}</span><button className="btn btn-quiet" type="button" onClick={() => { setUrlOpen(true); requestAnimationFrame(() => form.current?.querySelector<HTMLInputElement>('[data-native-field="endpoint"]')?.focus()); }}>{t('更改', 'Change')}</button></div>}
             {fieldError('endpoint')}
-            {showProtocolInput ? <label className="decision-protocol-choice"><span className="field-label">{t('协议', 'Protocol')}</span><select className="input" data-native-field="wire_protocol" aria-invalid={!!issues.wire_protocol} value={bundle.wire_protocol ?? ''} onChange={event => { setDraft(editBundle(draft, source, { wire_protocol: (event.target.value || null) as DecisionWireProtocol | null })); setIssues({}); }}>
+            {showProtocolInput ? <label className="decision-protocol-choice"><span className="field-label">{t('协议', 'Protocol')}</span><select className="input" data-native-field="wire_protocol" aria-invalid={!!issues.wire_protocol} value={bundle.wire_protocol ?? ''} onChange={event => editCurrentBundle({ wire_protocol: (event.target.value || null) as DecisionWireProtocol | null })}>
               {!bundle.wire_protocol && <option value="">{t('请选择协议', 'Choose a protocol')}</option>}<option value="openai_decisions">{protocolName('openai_decisions', language)}</option><option value="system_one">System One</option></select></label>
               : <p className="field-help decision-protocol-summary">{t('协议：', 'Protocol: ')}{protocolName(bundle.wire_protocol!, language)} <button className="btn btn-quiet" type="button" onClick={() => setProtocolOpen(true)}>{t('更改', 'Change')}</button></p>}
             {fieldError('wire_protocol')}
             {draft.mode === 'shared' && source?.endpoint_host && host && host !== source.endpoint_host && <p className="field-help decision-host-note" role="note">{t(`这个地址的主机（${host}）与 API 接入（${source.endpoint_host}）不同。调用时会向这个地址发送接入中的 Key。`, `This address’s host (${host}) differs from the API connection (${source.endpoint_host}). Calls send the connection’s key to this address.`)}</p>}
           </div>
           {preset === 'bailian-workspace' && credentialField}
-          {draft.mode === 'shared' && source && !rebind && <InheritedSourceNetwork key={source.source_id} sourceId={source.source_id} target={{ kind: 'draft', endpoint_url: bundle.endpoint }} refreshKey={source.revision ?? 0} language={language} mutable={mutable && !busy && source.state !== 'missing'} onDirty={networkChanged} onSaved={onRetrySources} />}
+          {draft.mode === 'shared' && ((source && !rebind) || reviewingUnselected) && <InheritedSourceNetwork key={source?.source_id ?? 'unselected'} sourceId={source?.source_id ?? ''} target={{ kind: 'draft', endpoint_url: bundle.endpoint }} refreshKey={source?.revision ?? 0} language={language} mutable={mutable && !busy && source?.state !== 'missing'} supported={workstationModelTools && Boolean(source)} onDirty={networkChanged} onSaved={onRetrySources} />}
           {suggestion && !sameBundle(bundle, suggestion) && (suggestion.model || suggestion.endpoint) && <button className="btn btn-quiet decision-suggested" type="button" onClick={() => update(resetToSuggested(draft, source))}><UiIcon name="refresh" />{t('使用建议设置', 'Use suggested settings')}</button>}
-          <DecisionContextSettings bundle={bundle} view={view} language={language} refreshKey={contextRefresh} onChange={context => { setDraft(editBundle(draft, source, { context })); setIssues({}); }} onPreview={setContextPreview} />
+          <DecisionContextSettings bundle={bundle} view={view} language={language} refreshKey={contextRefresh} previewSupported={!reviewingUnselected} showUnknown={!workstationModelTools} onChange={context => editCurrentBundle({ context })} onPreview={setContextPreview} />
           <label className="field"><span className="field-label">{t('名称', 'Name')}</span><input className="input" data-native-field="name" maxLength={128} aria-invalid={!!issues.name} value={displayName(draft, source, language)} onChange={event => { setDraft({ ...draft, name: event.target.value, nameEdited: true }); setIssues({}); }} />{fieldError('name')}<span className="field-help">{t('在路由中用这个名称选择决策模型。', 'Use this name to select the decision model in routes.')}</span></label>
           <Disclosure label={t(`高级设置 · 超时 ${draft.timeout_ms / 1000} 秒`, `Advanced settings · ${draft.timeout_ms / 1000}s timeout`)} language={language}><label className="field"><span className="field-label">{t('决策超时（秒）', 'Decision timeout (seconds)')}</span><input className="input" data-native-field="timeout" type="number" min={0.001} max={3600} step={0.001} aria-invalid={!!issues.timeout} value={draft.timeout_ms / 1000} onChange={event => { setDraft({ ...draft, timeout_ms: Math.round(Number(event.target.value) * 1000) }); setIssues({}); }} />{fieldError('timeout')}</label></Disclosure>
           <p className="field-help decision-publish-note">{draft.mode === 'shared'

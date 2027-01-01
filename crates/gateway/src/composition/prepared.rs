@@ -83,7 +83,8 @@ impl RequestTemplates {
         self.retained = self.retained.saturating_sub(entry.reservation.bytes());
         // Transfer the structural bytes to the existing sequential body owner,
         // which performs its normal admission. No cache reservation stays live.
-        (cleanup.is_none() && entry.profile == profile).then_some(entry.template)
+        (cleanup.is_none() && entry.profile == profile && self.reasoning.projection_valid())
+            .then_some(entry.template)
     }
 
     pub(crate) fn insert_execution(

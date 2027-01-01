@@ -49,25 +49,21 @@ impl ApplicationService {
         if serde_json::from_value::<ClientEmptyRequestV1>(request.payload).is_err() {
             return failed(ErrorCode::InvalidArguments, request.request_id);
         }
-        let Some(port) = self
-            .ports
-            .as_ref()
-            .and_then(|ports| ports.routing.as_deref())
-        else {
+        let Some((workspace, port)) = self.routing_in_workspace() else {
             return failed(ErrorCode::DaemonUnavailable, request.request_id);
         };
         if request.operation_id == "ListDecisionConnectionSourcesV1" {
-            match port.decision_connection_sources(&WorkspaceId::default()) {
+            match port.decision_connection_sources(workspace) {
                 Ok(result) => succeeded(result, request.request_id),
                 Err(error) => failed(map_control_error(error), request.request_id),
             }
         } else if request.operation_id == "ListDecisionServicesV3" {
-            match port.decision_services_v3(&WorkspaceId::default()) {
+            match port.decision_services_v3(workspace) {
                 Ok(result) => succeeded(result, request.request_id),
                 Err(error) => failed(map_control_error(error), request.request_id),
             }
         } else {
-            match port.decision_services_v2(&WorkspaceId::default()) {
+            match port.decision_services_v2(workspace) {
                 Ok(result) => succeeded(result, request.request_id),
                 Err(error) => failed(map_control_error(error), request.request_id),
             }
@@ -97,18 +93,10 @@ impl ApplicationService {
         {
             return failed(ErrorCode::InvalidArguments, request.request_id);
         }
-        let Some(routing) = self
-            .ports
-            .as_ref()
-            .and_then(|ports| ports.routing.as_deref())
-        else {
+        let Some((workspace, routing)) = self.routing_in_workspace() else {
             return failed(ErrorCode::DaemonUnavailable, request.request_id);
         };
-        let service = match routing.decision_service_record(
-            &WorkspaceId::default(),
-            &query.id,
-            query.revision,
-        ) {
+        let service = match routing.decision_service_record(workspace, &query.id, query.revision) {
             Ok(Some(service)) => service,
             Ok(None) => return failed(ErrorCode::ResourceNotFound, request.request_id),
             Err(error) => return failed(map_control_error(error), request.request_id),
@@ -176,13 +164,13 @@ impl ApplicationService {
             return failed(ErrorCode::InvalidArguments, request.request_id);
         };
         if let Some(grant) = request.protected_grant.as_ref() {
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(snapshot) => snapshot.revisions,
                 Err(error) => return failed(map_control_error(error), request.request_id),
             };
             if let Err(error) = ports.control.validate_protected_capability(
                 &grant.capability,
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 grant.principal_kind,
                 &request.operation_id,
                 &request_digest,
@@ -195,8 +183,7 @@ impl ApplicationService {
             return failed(ErrorCode::DaemonUnavailable, request.request_id);
         };
         let service =
-            match routing.decision_service_record(&WorkspaceId::default(), &test.id, test.revision)
-            {
+            match routing.decision_service_record(&ports.workspace_id, &test.id, test.revision) {
                 Ok(Some(service)) => service,
                 Ok(None) => {
                     return succeeded(
@@ -293,11 +280,7 @@ impl ApplicationService {
         {
             return failed(ErrorCode::InvalidArguments, request.request_id);
         }
-        let Some(port) = self
-            .ports
-            .as_ref()
-            .and_then(|ports| ports.routing.as_deref())
-        else {
+        let Some((_, port)) = self.routing_in_workspace() else {
             return failed(ErrorCode::DaemonUnavailable, request.request_id);
         };
         match port.preview_decision_context(input) {

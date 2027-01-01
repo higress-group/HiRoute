@@ -558,12 +558,18 @@ finally:
 
     def register_protected_frame(self, frame):
         os.write(self.cap_w, encoded(frame) + b'\n')
-        assert select.select([self.cap_ack_r], [], [], 2)[0], 'protected grant acknowledgement timeout'
-        response = b''
+        # Fixture setup shares the upgrade channel's five-second read budget.
+        # Wait for this registration only, without replaying a delayed write.
+        deadline = time.monotonic() + 5
+        response = bytearray()
         while not response.endswith(b'\n'):
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([self.cap_ack_r], [], [], remaining)[0], (
+                f'protected grant acknowledgement timeout after {len(response)} bytes')
             byte = os.read(self.cap_ack_r, 1)
             assert byte, 'protected grant acknowledgement channel closed'
-            response += byte
+            response.extend(byte)
+            assert len(response) <= 1024, 'oversized protected grant acknowledgement'
         assert json.loads(response) == {
             'schema': 'hiroute.protected-apply-ack/v2',
             'registration_id': frame['registration_id'],

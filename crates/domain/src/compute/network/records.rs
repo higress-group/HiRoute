@@ -31,11 +31,19 @@ impl NativeSourceNetworkRecordV1 {
         &self,
         source: &ComputeManagementSourceV2,
     ) -> Result<(), NativeNetworkErrorV1> {
-        if self.schema != NATIVE_SOURCE_NETWORK_SCHEMA_V1
-            || self.network_revision == 0
-            || !source.provenance.is_native()
+        if !source.provenance.is_native()
             || self.source_id != source.source_id
             || self.lineage_digest != source.lineage_digest
+        {
+            return Err(NativeNetworkErrorV1::InvalidState);
+        }
+        self.validate()
+    }
+
+    /// Validate a source's portable policy before composing its binding projection.
+    pub fn validate(&self) -> Result<(), NativeNetworkErrorV1> {
+        if self.schema != NATIVE_SOURCE_NETWORK_SCHEMA_V1
+            || self.network_revision == 0
             || self.policy.normalized()? != self.policy
         {
             return Err(NativeNetworkErrorV1::InvalidState);

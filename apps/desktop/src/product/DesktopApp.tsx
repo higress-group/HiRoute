@@ -1,5 +1,8 @@
+import { RouteMappings } from '../features/models/RouteMappings';
+import { routingEditorEntries } from '../routing-editor-entries';
 import type { Options } from '../plan-editor';
 import { TrialQuickStart } from '../features/trial/TrialQuickStart';
+import { ModelMetadataDirectory } from '../features/model-feed/ModelMetadataDirectory';
 import { NewModels } from '../features/trial/NewModels';
 import { useTrustSuggestions } from '../features/trust/use-trust-suggestions';
 import { NativeConnectionRecovery } from './NativeConnectionRecovery';
@@ -7,6 +10,7 @@ import { nativeConnectionReadText } from '../native-connection';
 import { startupFailureText } from '../storage-recovery';
 import { randomId } from '../random-id.ts';
 import { hostCapabilities } from '../host/index.ts';
+import { logoutConsole, setActiveConsoleWorkspace } from '../host/console.ts';
 import { HostNotices } from '../host/ConsoleUi';
 import type { DecisionIntent, OpenDecisionConnection } from '../features/decision-services/presentation';
 import type { DecisionService } from '../features/decision-services/types';
@@ -51,6 +55,10 @@ import {
 } from './home-projections';
 import { ModelManagementPage } from './ModelManagementPage';
 import { RoutingPage, type RoutingEditorIntent } from './RoutingPage';
+import { ClusterOverviewPage, GatewayCluster, WorkspaceInstancesView } from '../features/GatewayClusterPage';
+import { ArchiveWorkspaceDialog, CreateWorkspaceDialog, NodeAccessDialog } from '../features/ClusterDialogs';
+import { canViewGatewayCluster, readClusterOverview, type ClusterOverviewReply } from '../features/gateway-cluster';
+import { WorkspaceContentCaptureSettings } from '../features/WorkspaceContentCaptureSettings';
 import { SettingsPage } from './SettingsPage';
 import { useDesktopHome } from './use-desktop-home';
 import { safeDiagnosticCode } from '../error-code';
@@ -69,9 +77,11 @@ import {
   type OperationPresentation,
 } from './operation-feedback';
 
-type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'settings';
+type Page = 'home' | 'models' | 'routing' | 'agents' | 'sessions' | 'gateway' | 'cluster' | 'settings';
 
+type ModelTab = 'general' | 'decisions' | 'mappings';
 type ModelIntent = {
+  modelRef?: string;
   key: string;
   sourceId?: string | null;
   startAdding?: boolean;
@@ -121,7 +131,7 @@ function failureHelp(code: string, language: 'zh' | 'en', operation?: DesktopOpe
 export function DesktopApp() {
   const preferences = usePresentationPreferences();
   const { language } = preferences;
-  const [trialIntent, setTrialIntent] = useState<{ modelId?: string; bindingId?: string } | null>(null);
+  const [trialIntent, setTrialIntent] = useState<{ modelId?: string; bindingId?: string; inspectOnly?: boolean } | null>(null);
   const [trialModelsOpen, setTrialModelsOpen] = useState(false);
   const trialOpen = Boolean(trialIntent) && !trialModelsOpen;
   const [page, setPage] = useState<Page>('home');
@@ -133,7 +143,7 @@ export function DesktopApp() {
   const checkingNativeStatus = useRef(false);
   const homeObservationActive = page === 'home' && !trialOpen && !observationConnectionLost;
   const home = useDesktopHome(homeObservationActive);
-  const [modelTab, setModelTab] = useState<'general' | 'decisions'>('general');
+  const [modelTab, setModelTab] = useState<ModelTab>('general');
   // Managing an API connection from a decision draft keeps that draft mounted behind the model page.
   const [decisionDetour, setDecisionDetour] = useState(false), [sourceRefreshKey, setSourceRefreshKey] = useState(0);
   const [decisionIntent, setDecisionIntent] = useState<DecisionIntent | null>(null);
@@ -159,13 +169,33 @@ export function DesktopApp() {
   const taskPager = useRef<WorkerTaskPager | null>(null);
   const taskReadGeneration = useRef(0);
   const [sessionIntent, setSessionIntent] = useState<SessionIntent>({ key: 'sessions/default' });
+  const clusterRead = useRef(0);
+  const [clusterMode, setClusterMode] = useState<'probing' | 'multi' | 'legacy'>('probing');
+  const [clusterOverview, setClusterOverview] = useState<ClusterOverviewReply | null>(null);
+  const [clusterLoading, setClusterLoading] = useState(false);
+  const [clusterError, setClusterError] = useState('');
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [accessDialogWorkspaceId, setAccessDialogWorkspaceId] = useState<string | null>(null);
+  const [archiveDialogWorkspaceId, setArchiveDialogWorkspaceId] = useState<string | null>(null);
   const pollingGeneration = useRef(0);
   const supersededPendingKey = useRef<string | null>(null);
 
+  const management = home.desktopSnapshot?.service.daemon_role === 'management';
+  const host = hostCapabilities();
+  const showGatewayConfiguration = management && host.host !== 'tauri';
   const serviceStatus = deriveHomeServiceStatus(home.reads.service);
   const servicePresentation = deriveHomeServicePresentation(home.reads.service);
   const serviceOperational = serviceStatus.operational;
-  const mutationAllowed = serviceOperational && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available);
+  // Retain an open test across a focus refresh. Only mutationAllowed can enable sending.
+  const testRefreshing = home.reads.service.status === 'loading' && !!home.reads.service.previous
+    && home.reads.plans.status === 'loading' && !!home.reads.plans.previous
+    && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available);
+  const mutationAllowed = serviceOperational
+    && Boolean(home.desktopSnapshot?.trusted_authority && home.desktopSnapshot.service.mutation_available)
+    && (!management || home.reads.plans.status === 'ready');
+
+  const showOnlineTest = management && host.host === 'console' && (mutationAllowed || testRefreshing);
 
   useEffect(() => {
     if (!mutationAllowed) return;
@@ -177,19 +207,21 @@ export function DesktopApp() {
 
   const text = language === 'zh'
     ? {
-        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', settings: '设置' },
+        pages: { home: '首页', models: '模型', routing: '智能路由', agents: 'Agent', sessions: '会话', gateway: '网关配置', cluster: '网关集群', settings: '设置' },
         settings: '设置', refresh: '刷新实际状态', close: '关闭',
-        serviceReady: '本机服务可用', serviceReadOnly: '只读连接', serviceUnavailable: '本机服务不可用', serviceUnknown: '状态待核实',
-        tasksUnavailable: '任务记录暂时无法读取，请确认本机服务后重试。',
+        serviceReady: management ? '管理服务可用' : '本机服务可用', serviceReadOnly: '只读连接', serviceUnavailable: management ? '管理服务不可用' : '本机服务不可用', serviceUnknown: '状态待核实',
+        checkingRole: '正在读取服务角色…',
+        workstationTasks: '此管理控制台无法读取工作站的任务记录或执行任务操作。请在运行任务的工作站上查看。',
         targetMissing: '原目标已不在当前实际快照中，请刷新后重试。',
         operationMissing: '当前没有与该标识匹配的可观察操作。',
         nativeThemeError: '内容主题已切换，但原生窗口外观暂时无法同步。',
       }
     : {
-        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', settings: 'Settings' },
+        pages: { home: 'Home', models: 'Models', routing: 'Smart routing', agents: 'Agent', sessions: 'Sessions', gateway: 'Gateway configuration', cluster: 'Gateway cluster', settings: 'Settings' },
         settings: 'Settings', refresh: 'Refresh actual state', close: 'Close',
-        serviceReady: 'Local service ready', serviceReadOnly: 'Read-only connection', serviceUnavailable: 'Local service unavailable', serviceUnknown: 'Status unverified',
-        tasksUnavailable: 'Task history is temporarily unavailable. Check the local service and try again.',
+        serviceReady: management ? 'Management service available' : 'Local service ready', serviceReadOnly: 'Read-only connection', serviceUnavailable: management ? 'Management service unavailable' : 'Local service unavailable', serviceUnknown: 'Status unverified',
+        checkingRole: 'Reading service role…',
+        workstationTasks: 'This management Console cannot read workstation task history or act on its tasks. View them on the workstation that ran them.',
         targetMissing: 'The original target is no longer present in the current snapshot. Refresh and try again.',
         operationMissing: 'No observable operation matches that identifier.',
         nativeThemeError: 'The content theme changed, but the native window appearance could not be synchronized.',
@@ -202,6 +234,201 @@ export function DesktopApp() {
     { id: 'agents', label: text.pages.agents, icon: 'agent' },
     { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
   ];
+
+  const showGatewayCluster = canViewGatewayCluster(
+    home.desktopSnapshot?.service.daemon_role, host.host, mutationAllowed && !observationConnectionLost,
+  );
+  const multiWorkspaceCluster = clusterMode === 'multi'
+    && (showGatewayCluster || (management && testRefreshing && !observationConnectionLost));
+  const selectedWorkspace = selectedWorkspaceId
+    ? clusterOverview?.workspaces.find(ws => ws.workspaceId === selectedWorkspaceId) ?? null
+    : null;
+  const workspaceArchived = selectedWorkspace?.status === 'archived';
+  const effectiveMutationAllowed = mutationAllowed && !workspaceArchived;
+  const effectiveOnlineTest = showOnlineTest && !workspaceArchived;
+  const gatewayTestAvailable = effectiveOnlineTest && (clusterMode !== 'multi'
+    || selectedWorkspace?.testGatewayOriginConfigured === true);
+  const workspaceScopeKey = selectedWorkspaceId ?? 'default';
+
+  async function loadClusterOverview() {
+    const read = ++clusterRead.current;
+    setClusterLoading(true);
+    setClusterError('');
+    try {
+      const reply = readClusterOverview(await invoke<ClusterOverviewReply>('cluster_workspaces_read'));
+      if (read !== clusterRead.current) return;
+      setClusterOverview(reply);
+      setClusterMode('multi');
+    } catch (error) {
+      if (read !== clusterRead.current) return;
+      const code = safeDiagnosticCode(error, 'CLUSTER_WORKSPACES_UNAVAILABLE');
+      if (code === 'COMMAND_UNKNOWN' && clusterMode === 'probing') {
+        setClusterMode('legacy');
+      } else {
+        setClusterMode('multi');
+        setClusterError(code);
+      }
+    } finally {
+      if (read === clusterRead.current) setClusterLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!showGatewayCluster) {
+      // Keep the request scope while refresh temporarily disables cluster access.
+      if (testRefreshing && !observationConnectionLost) return;
+      clusterRead.current++;
+      setClusterLoading(false);
+      setCreateWorkspaceOpen(false);
+      setAccessDialogWorkspaceId(null);
+      setArchiveDialogWorkspaceId(null);
+      if (selectedWorkspaceId) {
+        resetWorkspace(null);
+        setPage('home');
+      }
+      return;
+    }
+    if (clusterMode === 'probing') {
+      void loadClusterOverview();
+    }
+  }, [showGatewayCluster, clusterMode, testRefreshing, observationConnectionLost, selectedWorkspaceId]);
+
+  useEffect(() => {
+    if (multiWorkspaceCluster && !selectedWorkspaceId && page === 'home') {
+      setPage('cluster');
+      setVisited(current => new Set([...current, 'cluster']));
+    }
+  }, [multiWorkspaceCluster, selectedWorkspaceId, page]);
+
+  async function enterWorkspace(workspaceId: string) {
+    setNotice('');
+    if (!await leaveTrial() || !await allowPageChange('cluster', true)) return;
+    resetWorkspace(workspaceId);
+    setPage('cluster');
+    void loadClusterOverview();
+  }
+
+  function resetWorkspace(workspaceId: string | null) {
+    // Editor targets, pending operations and return callbacks belong to one workspace.
+    pollingGeneration.current++;
+    supersededPendingKey.current = null;
+    setOperation(null);
+    setOperationRecoveryPending(false);
+    setOperationError('');
+    setDismissedOperationId(null);
+    setOperationPresentation({ kind: 'background' });
+    setObserving(true);
+    setModelTab('general');
+    setModelIntent({ key: 'models/default' });
+    setRoutingIntent({ key: 'routing/default' });
+    setSessionIntent({ key: 'sessions/default' });
+    setDecisionIntent(null);
+    decisionReturn.current = null;
+    setDecisionDetour(false);
+    setReturningToRoute(false);
+    setVisited(new Set(workspaceId ? ['cluster'] : ['home', 'cluster']));
+    setActiveConsoleWorkspace(workspaceId);
+    setSelectedWorkspaceId(workspaceId);
+    home.invalidateCatalog();
+    void home.refreshAll();
+    setRefreshVersion(value => value + 1);
+  }
+
+  async function exitWorkspace() {
+    setNotice('');
+    if (!await leaveTrial() || !await allowPageChange('cluster', true)) return;
+    resetWorkspace(null);
+    setPage('cluster');
+    void loadClusterOverview();
+  }
+
+  const activeWorkspaces = (clusterOverview?.workspaces ?? []).filter(ws => ws.status === 'active');
+  const activeNavigation: HomeNavigationItem[] = multiWorkspaceCluster
+    ? selectedWorkspaceId
+      ? [
+          { id: 'cluster', label: language === 'zh' ? '节点管理' : 'Node management', icon: 'activity' },
+          { id: 'models', label: text.pages.models, icon: 'models' },
+          { id: 'routing', label: text.pages.routing, icon: 'route' },
+          { id: 'sessions', label: text.pages.sessions, icon: 'sessions' },
+          { id: 'gateway', label: language === 'zh' ? '采集配置' : 'Capture config', icon: 'plug' },
+        ]
+      : [
+          {
+            id: 'cluster',
+            label: language === 'zh' ? '集群管理' : 'Cluster management',
+            icon: 'activity',
+            badge: activeWorkspaces.length,
+          },
+        ]
+    : [
+        ...navigation,
+        ...(showGatewayCluster ? [{ id: 'cluster', label: text.pages.cluster, icon: 'activity' as const }] : []),
+        ...(showGatewayConfiguration ? [{ id: 'gateway', label: text.pages.gateway, icon: 'plug' as const }] : []),
+      ];
+
+  const backToCluster = language === 'zh' ? '返回集群管理' : 'Back to cluster';
+  const workspaceHeaderSlot = multiWorkspaceCluster && selectedWorkspace
+    ? <div className="sidebar-workspace-header">
+        <button type="button" className="sidebar-workspace-back" aria-label={backToCluster} title={backToCluster} onClick={() => void exitWorkspace()}>
+          <UiIcon name="arrowLeft" />
+          <span>{backToCluster}</span>
+        </button>
+        <div className="sidebar-workspace-card">
+          <strong title={selectedWorkspace.displayName}>{selectedWorkspace.displayName}</strong>
+          <div className="sidebar-workspace-card-meta">
+
+            <span className={`badge ${selectedWorkspace.status === 'archived' ? '' : 'good'}`}>
+              {selectedWorkspace.status === 'archived'
+                ? (language === 'zh' ? '已归档' : 'Archived')
+                : (language === 'zh' ? '活跃' : 'Active')}
+            </span>
+          </div>
+        </div>
+      </div>
+    : undefined;
+
+  const workspaceAfterNavSlot = multiWorkspaceCluster
+    ? selectedWorkspace
+      ? <div className="sidebar-cluster-section">
+          <button
+            type="button"
+            className="sidebar-ws-shortcut"
+            onClick={() => setAccessDialogWorkspaceId(selectedWorkspace.workspaceId)}
+          >
+            <span>{language === 'zh' ? '接入管理' : 'Access management'}</span>
+            <span className="muted">{selectedWorkspace.nodes.filter(node => !node.revoked).length}</span>
+          </button>
+          {selectedWorkspace.status === 'active' && !selectedWorkspace.isDefault && mutationAllowed && (
+            <button
+              type="button"
+              className="sidebar-ws-shortcut sidebar-ws-danger"
+              onClick={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
+            >
+              <span>{language === 'zh' ? '归档此网关…' : 'Archive gateway…'}</span>
+            </button>
+          )}
+        </div>
+      : activeWorkspaces.length > 0
+        ? <div className="sidebar-cluster-section">
+            <div className="sidebar-cluster-section-title">{language === 'zh' ? '活跃网关' : 'Active gateways'}</div>
+            {activeWorkspaces.map(ws => {
+              const online = ws.instances.filter(i => i.contact === 'recent').length;
+              return (
+                <button
+                  key={ws.workspaceId}
+                  type="button"
+                  className="sidebar-ws-shortcut"
+                  title={`${ws.displayName} (${ws.workspaceId})`}
+                  onClick={() => void enterWorkspace(ws.workspaceId)}
+                >
+                  <span>{ws.displayName}</span>
+                  <span className="muted">{online > 0 ? `${online}` : '0'}</span>
+                </button>
+              );
+            })}
+          </div>
+        : undefined
+    : undefined;
 
   useEffect(() => {
     const refresh = () => {
@@ -246,7 +473,7 @@ export function DesktopApp() {
     unknown: text.serviceUnknown,
   }[servicePresentation.state];
   const trustSuggestions = useTrustSuggestions(observing && serviceOperational && Boolean(home.desktopSnapshot), `${refreshVersion}:${home.desktopSnapshot?.catalog.plans.map(p => `${p.agent_plan_id}:${p.head.head_revision}`).join(',') ?? ''}`, page === 'home');
-  const navigationBaseLabel = servicePresentation.state === 'ready'
+  const navigationBaseLabel = servicePresentation.state === 'ready' && !management
       ? language === 'zh' ? '仅在本机运行' : 'Running locally'
       : serviceLabel;
   const navigationLabel = servicePresentation.checkFailed
@@ -383,7 +610,7 @@ export function DesktopApp() {
 
   // The trial wizard is a full page: entering it resolves the current page's editor, so while it is
   // open its inline connection is the only model editor. Leaving follows that editor's guard too.
-  async function openTrial(intent: { modelId?: string; bindingId?: string }) {
+  async function openTrial(intent: NonNullable<typeof trialIntent>) {
     const scope = editorScope(page);
     if (scope && !await requestEditorReplacement(scope)) return false;
     setTrialModelsOpen(false); setTrialIntent(intent);
@@ -396,8 +623,13 @@ export function DesktopApp() {
     return true;
   }
 
+  // A refresh invalidates the previous authority until the new snapshot arrives.
+  useEffect(() => {
+    if (page === 'cluster' && !showGatewayCluster && home.reads.service.status !== 'loading') setPage('home');
+  }, [page, showGatewayCluster, home.reads.service.status]);
+
   async function navigate(id: string) {
-    if (!navigation.some(item => item.id === id)) return;
+    if (!activeNavigation.some(item => item.id === id)) return;
     setNotice('');
     if (!await leaveTrial()) return;
     await openPageSafely(id as Page);
@@ -438,8 +670,8 @@ export function DesktopApp() {
     openPage('settings');
   }
 
-  async function switchModelTab(next: 'general' | 'decisions') {
-    if (next === modelTab || !await requestEditorReplacement(modelTab === 'general' ? 'models' : 'decisions')) return;
+  async function switchModelTab(next: ModelTab) {
+    if (next === modelTab || !await requestEditorReplacement(modelTab === 'decisions' ? 'decisions' : 'models')) return;
     setModelTab(next);
     if (next === 'decisions' && decisionDetour) { setDecisionDetour(false); setSourceRefreshKey(key => key + 1); }
   }
@@ -465,9 +697,10 @@ export function DesktopApp() {
     openPage('routing');
   }
 
-  const modelTabs = <TabList className="model-category-tabs" focusScope="models" label={language === 'zh' ? '模型类型' : 'Model categories'} value={modelTab}
+  const modelTabs = <TabList<ModelTab> className="model-category-tabs" focusScope="models" label={language === 'zh' ? '模型类型' : 'Model categories'} value={modelTab}
     onChange={switchModelTab} items={[
       { value: 'general', label: language === 'zh' ? '通用模型' : 'General models' },
+      ...(management ? [{ value: 'mappings' as const, label: language === 'zh' ? '模型映射' : 'Model mappings' }] : []),
       { value: 'decisions', label: language === 'zh' ? '决策模型' : 'Decision models' },
     ]} />;
 
@@ -521,6 +754,18 @@ export function DesktopApp() {
     setModelIntent({ key: `models/${randomId()}`, ...intent });
     openPage('models');
     return true;
+  }
+
+  function openMappedModel(sourceId: string, modelRef: string) {
+    void showModels({ sourceId, modelRef });
+  }
+
+  function openModelPlan(planId: string) {
+    const catalog = home.desktopSnapshot?.catalog;
+    if (!catalog) return;
+    const entry = routingEditorEntries(catalog.plans, management ? catalog.drafts : [])
+      .find(item => item.plan?.agent_plan_id === planId && !item.staleDraft);
+    if (entry) void showRouting({ ...entry, initialView: 'configuration', focusAlias: management });
   }
 
   async function addTrialModel() {
@@ -584,9 +829,9 @@ export function DesktopApp() {
   }
 
   useEffect(() => {
-    if (!serviceOperational) return;
+    if (!serviceOperational || management) return;
     void loadTaskHistory(true).catch(() => {});
-  }, [serviceOperational, refreshVersion]);
+  }, [serviceOperational, management, refreshVersion]);
 
   async function hydrateTask(task: AgentTask) {
     return readWorkerTask(
@@ -600,11 +845,12 @@ export function DesktopApp() {
   async function openKnownTask(taskId: string, runId?: string) {
     if (!await allowPageChange('agents', true)) return;
     setNotice('');
+    setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks', taskId });
+    openPage('agents');
+    if (!home.desktopSnapshot || management) return;
     const generation = ++taskReadGeneration.current;
     taskPager.current = null;
     setTaskRead({ status: 'loading' });
-    setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks', taskId });
-    openPage('agents');
     const locator: WorkerTaskLocator = { taskId, runId };
     try {
       const task = await readWorkerTask(locator, taskPresentation);
@@ -735,7 +981,7 @@ export function DesktopApp() {
       setNotice('');
       setAgentIntent({ key: `agents/${randomId()}`, tab: 'tasks' });
       openPage('agents');
-      void loadTaskHistory(true);
+      if (home.desktopSnapshot && !management) void loadTaskHistory(true).catch(() => {});
       return;
     }
     const currentId = operation?.operation_id ?? home.desktopSnapshot?.pending?.operation_id;
@@ -758,14 +1004,19 @@ export function DesktopApp() {
     const timeout = window.setTimeout(() => setDismissedOperationId(feedbackId), 4500);
     return () => window.clearTimeout(timeout);
   }, [operationView.phase, feedbackId]);
-  const host = hostCapabilities();
+  const workspaceConsole = management || host.workstation_model_tools === false;
+  const trialInspection = Boolean(trialIntent?.inspectOnly || workspaceConsole);
+  function openModelPerformance(planId: string) {
+    const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId);
+    if (plan) void showRouting({ key: `models/${randomId()}`, plan, initialView: 'performance' });
+  }
   return <PresentationRoot
     language={language}
     theme={preferences.resolvedTheme}
     textScale={preferences.textScale}
   >
     <div className={`app-window host-${host.host}${host.compositor_frame === true ? ' compositor-frame' : ''}`}>
-      {host.compositor_frame !== true && <header className="titlebar" data-tauri-drag-region="deep" onMouseDown={event => {
+      {host.host !== 'console' && host.compositor_frame !== true && <header className="titlebar" data-tauri-drag-region="deep" onMouseDown={event => {
         if (!hostCapabilities().titlebar || event.button !== 0 || event.detail !== 2) return;
         event.preventDefault();
         event.stopPropagation();
@@ -780,19 +1031,30 @@ export function DesktopApp() {
       </header>}
       <HomeNavigation
         language={language}
-        items={navigation}
+        items={activeNavigation}
         current={page}
         routingAttention={trustSuggestions.plans.length > 0}
         serviceLabel={navigationLabel}
         serviceReady={servicePresentation.state === 'ready'}
         serviceCheckFailed={servicePresentation.checkFailed}
+        headerSlot={workspaceHeaderSlot}
+        afterNavSlot={workspaceAfterNavSlot}
         onRetryService={() => void home.refreshDesktop()}
         onNavigate={id => void navigate(id)}
         onOpenSettings={() => void openSettings()}
+        onSignOut={host.host === 'console' ? () => void logoutConsole() : undefined}
         onOpenUpdates={host.updates && updateAvailable ? () => void openSettings(true) : undefined}
       />
       <main className="main">
         <HostNotices language={language} />
+        {workspaceArchived && page !== 'settings' && (
+          <div className="callout warn cluster-readonly-banner" role="status">
+            <UiIcon name="info" />
+            <span>{language === 'zh'
+              ? '此工作区已归档，配置、会话与审计记录仅供查看。'
+              : 'This workspace is archived. Configuration, sessions, and audit records are read-only.'}</span>
+          </div>
+        )}
         {notice && <div className="toast-stack" aria-live="polite"><div className="toast" role="status"><UiIcon name="info" /><span>{notice}</span></div></div>}
         {upgradePhaseText && <div className="callout" role="status" aria-live="polite"><UiIcon name="info" /><div><strong>{upgradePhaseText}</strong><p>{language === 'zh' ? '请等待升级完成；请保留原数据与完整安装包。' : 'Wait for the upgrade to finish. Keep the original data and complete installation package.'}</p></div></div>}
         <NativeConnectionRecovery status={home.desktopSnapshot?.native_connection} language={language} serviceResponsive={home.reads.service.status === 'ready'} onRefresh={home.refreshDesktop} onRecovered={async () => {
@@ -822,30 +1084,55 @@ export function DesktopApp() {
           </div>
         </div>}
 
-        {trialIntent && <div className="trial-page-host" hidden={trialModelsOpen}><TrialQuickStart active={!trialModelsOpen} onOpenModels={() => void addTrialModel()} onOpenPerformance={plan => { setTrialIntent(null); void showRouting({ key: `trial/${randomId()}`, plan, initialView: 'performance' }); }} onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions') || !await leaveTrial()) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }} initialModelId={trialIntent.modelId} initialBindingId={trialIntent.bindingId} language={language} mutable={mutationAllowed} snapshot={home.desktopSnapshot} operation={operation} onRepresentedOperations={setTrialOperationIds} onOperation={value => acceptOperation(value, { kind: 'routing' })} onRefresh={async () => { setObserving(true); home.invalidateCatalog(); await home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onClose={() => setTrialIntent(null)} onOpenAgent={id => { setTrialIntent(null); setAgentIntent({ key: `agents/${randomId()}`, agentId: id }); openPage('agents'); }} /></div>}
+        {trialIntent && <div className="trial-page-host" hidden={trialModelsOpen}><TrialQuickStart
+          key={trialInspection ? 'inspection' : 'workstation'}
+          inspectOnly={trialInspection}
+          active={!trialModelsOpen} onOpenModels={() => void addTrialModel()} onOpenPerformance={plan => { setTrialIntent(null); void showRouting({ key: `trial/${randomId()}`, plan, initialView: 'performance' }); }} onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions') || !await leaveTrial()) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }} initialModelId={trialIntent.modelId} initialBindingId={trialIntent.bindingId} language={language} mutable={mutationAllowed} snapshot={home.desktopSnapshot} operation={operation} onRepresentedOperations={setTrialOperationIds} onOperation={value => acceptOperation(value, { kind: 'routing' })} onRefresh={async () => { setObserving(true); home.invalidateCatalog(); await home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onClose={() => setTrialIntent(null)} onOpenAgent={id => { setTrialIntent(null); setAgentIntent({ key: `agents/${randomId()}`, agentId: id }); openPage('agents'); }} /></div>}
         <div hidden={trialOpen || page !== 'home'}><Home
             language={language}
+            management={workspaceConsole}
             observationActive={homeObservationActive}
             reads={home.reads}
             operation={homeOperation}
             trustSuggestions={trustSuggestions}
             onTrustAction={(plan, branch) => void reviewTrustAction(plan, branch)}
-            newModels={<NewModels language={language} mutable={mutationAllowed} active={!trialOpen && page === 'home'} plans={home.desktopSnapshot?.catalog.plans ?? []} refreshVersion={refreshVersion} onTry={openTrial}
+            newModels={workspaceConsole ? <><section aria-labelledby="workspace-models-title">
+              <header className="home-section-head">
+                <div>
+                  <h2 id="workspace-models-title">{language === 'zh' ? '工作区模型' : 'Workspace models'}</h2>
+                  {home.reads.compute.status === 'ready' && <span>{language === 'zh'
+                    ? `已保存接入 · ${home.reads.compute.data.sources.length}`
+                    : `Saved connections · ${home.reads.compute.data.sources.length}`}</span>}
+                </div>
+                <div>
+                  <ModelMetadataDirectory language={language} management />
+                  <button type="button" className="btn btn-quiet" onClick={() => void openTrial({ inspectOnly: true })}>{language === 'zh' ? '查看试用流程' : 'Inspect trial setup'}<UiIcon name="chevronRight" /></button>
+                  <button type="button" className="btn btn-quiet" onClick={() => void showModels()}>{language === 'zh' ? '查看模型' : 'View models'}<UiIcon name="chevronRight" /></button>
+                </div>
+              </header>
+            </section>
+              <NewModels language={language} active={!trialOpen && page === 'home'} refreshVersion={refreshVersion} browseOnly
+                catalog={home.desktopSnapshot?.catalog_error ? undefined : home.desktopSnapshot?.catalog}
+                onOpenPlan={openModelPerformance} onTry={intent => openTrial({ ...intent, inspectOnly: true })} />
+            </> : <NewModels language={language} mutable={mutationAllowed} active={!trialOpen && page === 'home'} plans={home.desktopSnapshot?.catalog.plans ?? []} refreshVersion={refreshVersion} onTry={openTrial}
               onSaveReplacement={({ plan, draft, editor }) => showRouting({ key: draft?.draft_id ?? plan.agent_plan_id, plan, draft, initialContent: editor, saveInitialDraft: true })}
               onOperation={value => acceptOperation({ ...value, safe_error_code: null }, { kind: 'model-connection' })}
-              onConnectionsChanged={() => { setObserving(true); home.invalidateCatalog(); void home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onOpenPlan={planId => { const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId); if (plan) void showRouting({ key: `models/${randomId()}`, plan, initialView: 'performance' }); }} />}
-            hasTasks={taskRead.status === 'ready' && taskRead.tasks.length > 0}
+              onConnectionsChanged={() => { setObserving(true); home.invalidateCatalog(); void home.refreshDesktop(); setRefreshVersion(value => value + 1); }} onOpenPlan={openModelPerformance} />}
+            hasTasks={!workspaceConsole && taskRead.status === 'ready' && taskRead.tasks.length > 0}
             onAction={handleHomeAction}
           /></div>
         {trialIntent && trialModelsOpen && page === 'models' && <div className="trial-model-return" role="status"><span>{language === 'zh' ? '试用设置已保留，添加模型后可返回继续。' : 'Your trial setup is retained. Return after adding a model.'}</span><button type="button" className="btn" onClick={() => void returnToTrial()}>{language === 'zh' ? '返回试用' : 'Back to trial'}</button></div>}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'general'}><ModelManagementPage
-            key={modelIntent.key}
+            key={`${workspaceScopeKey}/${modelIntent.key}`}
             language={language}
+            workstationModelTools={!workspaceConsole}
             active={!trialOpen && page === 'models' && modelTab === 'general'}
             tabs={<>{modelTabs}{decisionDetour && <div className="decision-detour" role="note"><button type="button" className="btn" onClick={() => void switchModelTab('decisions')}><UiIcon name="arrowLeft" />{language === 'zh' ? '返回决策模型 — 草稿已保留' : 'Back to decision model — draft retained'}</button></div>}</>}
-            trustedAuthority={mutationAllowed}
+            trustedAuthority={effectiveMutationAllowed}
             refreshVersion={refreshVersion}
             initialSourceId={modelIntent.sourceId}
+            initialModelRef={modelIntent.modelRef}
+            onlineTest={effectiveOnlineTest}
             startAdding={modelIntent.startAdding}
             startScanning={modelIntent.startScanning}
             notice={modelIntent.notice}
@@ -854,15 +1141,18 @@ export function DesktopApp() {
             onChanged={() => void Promise.allSettled([home.refreshCompute(), home.refreshDesktop()])}
             plans={home.desktopSnapshot?.catalog.plans}
             agents={home.agentDirectory ?? undefined}
-            onOpenPlan={planId => {
-              const plan = home.desktopSnapshot?.catalog.plans.find(item => item.agent_plan_id === planId);
-              if (plan) void showRouting({ key: plan.agent_plan_id, plan });
-            }}
+            onOpenPlan={openModelPlan}
             onCreatePlan={request => void showRouting({ key: `routing/${randomId()}`, plan: request.plan, initialModelRoute: request, initialView: 'configuration' })}
           /></div>}
+        {management && !trialOpen && page === 'models' && modelTab === 'mappings' && <RouteMappings key={`${workspaceScopeKey}/mappings`} onlineTest={gatewayTestAvailable}
+          tabs={modelTabs} language={language} plans={home.desktopSnapshot!.catalog.plans} drafts={home.desktopSnapshot!.catalog.drafts}
+          catalogError={!!home.desktopSnapshot?.catalog_error} mutable={effectiveMutationAllowed}
+          onRefresh={async () => { await home.refreshDesktop(); }} onOpenPlan={openModelPlan} onOpenModel={openMappedModel} />}
         {visited.has('models') && <div hidden={trialOpen || page !== 'models' || modelTab !== 'decisions'}><DecisionServicesPage
+          key={`${workspaceScopeKey}/decisions`}
           language={language} active={!trialOpen && page === 'models' && modelTab === 'decisions'}
-          mutable={mutationAllowed}
+          workstationModelTools={!workspaceConsole}
+          mutable={effectiveMutationAllowed}
           tabs={modelTabs} intent={decisionIntent}
           plans={home.desktopSnapshot?.catalog.plans} drafts={home.desktopSnapshot?.catalog.drafts}
           onChanged={() => void home.refreshDesktop()}
@@ -872,17 +1162,18 @@ export function DesktopApp() {
           sourceRefreshKey={sourceRefreshKey} onManageSource={sourceId => void manageDecisionSource(sourceId)}
         /></div>}
         {visited.has('routing') && <div hidden={trialOpen || page !== 'routing'}><RoutingPage
-            key={routingIntent.key}
+            key={`${workspaceScopeKey}/${routingIntent.key}`}
             language={language}
             active={!trialOpen && page === 'routing'}
             refreshVersion={refreshVersion}
             snapshot={home.desktopSnapshot}
-            mutationAllowed={mutationAllowed}
+            mutationAllowed={effectiveMutationAllowed}
             operation={operation}
             loading={home.reads.plans.status === 'loading'}
             busy={refreshing}
             onOpenServices={addDecisionForRoute}
             initialEditor={routingIntent.editor}
+            onOpenModel={management ? openMappedModel : undefined}
             suggestionPlanIds={trustSuggestions.plans.map(p => p.plan_id)}
             notice={routingIntent.notice}
             onRefresh={async () => { setObserving(true); await home.refreshDesktop(); setRefreshVersion(v => v + 1); }}
@@ -891,18 +1182,21 @@ export function DesktopApp() {
             onOpenSessions={sessionId => { void (async () => { if (!await allowPageChange('sessions')) return; setSessionIntent({ key: `sessions/${randomId()}`, sessionId }); openPage('sessions'); })(); }}
             onOperation={value => acceptOperation(value, { kind: 'routing' })}
           /></div>}
-        {visited.has('agents') && <div hidden={trialOpen || page !== 'agents'}><Agents
-            key={agentIntent.key}
+        {visited.has('agents') && <div hidden={trialOpen || page !== 'agents'}>{!home.desktopSnapshot
+          ? <ProductPage title={text.pages.agents}><p className="oc-meta" role="status">{servicePresentation.checkFailed ? navigationLabel : text.checkingRole}</p></ProductPage>
+          : <Agents
+            key={`${home.desktopSnapshot.service.daemon_role}/${agentIntent.key}`}
             language={language}
+            management={management}
             active={!trialOpen && page === 'agents'}
             operation={operation}
             initialAgentId={agentIntent.agentId}
             initialFacet={agentIntent.facet}
             initialTab={agentIntent.tab}
             initialTaskId={agentIntent.taskId}
-            taskRead={taskRead}
+            taskRead={management ? { status: 'workstation', message: text.workstationTasks } : taskRead}
             refreshVersion={refreshVersion}
-            mutationAllowed={mutationAllowed}
+            mutationAllowed={!management && mutationAllowed}
             onMutation={() => {
               setObserving(true);
               home.invalidateCatalog();
@@ -910,13 +1204,13 @@ export function DesktopApp() {
             }}
             onOperation={acceptOperation}
             onUnverifiedOperation={acceptUnverifiedOperation}
-            onTaskConfirmResidual={confirmWorkerTaskResidual}
-            onTaskCancel={async (task: AgentTask, onAccepted) => cancelWorkerTask(task, onAccepted)}
-            onOpenTasks={() => void loadTaskHistory(true)}
-            onLoadMoreTasks={() => loadTaskHistory(false)}
-            onReadTask={hydrateTask}
-            onLoadTaskResult={readWorkerTaskResultPage}
-            onCreatePlan={() => void showRouting({ key: `routing/${randomId()}` })}
+            onTaskConfirmResidual={management ? undefined : confirmWorkerTaskResidual}
+            onTaskCancel={management ? undefined : cancelWorkerTask}
+            onOpenTasks={management ? undefined : () => void loadTaskHistory(true).catch(() => {})}
+            onLoadMoreTasks={management ? undefined : () => loadTaskHistory(false)}
+            onReadTask={management ? undefined : hydrateTask}
+            onLoadTaskResult={management ? undefined : readWorkerTaskResultPage}
+            onCreatePlan={management ? undefined : () => void showRouting({ key: `routing/${randomId()}` })}
             onOpenTaskSession={sessionId => {
               void (async () => {
                 if (!await allowPageChange('sessions')) return;
@@ -924,11 +1218,12 @@ export function DesktopApp() {
                 openPage('sessions');
               })();
             }}
-          /></div>}
+          />}</div>}
         {visited.has('sessions') && <div hidden={trialOpen || page !== 'sessions'}>{observationConnectionLost
           ? <ProductPage title={text.pages.sessions}><p className="oc-meta" role="status">{nativeConnectionReadText('TRUSTED_AUTHORITY_UNAVAILABLE', language)}</p></ProductPage>
           : <Sessions
-            key={sessionIntent.key}
+            management={management}
+            key={`${workspaceScopeKey}/${sessionIntent.key}`}
             active={!trialOpen && page === 'sessions'}
             initialSession={sessionIntent.sessionId ?? null}
             initialRequest={sessionIntent.requestId ?? null}
@@ -937,7 +1232,46 @@ export function DesktopApp() {
             language={language}
             onOpenAgents={() => void openPageSafely('agents')}
           />}</div>}
+        {!trialOpen && page === 'cluster' && <div>{showGatewayCluster
+          ? multiWorkspaceCluster
+            ? selectedWorkspace
+              ? <WorkspaceInstancesView
+                  key={selectedWorkspace.workspaceId}
+                  workspace={selectedWorkspace}
+                  loading={clusterLoading}
+                  error={clusterError}
+                  language={language}
+                  mutable={mutationAllowed}
+                  onRefresh={() => void loadClusterOverview()}
+                  onManageAccess={() => setAccessDialogWorkspaceId(selectedWorkspace.workspaceId)}
+                  onArchive={() => setArchiveDialogWorkspaceId(selectedWorkspace.workspaceId)}
+                  onRenamed={() => void loadClusterOverview()}
+                />
+              : <ClusterOverviewPage
+                  language={language}
+                  overview={clusterOverview}
+                  loading={clusterLoading}
+                  error={clusterError}
+                  mutable={mutationAllowed}
+                  onRefresh={() => void loadClusterOverview()}
+                  onOpenCreate={() => setCreateWorkspaceOpen(true)}
+                  onEnterWorkspace={wsId => void enterWorkspace(wsId)}
+                  onManageAccess={ws => setAccessDialogWorkspaceId(ws.workspaceId)}
+                  onArchiveWorkspace={ws => setArchiveDialogWorkspaceId(ws.workspaceId)}
+                />
+            : <GatewayCluster title={text.pages.cluster} language={language} />
+          : <p role="status">{text.checkingRole}</p>}
+        </div>}
+        {!trialOpen && page === 'gateway' && <div>
+          <ProductPage title={multiWorkspaceCluster ? (language === 'zh' ? '采集配置' : 'Capture config') : text.pages.gateway} className="settings-page">
+            <div className="settings-wrap">{showGatewayConfiguration
+              ? <WorkspaceContentCaptureSettings key={workspaceScopeKey} language={language} readOnly={workspaceArchived} />
+              : <p role="status">{servicePresentation.checkFailed ? navigationLabel : text.checkingRole}</p>}
+            </div>
+          </ProductPage>
+        </div>}
         <div hidden={!settingsActive}><SettingsPage
+          daemonRole={home.desktopSnapshot?.service.daemon_role ?? null}
           active={settingsActive}
           language={language}
           languagePreference={preferences.languagePreference}
@@ -972,5 +1306,44 @@ export function DesktopApp() {
       </main>
     </div>
     <WebConfirmationHost />
+    {multiWorkspaceCluster && <>
+      <CreateWorkspaceDialog
+        open={createWorkspaceOpen}
+        language={language}
+        onClose={() => setCreateWorkspaceOpen(false)}
+        onCreated={() => {
+          setCreateWorkspaceOpen(false);
+          setNotice(language === 'zh' ? '网关已创建，请进入接入管理授权节点。' : 'Gateway created. Authorize nodes under Access management.');
+          void loadClusterOverview();
+        }}
+      />
+      <NodeAccessDialog
+        key={`access/${accessDialogWorkspaceId}`}
+        workspace={accessDialogWorkspaceId
+          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === accessDialogWorkspaceId) ?? null
+          : null}
+        language={language}
+        mutable={mutationAllowed}
+        onClose={() => setAccessDialogWorkspaceId(null)}
+        onChanged={() => void loadClusterOverview()}
+      />
+      <ArchiveWorkspaceDialog
+        key={`archive/${archiveDialogWorkspaceId}`}
+        workspace={archiveDialogWorkspaceId
+          ? clusterOverview?.workspaces.find(ws => ws.workspaceId === archiveDialogWorkspaceId) ?? null
+          : null}
+        language={language}
+        onClose={() => setArchiveDialogWorkspaceId(null)}
+        onArchived={() => {
+          if (selectedWorkspaceId === archiveDialogWorkspaceId) {
+            resetWorkspace(null);
+            setPage('cluster');
+          }
+          setArchiveDialogWorkspaceId(null);
+          setNotice(language === 'zh' ? '网关已归档，注册、同步和续期已停止。' : 'Gateway archived. Registration, sync and renewal are blocked.');
+          void loadClusterOverview();
+        }}
+      />
+    </>}
   </PresentationRoot>;
 }

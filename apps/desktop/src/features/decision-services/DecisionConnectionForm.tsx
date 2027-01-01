@@ -16,7 +16,8 @@ function customDraft(service: DecisionService): CustomService {
 }
 
 /** Custom extensions own their decision logic and stay separate from decision models. */
-export function DecisionConnectionForm({ initial: record, saved, language, mutable, onSave, onCancel, onProtocol }: {
+export function DecisionConnectionForm({ initial: record, saved, language, mutable, onSave, onCancel, onProtocol, workstationModelTools = true }: {
+  workstationModelTools?: boolean;
   initial: DecisionService; saved: boolean; language: 'zh' | 'en'; mutable: boolean;
   onSave(service: DecisionServiceV3, secret: string | null, test: boolean): Promise<unknown>;
   onCancel(): void; onProtocol(): void;
@@ -32,7 +33,7 @@ export function DecisionConnectionForm({ initial: record, saved, language, mutab
   const secret = useRef<HTMLInputElement>(null), form = useRef<HTMLFormElement>(null);
   const connection = draft.connection;
   const dirty = !saved || JSON.stringify(draft) !== JSON.stringify(initial) || hasSecret;
-  useDiscardGuard('decisions', dirty || busy, language, async () => {
+  useDiscardGuard('decisions', (mutable && dirty) || busy, language, async () => {
     if (busy || !await confirmDiscard(language)) return false;
     if (secret.current) secret.current.value = '';
     onCancel();
@@ -84,7 +85,8 @@ export function DecisionConnectionForm({ initial: record, saved, language, mutab
   const endpointField = <label className="field"><span className="field-label">{t('完整接入点', 'Complete endpoint')}</span><input className="input" name="endpoint" type="url" required maxLength={2048} aria-invalid={!!issues.endpoint} value={connection.endpoint} placeholder="https://…" onChange={event => setEndpoint(event.target.value)} />{fieldError('endpoint')}<span className="field-help">{t('HiRoute 向此地址发送 POST 请求，不追加路径。', 'HiRoute sends POST requests to this URL without adding a path.')}</span></label>;
   const title = saved ? t('编辑自定义扩展', 'Edit custom extension') : t('接入自定义扩展', 'Connect custom extension');
   return <form ref={form} noValidate className="decision-connection-form" onSubmit={event => { event.preventDefault(); void submit(true); }}>
-    <fieldset className="detail-fieldset" disabled={!mutable || busy}>
+    {!workstationModelTools && !mutable && <p className="field-help" role="status">{t('可查看和展开配置字段；保存与测试需要可写的管理服务连接。', 'Review and expand the configuration fields. Saving and testing require a writable management connection.')}</p>}
+    <fieldset className="detail-fieldset" disabled={(workstationModelTools && !mutable) || busy}>
       <header className="editor-section decision-heading"><DecisionIcon language={language} /><div><h2>{title}</h2><p>{t('由你的服务选择类别和模型组，可选评分仅用于观察。', 'Your service selects the category and group, with optional scores for observation.')}</p></div></header>
       <section className="editor-section decision-form-fields">
         <><div className="decision-protocol-intro"><p>{t('HiRoute 发送允许的类别、模型组和可见执行历史；扩展选择类别和模型组，可选的前段评分仅用于观察。', 'HiRoute sends allowed categories, groups and visible execution history. The extension selects the category and group; optional prior-stage scores are observation only.')}</p><button type="button" className="btn" onClick={onProtocol}>{t('查看接入协议', 'View protocol')}<UiIcon name="chevronRight" /></button></div>{endpointField}<label className="field"><span className="field-label">{t('认证方式', 'Authentication')}</span><select className="input" value={authMode} onChange={event => setAuth(event.target.value as AuthMode)}><option value="none">{t('无需认证', 'No authentication')}</option><option value="bearer">Bearer Token</option><option value="header">{t('自定义请求头', 'Custom header')}</option></select></label>
@@ -93,7 +95,7 @@ export function DecisionConnectionForm({ initial: record, saved, language, mutab
         {credentialNotice && <p className="field-help" role="status">{credentialNotice}</p>}
         {connection.auth_header && <div className="field"><label className="field-label" htmlFor="decision-credential">{authMode === 'bearer' ? 'Bearer Token' : t('请求头的完整值', 'Full header value')}</label>
           {!!connection.auth_header.value_secret_ref && !replacing && <div className="decision-credential-saved"><UiIcon name="lock" /><span>{t('已配置', 'Configured')}</span><button className="btn btn-quiet" type="button" onClick={() => { setReplacing(true); requestAnimationFrame(() => secret.current?.focus()); }}>{t('更换', 'Replace')}</button></div>}
-          <SecretTransportWarning language={language} /><div className="decision-secret-input" hidden={!!connection.auth_header.value_secret_ref && !replacing}><input ref={secret} id="decision-credential" name="credential" className="input" type={revealed ? 'text' : 'password'} autoComplete="new-password" required={!connection.auth_header.value_secret_ref || replacing} maxLength={32768} aria-invalid={!!issues.credential} placeholder={authMode === 'header' ? t('例如 Bearer your-token', 'For example Bearer your-token') : t('输入 Key 或 Token', 'Enter a key or token')} onChange={event => { setHasSecret(!!event.target.value); setCredentialNotice(''); setIssues({}); }} /><button className="btn btn-quiet" type="button" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? t('隐藏', 'Hide') : t('显示', 'Show')}</button></div>
+          <SecretTransportWarning language={language} /><div className="decision-secret-input" hidden={!!connection.auth_header.value_secret_ref && !replacing}><input ref={secret} id="decision-credential" name="credential" className="input" disabled={!mutable} type={revealed ? 'text' : 'password'} autoComplete="new-password" required={!connection.auth_header.value_secret_ref || replacing} maxLength={32768} aria-invalid={!!issues.credential} placeholder={authMode === 'header' ? t('例如 Bearer your-token', 'For example Bearer your-token') : t('输入 Key 或 Token', 'Enter a key or token')} onChange={event => { setHasSecret(!!event.target.value); setCredentialNotice(''); setIssues({}); }} /><button className="btn btn-quiet" type="button" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? t('隐藏', 'Hide') : t('显示', 'Show')}</button></div>
           {replacing && !!connection.auth_header.value_secret_ref && <button className="btn btn-quiet" type="button" onClick={() => { if (secret.current) secret.current.value = ''; setReplacing(false); setHasSecret(false); setRevealed(false); }}>{t('保留已保存的认证', 'Keep saved credential')}</button>}
           {fieldError('credential')}{authMode === 'bearer' && <span className="field-help">{t('只需填写 Token，HiRoute 自动添加 Bearer 前缀。', 'Enter the token only. HiRoute adds the Bearer prefix.')}</span>}
         </div>}

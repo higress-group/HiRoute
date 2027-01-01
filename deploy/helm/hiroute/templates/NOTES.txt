@@ -1,0 +1,19 @@
+{{- $phase := .Values.phase | default "database" -}}
+{{- $deletion := .Values.redis.deletion | default dict -}}
+{{- if ne $phase "database" }}
+Gateway enrollment uses HiRoute join credentials and independent node certificates.
+Place each workspace's join.token in its Gateway group's configured Secret.
+Join tokens are reusable until manually disabled or the gateway is archived.
+Node certificates remain short-lived and renew through authenticated connections.
+The node-signing CA private key stays in Management only.
+
+{{- if $deletion.username }}
+Management Redis shared deletion consumer is configured. Confirm its Redis receipt
+and per-replica cleanup progress before declaring a session fully erased.
+{{- else }}
+Management Redis shared deletion consumer is NOT CONFIGURED.
+PostgreSQL local erasure remains available, but shared cleanup stays pending.
+Provision a separate Management Redis ACL and set redis.deletion.username and
+redis.deletion.existingSecret. See docs/management-session-deletion.md.
+{{- end }}
+{{- end }}

@@ -1,0 +1,46 @@
+.modal.model-test { height: min(690px, calc(100dvh - 48px)); }
+.modal.model-test-gateway { height: min(760px, calc(100dvh - 48px)); }
+.model-test .modal-body {
+  flex: 1;
+  display: grid;
+  grid-template-rows: minmax(0, max-content) minmax(min(170px, 40%), 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.model-test-form, .model-test-result { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.model-test-form { display: grid; align-content: start; gap: 12px; }
+.model-test-output {
+  border-top: 1px solid var(--divider);
+  padding-top: 12px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+}
+.model-test-heading, .model-test-wait { display: flex; gap: 10px; align-items: center; }
+.model-test-wait { align-self: start; font-size: 13px; }
+.model-test-heading { justify-content: space-between; font-size: 14px; }
+.model-test-output p { margin: 0; }
+.model-test-output > .field-help, .model-test-wait { overflow: auto; }
+.model-test-wait .oc-spinner { flex-shrink: 0; }
+.model-test-access { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 570px) { .model-test-access { grid-template-columns: minmax(0, 1fr); } }
+.model-test .field-label { margin: 0; }
+.model-test .field, .model-test .field + .field { min-width: 0; display: grid; gap: 6px; margin: 0; }
+.model-test textarea.input { min-height: 84px; resize: vertical; padding-block: 10px; line-height: 1.5; }
+.model-test dl { display: grid; gap: 6px 18px; grid-template-columns: minmax(0, auto) minmax(0, 1fr); margin: 0; font-size: 13px; }
+.model-test dt { color: var(--text-muted); }
+.model-test dd { margin: 0; font-weight: 550; }
+.model-test-result { display: grid; align-content: start; gap: 8px; font-size: 14px; }
+.model-test-reply { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
+.model-test .modal-body > *, .model-test .field > * { min-width: 0; }
+.model-test .modal-foot { flex-wrap: wrap; }
+.model-test .modal-foot .btn { min-width: 104px; }
+@media (max-width: 420px), (max-height: 560px) {
+  .model-test .modal-head, .model-test .modal-body, .model-test .modal-foot { padding: 12px 14px; }
+  .model-test .modal-foot .btn { min-width: 0; }
+  .model-test .modal-body { gap: 10px; }
+}
+.model-test .test-time { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--text-muted); }
+
+.model-test-inputs { display: grid; gap: 14px; min-width: 0; border: 0; margin: 0; padding: 0; }

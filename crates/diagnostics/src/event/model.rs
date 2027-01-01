@@ -568,12 +568,14 @@ pub enum WireCommitState {
     Poisoned,
 }
 
-/// Only a native identifier from the selected encoder may construct this field.
+/// Bounded native provider or model identifier admitted to diagnostic records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct NativeModelId(String);
+pub struct NativeIdentifier(String);
 
-impl NativeModelId {
+pub type NativeModelId = NativeIdentifier;
+
+impl NativeIdentifier {
     pub fn new(value: &str) -> Option<Self> {
         (!value.is_empty()
             && value.len() <= 256
@@ -585,17 +587,16 @@ impl NativeModelId {
     }
 }
 
-impl<'de> Deserialize<'de> for NativeModelId {
+impl<'de> Deserialize<'de> for NativeIdentifier {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Identifier;
         impl<'de> serde::de::Visitor<'de> for Identifier {
-            type Value = NativeModelId;
+            type Value = NativeIdentifier;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a bounded native model identifier")
+                f.write_str("a bounded native identifier")
             }
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                NativeModelId::new(value)
-                    .ok_or_else(|| E::custom("invalid native model identifier"))
+                NativeIdentifier::new(value).ok_or_else(|| E::custom("invalid native identifier"))
             }
         }
         deserializer.deserialize_str(Identifier)

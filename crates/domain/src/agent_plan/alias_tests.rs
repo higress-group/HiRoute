@@ -129,3 +129,26 @@ fn local_pinyin_defaults_are_readable_deterministic_and_keep_mixed_segments() {
         registry.suggest_alias("重庆").unwrap()
     );
 }
+
+#[test]
+fn rename_requires_the_exact_live_alias_and_a_fresh_name() {
+    let mut registry = AliasRegistryV1::default();
+    let plan = AgentPlanId::parse("plan/a").unwrap();
+    let other = AgentPlanId::parse("plan/b").unwrap();
+    let old = registry
+        .allocate_custom(plan.clone(), ModelAlias::parse_custom("old").unwrap())
+        .unwrap();
+    let taken = registry
+        .allocate_custom(other, ModelAlias::parse_custom("taken").unwrap())
+        .unwrap();
+    let fresh = ModelAlias::parse_custom("fresh").unwrap();
+    let before = registry.clone();
+    assert!(registry.rename(&plan, &old, taken.clone()).is_err());
+    assert!(registry.rename(&plan, &taken, fresh.clone()).is_err());
+    assert_eq!(before, registry);
+    registry.rename(&plan, &old, fresh.clone()).unwrap();
+    assert!(registry.tombstones.contains(&old));
+    assert!(!registry.retired_plan_ids.contains(&plan));
+    assert_eq!(registry.alias_for(&plan), Some(&fresh));
+    registry.validate().unwrap();
+}

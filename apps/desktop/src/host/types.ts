@@ -16,6 +16,7 @@ export type HostCapabilities = {
   reconnect?: boolean;
   native_clipboard?: boolean;
   presentation?: boolean;
+  workstation_model_tools?: boolean;
   directory_reveal: 'native' | 'path';
   diagnostic_directory?: string;
   recovery_directory?: string;

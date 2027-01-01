@@ -1,0 +1,19 @@
+# Existing object names only. See the Chinese deployment guide for the required keys.
+postgresql:
+  mode: bundled
+  migrationSecret: hiroute-pg-migration
+  runtimeSecret: hiroute-pg-runtime
+  caConfigMap: hiroute-pg-ca
+  bundled:
+    # PostgreSQL 16.16 Alpine from contracts/management-postgres.v1.json (Linux ARM64).
+    image: postgres@sha256:bd7ee7ad632fed07440771fdf4e3d244c8cc383126787f34bdacdac5a7bce891
+    distribution: alpine # Official Alpine uses postgres UID/GID 70; Debian uses 999.
+    imagePullPolicy: IfNotPresent
+    tlsSecret: hiroute-postgres-tls
+    storage:
+      existingClaim: ""
+      storageClassName: ""
+      size: 10Gi
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}

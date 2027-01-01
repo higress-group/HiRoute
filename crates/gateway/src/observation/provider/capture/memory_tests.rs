@@ -2,6 +2,9 @@ use hiroute_gateway_core::runtime::body::BudgetTree;
 use serde_json::json;
 
 use super::*;
+use crate::server::core_runtime::observation::{
+    GatewayObservation, GatewayObservationSinks, OtelContentPolicy,
+};
 use crate::server::core_runtime::profiles::fixed_reasoning;
 
 fn tracker(budget: StreamBudget) -> (CanonicalResponseTracker, NativeResponseProjector) {
@@ -56,6 +59,31 @@ fn created() -> serde_json::Value {
 fn delta(text: &str) -> serde_json::Value {
     json!({"type":"response.output_text.delta", "item_id":"message",
         "output_index":0, "content_index":0, "delta":text})
+}
+
+#[test]
+fn observation_constructors_keep_independent_runtime_queue_capacities() {
+    const MIB: usize = 1024 * 1024;
+    let runtime = GatewayObservation::with_runtime_sinks_and_workspace_key(
+        GatewayObservationSinks::discard(),
+        OtelContentPolicy::Disabled,
+        [1; 32],
+    );
+    assert_eq!(
+        runtime.channels.execution.content_capacity(),
+        Some(16 * MIB)
+    );
+    assert_eq!(runtime.channels.content.content_capacity(), Some(128 * MIB));
+    assert_eq!(runtime.channels.response_capture.capacity_bytes, 32 * MIB);
+
+    let capacity = 48 * 1024;
+    let explicit = GatewayObservation::with_sinks(capacity, GatewayObservationSinks::discard());
+    assert_eq!(
+        explicit.channels.execution.content_capacity(),
+        Some(capacity)
+    );
+    assert_eq!(explicit.channels.content.content_capacity(), Some(capacity));
+    assert_eq!(explicit.channels.response_capture.capacity_bytes, capacity);
 }
 
 #[test]

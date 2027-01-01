@@ -15,13 +15,7 @@ impl HostAuthority for ConsoleAuthority {
         revisions: &RevisionSetV1,
         operation: &'static str,
     ) -> Result<Zeroizing<String>, String> {
-        let secret = Zeroizing::new(hiroute_product_session::random_id()?);
-        let expires = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| "CLOCK_UNAVAILABLE")?
-            .as_secs()
-            .checked_add(60)
-            .ok_or("CLOCK_UNAVAILABLE")?;
+        let (secret, expires) = new_grant()?;
         let registration =
             hiroute_local_storage::ApplyCapabilityRegistrationV1::from_protected_launcher(
                 secret.to_string(),
@@ -30,7 +24,7 @@ impl HostAuthority for ConsoleAuthority {
                 operation,
                 digest.clone(),
                 revisions.clone(),
-                i64::try_from(expires).map_err(|_| "CLOCK_UNAVAILABLE")?,
+                expires,
             )
             .map_err(|_| "CAPABILITY_INVALID")?;
         self.0.register_apply_capability(registration)?;
@@ -51,4 +45,18 @@ impl HostAuthority for ConsoleAuthority {
         self.0
             .release_manual_protected_input(&candidate.candidate_ref)
     }
+}
+
+pub(crate) fn new_grant() -> Result<(Zeroizing<String>, i64), String> {
+    let secret = Zeroizing::new(hiroute_product_session::random_id()?);
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "CLOCK_UNAVAILABLE")?
+        .as_secs()
+        .checked_add(60)
+        .ok_or("CLOCK_UNAVAILABLE")?;
+    Ok((
+        secret,
+        i64::try_from(expires).map_err(|_| "CLOCK_UNAVAILABLE")?,
+    ))
 }

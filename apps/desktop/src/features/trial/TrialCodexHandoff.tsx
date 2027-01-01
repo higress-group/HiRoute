@@ -1,11 +1,27 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '../../host';
+import { Disclosure } from '../../ui';
 import { CodexHistoryNotice, CodexLaunchInstructions } from '../agents/CodexAccessPanel';
 import { editorFingerprint, agentEditorSeed } from '../agents/editor-state';
 import { agentModelStatus } from '../agents/status';
 import type { Agent, AgentSnapshot } from '../agents/types';
 
 export type TrialCodexTarget = { contextId: string; fingerprint: string; nativeTarget: Agent['native_target'] };
+
+export function TrialCodexHandoffInspection({ desktop, language }: { desktop: boolean; language: 'zh' | 'en' }) {
+  const t = (zh: string, en: string) => language === 'zh' ? zh : en;
+  return <section className="trial-codex-handoff" aria-label={t('开始使用 Codex', 'Start using Codex')}>
+    {desktop ? <p className="field-help">{t('在工作站的 Agent 设置中启动独立 Codex Desktop，然后创建新会话。', 'Open the independent Codex Desktop from Agent settings on the workstation, then start a new session.')}</p> : <>
+      <Disclosure label={t('HiRoute profile · 按需使用', 'HiRoute profile · on demand')} language={language}>
+        <p>{t('在工作站终端使用桌面端核实的启动命令开启 Codex CLI。', 'Start Codex CLI with the launch command verified in HiRoute Desktop on the workstation.')}</p>
+      </Disclosure>
+      <Disclosure label={t('默认接入', 'Default connection')} language={language}>
+        <p>{t('重启使用该配置目录的 Codex CLI 或 Desktop，然后创建新会话。', 'Restart the Codex CLI or Desktop that uses the mapped configuration directory, then start a new session.')}</p>
+      </Disclosure>
+    </>}
+    <p className="field-help">{t('启动方式与命令由工作站核实。', 'The workstation verifies the launch mode and command.')}</p>
+  </section>;
+}
 
 /** Read the confirmed native target only; do not rescan unrelated Agents. */
 export function TrialCodexHandoff({ target, mutable, language }: { target: TrialCodexTarget; mutable: boolean; language: 'zh' | 'en' }) {

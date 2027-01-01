@@ -24,6 +24,7 @@ from publication_product import Product
 from publication_process import AgentSettingsPreviewBlocked
 import standalone_headless_product as headless
 import quickstart_analysis
+import observation_native_retry_product as native_retry
 from dsh_native_context import DshModelSettings, read_patch, encode_patch
 from decision_services_product import DecisionEndpoint
 from additional_native_history_product import (
@@ -287,6 +288,53 @@ class ObservationReadRetryTests(unittest.TestCase):
             'observation_read': {'reason': 'reader_busy', 'retry_after_ms': 100, 'action': 'retry_read'},
         }}
 
+    def test_native_retry_waits_for_the_matching_index_before_reading_content(self):
+        product = Product.__new__(Product)
+        body = {'state': 'available', 'chunks': [{'text': 'original input'}]}
+
+        def read(_, view, page):
+            self.assertEqual(view, 'content')
+            self.assertEqual(page, {'request_id': 'original', 'content_id': 'body', 'cursor': None})
+            self.assertAlmostEqual(self.now, .05)
+            return body
+
+        with patch.object(native_retry, 'rows', side_effect=[[], [(1,)]]) as check, \
+                patch.object(native_retry, 'query', side_effect=read) as query:
+            self.assertEqual(native_retry.indexed_content(product, 'original', 'body'), body)
+        self.assertEqual([call.args[2] for call in check.call_args_list],
+                         [('original', 'body')] * 2)
+        query.assert_called_once()
+
+    def test_native_retry_reads_only_the_original_page_after_busy(self):
+        page = {'request_id': 'original', 'content_id': 'body', 'cursor': None}
+        body = {'state': 'available', 'chunks': [{'text': 'original input'}]}
+        replies = [(6, self.busy()), (0, {'status': 'succeeded', 'data': body})]
+        with patch.object(Product, 'public_cli', side_effect=replies) as cli:
+            self.assertEqual(native_retry.query(Product.__new__(Product), 'content', page), body)
+        first, second = cli.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(first.args, ('sessions show', {
+            'schema': 'hiroute.observation.query/v2', 'read_failure_details': True,
+            'intent': {'view': 'content', 'query': page}}))
+        self.assertEqual(first.kwargs, {'success': False})
+        self.assertAlmostEqual(self.now, .1)
+
+    def test_native_retry_does_not_mask_persistent_or_unclassified_errors(self):
+        busy = self.busy()
+        storage = self.busy()
+        storage['error']['observation_read']['reason'] = 'storage_unavailable'
+        for error in (storage, {'error': {'code': 'OBSERVATION_UNAVAILABLE'}}, busy):
+            with self.subTest(error=error), patch.object(Product, 'public_cli',
+                    return_value=(6, error)) as cli:
+                with self.assertRaises(AssertionError) as failure:
+                    native_retry.query(Product.__new__(Product), 'content', {})
+                self.assertIn(error, failure.exception.args[0])
+                if error is busy:
+                    self.assertGreater(cli.call_count, 1)
+                    self.assertLessEqual(self.now, 5)
+                else:
+                    self.assertEqual(cli.call_count, 1)
+
     def test_busy_then_success_reuses_exact_scope_cursor_and_body(self):
         busy = self.response(self.busy(), 6)
         success = self.response({'status': 'succeeded', 'data': {'costs': [7]}})
@@ -540,6 +588,47 @@ class SettingsBlockerEvidenceTests(unittest.TestCase):
         error = AgentSettingsPreviewBlocked([row] * 30)
         self.assertEqual(len(error.diagnostic_blockers), 16)
         self.assertTrue(all(len(row['capabilities']) == 7 for row in error.diagnostic_blockers))
+
+
+class ProtectedGrantAckTests(unittest.TestCase):
+    def setUp(self):
+        self.product = SimpleNamespace(cap_w=10, cap_ack_r=11)
+        self.frame = {'registration_id': 'a' * 64}
+        self.reply = {'schema': 'hiroute.protected-apply-ack/v2',
+                      'registration_id': self.frame['registration_id'], 'registered': True}
+
+    def exchange(self, reply, first_delay, byte_delay=0):
+        data = iter(json.dumps(reply).encode() + b'\n')
+        now = 0
+
+        def wait(readers, _writers, _errors, remaining):
+            nonlocal now
+            delay = first_delay if now == 0 else byte_delay
+            now += delay
+            return (readers if delay <= remaining else [], [], [])
+
+        with patch('publication_product.time.monotonic', side_effect=lambda: now), \
+                patch('publication_product.select.select', side_effect=wait), \
+                patch('publication_product.os.read', side_effect=lambda *_: bytes([next(data)])), \
+                patch('publication_product.os.write') as write:
+            try:
+                Product.register_protected_frame(self.product, self.frame)
+            finally:
+                write.assert_called_once()
+
+    def test_delayed_ack_requires_the_original_positive_reply(self):
+        self.exchange(self.reply, 2.2)
+        for reply in (dict(self.reply, registered=False), dict(self.reply, registration_id='b' * 64)):
+            with self.assertRaises(AssertionError):
+                self.exchange(reply, 0)
+
+    def test_oversized_ack_is_rejected_before_decoding(self):
+        with self.assertRaisesRegex(AssertionError, 'oversized protected grant acknowledgement'):
+            self.exchange(dict(self.reply, registration_id='b' * 1024), 0)
+
+    def test_partial_ack_cannot_renew_the_deadline(self):
+        with self.assertRaisesRegex(AssertionError, 'acknowledgement timeout'):
+            self.exchange(self.reply, 0.1, byte_delay=0.1)
 
 
 class ProductFailureEvidenceTests(unittest.TestCase):

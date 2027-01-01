@@ -221,7 +221,7 @@ impl<T: AttemptTransport> AttemptExchange<T> {
         generation: AttemptGeneration,
         plan_revision: PlanRevision,
         target: AttemptTargetOwner,
-        transport: T,
+        mut transport: T,
         request: PreparedAttemptHttpRequest,
         body_plans: AttemptBodyPlans,
         timeouts: AttemptTimeouts,
@@ -231,6 +231,7 @@ impl<T: AttemptTransport> AttemptExchange<T> {
         write_quantum: usize,
         cancellation: CancellationToken,
     ) -> Result<Self, AttemptError> {
+        transport.configure_response_observer(request.body.response_observer());
         if write_quantum == 0 {
             return Err(AttemptError::ZeroWriteQuantum);
         }

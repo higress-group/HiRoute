@@ -53,34 +53,7 @@ impl LocalObservationStore {
         &self,
         link: &RunObservationLink,
     ) -> Result<(), ObservationV2Error> {
-        for value in [
-            &link.task_id,
-            &link.run_id,
-            &link.producer_epoch,
-            &link.source_event_id,
-            &link.plan_id,
-            &link.plan_revision,
-            &link.publication_ref,
-            &link.harness_id,
-            &link.protocol_kind,
-        ] {
-            if !identifier(value) {
-                return Err(ObservationV2Error::Invalid);
-            }
-        }
-        for value in [
-            &link.native_session_id,
-            &link.native_turn_id,
-            &link.parent_context_ref,
-            &link.continued_from_run_id,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !identifier(value) {
-                return Err(ObservationV2Error::Invalid);
-            }
-        }
+        validate_run_link(link)?;
         let body = serde_json::to_string(link).map_err(|_| ObservationV2Error::Invalid)?;
         let digest =
             hiroute_domain::CanonicalDigest::of(link).map_err(|_| ObservationV2Error::Invalid)?;
@@ -204,4 +177,36 @@ pub(super) fn authorized_link(
         return Err(ObservationV2Error::RelationshipConflict);
     }
     Ok(Some(link))
+}
+
+pub fn validate_run_link(link: &RunObservationLink) -> Result<(), ObservationV2Error> {
+    for value in [
+        &link.task_id,
+        &link.run_id,
+        &link.producer_epoch,
+        &link.source_event_id,
+        &link.plan_id,
+        &link.plan_revision,
+        &link.publication_ref,
+        &link.harness_id,
+        &link.protocol_kind,
+    ] {
+        if !identifier(value) {
+            return Err(ObservationV2Error::Invalid);
+        }
+    }
+    for value in [
+        &link.native_session_id,
+        &link.native_turn_id,
+        &link.parent_context_ref,
+        &link.continued_from_run_id,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !identifier(value) {
+            return Err(ObservationV2Error::Invalid);
+        }
+    }
+    Ok(())
 }

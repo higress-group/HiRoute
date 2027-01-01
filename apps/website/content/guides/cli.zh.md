@@ -29,6 +29,7 @@ CLI 参考：https://hiroute.ai/zh/docs/cli/
 - Agent 的模型路由和内置技能：agents connect preview / apply / status · agents restore
 - 委派任务与任务记录：worker plans / exec / list / status / result / continue / cancel
 - 会话、模型表现与用量：sessions · observation plan-quality · observation plan-trust · value show
+- 企业采集元数据：sessions status --tier2-coverage
 
 界面与 CLI 连接同一个 HiRoute 服务，共用配置和执行记录。先读取现状并复用已有配置；参数以本机命令 --help 和 hiroute schema show --command-id COMMAND_ID --include-schema 为准。按内置技能完成所需预览、应用与核验，最后说明结果。
 ```
@@ -264,12 +265,32 @@ hiroute sessions list --include-unlinked --limit 50 --output json
 hiroute sessions show <SESSION_ID> --output json
 hiroute sessions receipt <RECEIPT_ID> --output json
 hiroute sessions status --output json
+hiroute sessions status --tier2-coverage --output json
 hiroute value show --routing <PLAN_ID> --session <SESSION_ID> --output json
 hiroute observation plan-quality samples --plan-id <PLAN_ID> --output json
 hiroute observation plan-quality samples --session-id <SESSION_ID> --limit 50 --output json
 ```
 
 默认会话查询返回执行记录和时间线，不返回对话正文。`receipt` 展示实际路由、模型和供应商报告的 token 用量；缺少可靠价格时，金额显示为未知，不会当成零费用。
+
+企业 Gateway 通过有界内存 Direct 缓冲投递用量，已提交的请求事实与收据保存在 PostgreSQL。
+私有 Gateway 指标展示待投递批次和字节、重试、拒绝与丢弃。崩溃或长时间故障可能丢失
+未确认的观测；未观察的尾部没有精确计数。缺失的供应商用量与费用须用独立上游证据对账。
+
+企业管理端的 `sessions status --tier2-coverage` 查询当前服务工作区及记账代次的
+Tier 2 `accounted_prefix` 覆盖元数据，直接返回
+`hiroute.observation.tier2-coverage/v1` 报告，不返回对话正文。
+已收到记录与生产者明确声明丢失的记录分别计数；存在未知缺口或不确定尾部时，
+`coverage_ratio` 保持 `null`，不能由这些计数推算供应商 token 或费用。
+普通 Local adapter 对这个管理端专用视图返回不可用，不会返回伪空报告。
+
+该参数默认最多返回 100 条流。需要 1–200 条流时，将
+`{"view":"tier2_coverage","limit":200}` 保存为 `tier2-coverage.json`，再运行
+`hiroute sessions status --request-file tier2-coverage.json --output json`；
+`--request-stdin` 接受相同的严格请求。不接受额外的 `--limit` 人工参数，也不接受
+工作区、代次、时间或 cursor 覆盖。`truncated` 与 `gaps_truncated` 表示结果受限，
+此报告没有续页游标。每条命令只选择一种状态视图或一种 JSON 输入来源。
+默认 `sessions status` 汇总仍可独立查询。
 
 `observation plan-quality samples` 至少需要 `--plan-id` 或 `--session-id` 之一，用来查询指定计划或会话的执行阶段与评分。`branch_execution` 记录实际任务分支、模型组、组内候选和当时判断标准；本轮选择原因与后续阶段评分分别保存。`--competence below-floor|meets-floor` 按阶段冻结的胜任下限筛选，`--unrated` 查看缺失或部分评分；未评分不等于零。返回游标用于继续分页，此查询不会调用模型或返回受保护的对话正文。
 

@@ -16,6 +16,7 @@ mod plan_quality_field_tests;
 mod trust_cost;
 pub(crate) use plan_quality::routing_reason;
 mod relation;
+pub use relation::validate_run_link;
 mod requests;
 mod routing_observations;
 pub(crate) mod routing_timeline;
@@ -232,3 +233,20 @@ pub(super) fn check_visibility(
     }
     Ok(())
 }
+
+pub use routing_observations::summarize_projected_routing_observations;
+
+pub use routing_timeline::{ProjectedTimelineRequest, project_committed_timeline};
+
+pub use crate::analysis::{
+    ApiComparisonAccumulator, ApiComparisonInputV1, ApiComparisonPricingV1, ProjectedComparison,
+};
+pub use api_equivalent::comparison_report;
+
+pub use crate::analysis::ProjectedTurnMember;
+
+pub use crate::analysis::{
+    ProjectedAnalysisComparison, ProjectedAnalysisCostReport, ProjectedAnalysisCostSelection,
+    ProjectedAnalysisRequestCost, ProjectedAnalysisRoutingRow, ProjectedRecordedCostRow,
+    evaluate_projected_analysis_costs, project_analysis_transitions,
+};

@@ -97,6 +97,100 @@ fn materialization_failure(
 }
 
 #[test]
+fn an_unsent_guard_rejection_advances_frozen_credentials_without_counting_a_provider_call() {
+    let now = Instant::now();
+    let mut session = session(
+        now,
+        vec![candidate(1, &["key-a", "key-b"]), candidate(2, &["key-c"])],
+    );
+    let realtime = RealtimeRoutingFacts::default();
+    let mut failure = materialization_failure(now, "credential_exhausted", None);
+    failure.class = AttemptFailureClass::Credential;
+    failure.provider = None;
+    failure.termination_reason = ObservationLabel::new("request_send_guard_rejected").unwrap();
+    for expected in ["key-a", "key-b", "key-c"] {
+        let mut selected = session
+            .select_next(selection_request(now, 1, 3, &realtime))
+            .unwrap()
+            .unwrap();
+        selected.attempt_id = hiroute_gateway_core::runtime::attempt::AttemptId(7);
+        assert_eq!(selected.credential_ref.as_str(), expected);
+        let disposition = session.decide_failure(&selected, &failure).unwrap();
+        assert_eq!(
+            disposition,
+            if expected == "key-c" {
+                Disposition::Terminate
+            } else {
+                Disposition::Continue
+            }
+        );
+        assert!(!session.upstream_attempted);
+        assert!(matches!(
+            session.preparation_failure,
+            Some(PreparationFailure::CredentialUnavailable)
+        ));
+    }
+    let reply = session.exhaustion_local_reply(now).unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&reply.body)
+            .unwrap()
+            .contains("CREDENTIAL_UNAVAILABLE")
+    );
+}
+
+#[test]
+fn ordinary_uncommitted_connect_failure_keeps_its_existing_attempt_semantics() {
+    let now = Instant::now();
+    let mut session = session(now, vec![candidate(1, &["key-a", "key-b"])]);
+    let mut selected = session
+        .select_next(selection_request(
+            now,
+            1,
+            3,
+            &RealtimeRoutingFacts::default(),
+        ))
+        .unwrap()
+        .unwrap();
+    selected.attempt_id = hiroute_gateway_core::runtime::attempt::AttemptId(7);
+    let mut failure = materialization_failure(now, "connect", None);
+    failure.class = AttemptFailureClass::Connect;
+    failure.provider = None;
+    assert!(!failure.is_unsent_guard_rejection());
+    assert_eq!(
+        session.decide_failure(&selected, &failure).unwrap(),
+        Disposition::Terminate
+    );
+    assert!(session.upstream_attempted);
+    assert_eq!(session.credential_index, 0);
+}
+
+#[test]
+fn durable_send_admission_failure_never_bypasses_the_budget_with_another_key() {
+    let now = Instant::now();
+    let mut session = session(now, vec![candidate(1, &["key-a", "key-b"])]);
+    let mut selected = session
+        .select_next(selection_request(
+            now,
+            1,
+            3,
+            &RealtimeRoutingFacts::default(),
+        ))
+        .unwrap()
+        .unwrap();
+    selected.attempt_id = hiroute_gateway_core::runtime::attempt::AttemptId(7);
+    let mut failure = materialization_failure(now, "materialization", None);
+    failure.provider = None;
+    failure.termination_reason = ObservationLabel::new("request_send_commit_rejected").unwrap();
+    assert!(failure.is_unsent_admission_rejection());
+    assert_eq!(
+        session.decide_failure(&selected, &failure).unwrap(),
+        Disposition::Terminate
+    );
+    assert!(!session.upstream_attempted);
+    assert_eq!(session.credential_index, 0);
+}
+
+#[test]
 fn unavailable_native_network_advances_candidate_without_rotating_provider_keys() {
     for error in ["network_policy_unavailable", "proxy_dns_failed"] {
         let now = Instant::now();

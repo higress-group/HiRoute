@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '../../host/index.ts';
+import { hostCapabilities, invoke } from '../../host/index.ts';
 import { modelConnectionBackend } from '../model-connections/backend';
 import { clientIdempotencyKey } from '../model-connections/state';
 import type { ComputeSaveResult, ComputeSavePreview, ModelConnectionCheckView, OperationReference } from '../model-connections/types';
@@ -13,6 +13,7 @@ export function useSubscriptionApi({ language, mutable, onOperation, onRefresh, 
   onRefresh(): Promise<void>;
   onUncertain(): void;
 }) {
+  const workstationModelTools = hostCapabilities().workstation_model_tools !== false;
   const alive = useRef(true);
   const running = useRef(new Set<string>());
   const checks = useRef(new Set<string>());
@@ -30,7 +31,7 @@ export function useSubscriptionApi({ language, mutable, onOperation, onRefresh, 
   const read = () => invoke<ManagementSnapshot>('compute_management_snapshot');
 
   async function saveLink(sourceId: string, apiSourceId: string, expectedRevision?: number, current = () => true, renew = false): Promise<'saved' | 'uncertain'> {
-    if (!mutable || !alive.current) throw new Error('TRUSTED_AUTHORITY_UNAVAILABLE');
+    if (!mutable || !workstationModelTools || !alive.current) throw new Error('TRUSTED_AUTHORITY_UNAVAILABLE');
     const observe = async (attempt: SaveAttempt) => observeSaveAttempt(attempt, {
       apply: request => backend.applyComputeSave(request), result: operation => backend.getComputeSaveResult(operation),
       find: async idempotencyKey => {
@@ -76,7 +77,7 @@ export function useSubscriptionApi({ language, mutable, onOperation, onRefresh, 
   }
 
   async function synchronize(sourceId: string): Promise<ApiSyncResult | undefined> {
-    if (!mutable || !alive.current || running.current.has(sourceId)) return;
+    if (!mutable || !workstationModelTools || !alive.current || running.current.has(sourceId)) return;
     running.current.add(sourceId); setBusy(new Set(running.current));
     let link: { source_id: string; api_source_id: string } | undefined;
     let source: ManagedSource | undefined;

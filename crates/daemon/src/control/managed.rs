@@ -49,6 +49,15 @@ impl ManagedControlHandle {
         *self.phase.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    /// The in-process console shares this admission counter with socket calls.
+    pub(crate) fn freeze_admission(&self) {
+        self.daemon.upgrade.pause();
+    }
+
+    pub(crate) fn admitted_calls_drained(&self) -> bool {
+        self.daemon.upgrade.active() == 0
+    }
+
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
         let mut phase = self.phase.lock().unwrap_or_else(|error| error.into_inner());
@@ -99,6 +108,23 @@ pub fn start_control(
         false,
         None,
         DiagnosticHandle::noop(),
+        #[cfg(target_os = "linux")]
+        None,
+    )
+}
+
+pub(crate) fn start_management_control(
+    application: ApplicationService,
+    runtime_root: &Path,
+    diagnostics: DiagnosticHandle,
+) -> Result<ManagedControlHandle, ManagedControlError> {
+    start_control_inner(
+        application,
+        runtime_root,
+        None,
+        true,
+        None,
+        diagnostics,
         #[cfg(target_os = "linux")]
         None,
     )

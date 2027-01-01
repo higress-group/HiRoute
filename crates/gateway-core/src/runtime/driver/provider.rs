@@ -271,9 +271,10 @@ pub trait ProviderRuntimePort: Send + Sync + 'static {
     }
 
     /// Confirms provider-private RuntimeState for a core-classified mechanical
-    /// failure before its disposition is selected. The hook shares the exact
-    /// attempt deadline/cancellation and may enrich only bounded provider
-    /// facts. A failed confirmation is fail-closed.
+    /// failure before its disposition is selected. The hook shares request
+    /// cancellation and may enrich only bounded provider facts. After the
+    /// attempt deadline expires, the deadline is bounded by cleanup_timeout.
+    /// A failed confirmation is fail-closed.
     async fn confirm_attempt_failure(
         &self,
         _state: &mut Self::AttemptState,
@@ -298,7 +299,7 @@ pub trait ProviderRuntimePort: Send + Sync + 'static {
     /// `readiness` is absent only for failures before a classified response.
     /// This callback is observational: once a disposition is published, an
     /// adapter error here is ignored by core and cannot rewrite the response.
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         state: &mut Self::AttemptState,
         readiness: Option<&mut Self::Readiness>,
@@ -344,7 +345,7 @@ pub trait ProviderRuntimePort: Send + Sync + 'static {
     ) -> Result<(), Arc<str>>;
 }
 
-pub(super) fn finalize_preexchange_provider_facts<P: ProviderRuntimePort>(
+pub(super) async fn finalize_preexchange_provider_facts<P: ProviderRuntimePort>(
     provider: &P,
     state: Option<&mut P::AttemptState>,
     published_facts: Option<&ProviderClassificationFacts>,
@@ -355,6 +356,7 @@ pub(super) fn finalize_preexchange_provider_facts<P: ProviderRuntimePort>(
     };
     provider
         .finalize_attempt_facts(state, None, published_facts, completion)
+        .await
         .ok()
         .filter(|facts| validate_provider_facts(facts).is_ok())
         .or_else(|| published_facts.cloned())

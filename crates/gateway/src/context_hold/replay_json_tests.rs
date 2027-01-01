@@ -94,17 +94,24 @@ pub(crate) fn legacy_canonical_json(
 struct Fixture(std::path::PathBuf);
 impl Fixture {
     fn store(threshold: usize) -> (Self, ReplayStore) {
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::store_at(threshold, tick)
+    }
+
+    fn store_at(threshold: usize, tick: u128) -> (Self, ReplayStore) {
         use crate::replay::{ReplayConfig, ReplayManager};
         use hiroute_gateway_core::runtime::body::BudgetTree;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
             .join(format!(
-                "hiroute-json-cursor-{}-{}",
+                "hiroute-json-cursor-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
+                tick,
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ));
         let manager = ReplayManager::open(ReplayConfig {
             root: root.clone(),
@@ -218,4 +225,44 @@ fn forged_reference_fails_closed_and_the_cursor_cannot_resume_as_success() {
     let mut cursor = CanonicalJsonReplayCursor::new(&value, &replay);
     assert!(cursor.pump(&mut [0; 31], &mut JsonFuel::default()).is_err());
     assert!(cursor.pump(&mut [0; 31], &mut JsonFuel::default()).is_err());
+}
+
+#[test]
+fn parallel_canonical_cursor_fixtures_with_identical_clock_ticks_own_distinct_roots() {
+    let mut fixtures = std::thread::scope(|scope| {
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let handles = (0..16)
+            .map(|_| {
+                let ready = ready.clone();
+                scope.spawn(move || {
+                    ready.wait();
+                    Fixture::store_at(64, 1)
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let roots = fixtures
+        .iter()
+        .map(|(root, _)| &root.0)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        roots.len(),
+        fixtures.len(),
+        "clock resolution must not determine fixture ownership"
+    );
+    let (first_root, first_store) = fixtures.pop().unwrap();
+    drop(first_store);
+    drop(first_root);
+    for (root, store) in &fixtures {
+        assert!(
+            root.0.is_dir(),
+            "retiring one fixture must not remove another root"
+        );
+        let actual = collect(&serde_json::json!({"intact":"parallel cursor"}), store, 7).0;
+        assert_eq!(actual, br#"{"intact":"parallel cursor"}"#);
+    }
 }

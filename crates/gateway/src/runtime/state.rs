@@ -240,6 +240,7 @@ pub(crate) async fn record_failure_at(
                 key,
                 permit.generation,
                 RuntimeStateEntry {
+                    fallback: None,
                     generation: permit
                         .generation
                         .checked_add(1)
@@ -308,7 +309,22 @@ pub(crate) async fn validate_permit(
     scope: &ExecutionScope,
 ) -> Result<(), StateAccessError> {
     let current = scoped_read(store, key, scope).await?;
-    if current.generation != permit.generation
+    check_permit(&current, permit, false)
+}
+
+fn check_permit(
+    current: &RuntimeStateEntry,
+    permit: StatePermit,
+    completed: bool,
+) -> Result<(), StateAccessError> {
+    // The upstream result already exists. An unchanged fallback may deliver it,
+    // but must never authorize a send, a probe or a state mutation.
+    let unchanged_fallback = completed
+        && !permit.probe
+        && current
+            .fallback
+            .is_some_and(|copy| copy.matches(permit.generation, current.generation));
+    if (current.generation != permit.generation && !unchanged_fallback)
         || (permit.probe
             && current
                 .probe_lease_until
@@ -326,9 +342,15 @@ pub(crate) async fn validate_attempt_permits(
     permits: AttemptStatePermits<'_>,
     scope: &ExecutionScope,
 ) -> Result<(), StateAccessError> {
-    validate_permit(store, permits.binding.0, permits.binding.1, scope).await?;
-    if let Some((key, permit)) = permits.credential {
-        validate_permit(store, key, permit, scope).await?;
+    if let Some((cred_key, cred_permit)) = permits.credential {
+        let (binding_result, cred_result) = tokio::join!(
+            validate_permit(store, permits.binding.0, permits.binding.1, scope),
+            validate_permit(store, cred_key, cred_permit, scope),
+        );
+        binding_result?;
+        cred_result?;
+    } else {
+        validate_permit(store, permits.binding.0, permits.binding.1, scope).await?;
     }
     Ok(())
 }
@@ -338,8 +360,25 @@ pub(crate) async fn confirm_success(
     permits: AttemptStatePermits<'_>,
     scope: &ExecutionScope,
 ) -> Result<(), StateAccessError> {
-    for (key, permit) in std::iter::once(permits.binding).chain(permits.credential) {
-        validate_permit(store, key, permit, scope).await?;
+    let entries: [Option<(&RuntimeStateKey, StatePermit, RuntimeStateEntry)>; 2] =
+        if let Some((cred_key, cred_permit)) = permits.credential {
+            let (binding_current, cred_current) = tokio::join!(
+                scoped_read(store, permits.binding.0, scope),
+                scoped_read(store, cred_key, scope),
+            );
+            [
+                Some((permits.binding.0, permits.binding.1, binding_current?)),
+                Some((cred_key, cred_permit, cred_current?)),
+            ]
+        } else {
+            let binding_current = scoped_read(store, permits.binding.0, scope).await?;
+            [
+                Some((permits.binding.0, permits.binding.1, binding_current)),
+                None,
+            ]
+        };
+    for (key, permit, current) in entries.into_iter().flatten() {
+        check_permit(&current, permit, true)?;
         if !permit.probe {
             continue;
         }
@@ -349,6 +388,7 @@ pub(crate) async fn confirm_success(
                     key,
                     permit.generation,
                     RuntimeStateEntry {
+                        fallback: None,
                         generation: permit
                             .generation
                             .checked_add(1)

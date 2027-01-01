@@ -89,6 +89,13 @@ to repeat the save. Testing does not require publishing a route. A previous pass
 becomes stale when the tested configuration or credential state changes and cannot
 be displayed as current success.
 
+#### Scenario: An enterprise administrator tests a saved connection before publication
+
+- **GIVEN** the administrator has saved a decision connection revision in the management workspace and read back its configuration digest
+- **WHEN** the administrator explicitly tests that revision before publishing a Gateway route
+- **THEN** the management process resolves the selected revision and its authorized credential and network route, and issues the synthetic diagnostic through the production transport
+- **AND** the active Gateway publication and the routing of live requests stay unchanged, whether the diagnostic succeeds or fails
+
 #### Scenario: Save succeeds but explicit test fails
 
 - **WHEN** the exact saved service rejects the synthetic connectivity call
@@ -1028,6 +1035,17 @@ budgets lose the edge. The proof reuses measured tool digests without additional
 reads or larger budgets; it does not combine encoding changes with reasoning omission.
 It SHALL NOT grant exact ancestry, human origin or provider affinity. Multiple compatible
 predecessors remain ambiguous under the existing pending-request and branch-ranking rules.
+For a shared Chat takeover, a unique completed main request awaiting tools MAY
+continue its open stage when its complete accepted assistant message is immediately
+followed by one result per function call, in any result order. When Chat separates
+one complete plaintext reasoning field from the visible text and ordered calls,
+the relative arrival order of those fields may be unavailable. Both must match
+independently and the association remains contextual, without cleanup authority.
+A missing, duplicate, foreign or extra result, changed call, omitted reasoning,
+unknown semantics or appended user message SHALL NOT establish this callback edge. The result body is
+new client input. It proves neither successful tool execution nor provider affinity.
+A prepared candidate alone SHALL NOT qualify for this edge.
+
 When the full response comparison is unavailable, a native Responses stream MAY
 prove a tool continuation separately. Within the same authorized scope and Plan
 revision, the request prefix must match, no user input may be appended, and the

@@ -6,9 +6,11 @@ pub mod composition;
 pub mod core_runtime;
 #[path = "dispatch/mod.rs"]
 pub mod dispatch;
+mod drain;
 pub mod managed;
 #[path = "publication/mod.rs"]
 pub mod publication;
+pub mod remote;
 #[path = "request_plan/mod.rs"]
 pub mod request_plan;
 #[cfg(feature = "e2e-test-control")]
@@ -19,6 +21,7 @@ use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -57,12 +60,15 @@ pub const NOT_IMPLEMENTED_CODE: &str = "GATEWAY_EXECUTION_NOT_IMPLEMENTED";
 pub const LAUNCHER_EXECUTABLE_SHA256_ENV: &str = "HIROUTE_LAUNCHER_EXECUTABLE_SHA256";
 
 const NOT_IMPLEMENTED_BODY: &[u8] = br#"{"schema_version":"hiroute.gateway.error/v1","code":"GATEWAY_EXECUTION_NOT_IMPLEMENTED","phase":"oracle_frozen_before_product"}"#;
-const LISTENER_WORKER_THREADS: usize = 2;
+pub const DEFAULT_LISTENER_WORKER_THREADS: NonZeroU8 = NonZeroU8::new(2).unwrap();
 
 pub struct GatewayLauncher {
+    listener_worker_threads: NonZeroU8,
     listen: SocketAddr,
     mode: GatewayMode,
     launch_identity: GatewayLaunchIdentity,
+    control_sync: Option<(remote::SyncService, remote::UsageService)>,
+    tier2: Option<remote::Tier2Service>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -205,6 +211,9 @@ impl GatewayLauncher {
             listen,
             mode: GatewayMode::Oracle(Box::new(fixture)),
             launch_identity,
+            listener_worker_threads: DEFAULT_LISTENER_WORKER_THREADS,
+            control_sync: None,
+            tier2: None,
         })
     }
 
@@ -390,6 +399,9 @@ impl GatewayLauncher {
                 test_control,
             },
             launch_identity,
+            listener_worker_threads: DEFAULT_LISTENER_WORKER_THREADS,
+            control_sync: None,
+            tier2: None,
         })
     }
 
@@ -405,7 +417,16 @@ impl GatewayLauncher {
                 test_control: None,
             },
             launch_identity: GatewayLaunchIdentity::default(),
+            listener_worker_threads: DEFAULT_LISTENER_WORKER_THREADS,
+            control_sync: None,
+            tier2: None,
         })
+    }
+
+    /// Override the HTTP listener pool without resizing background services.
+    pub fn with_listener_worker_threads(mut self, threads: NonZeroU8) -> Self {
+        self.listener_worker_threads = threads;
+        self
     }
 
     /// Attach safe local diagnostics before the standalone production listener starts.
@@ -422,8 +443,11 @@ impl GatewayLauncher {
     /// Starts the Pingora listener. The readiness probe and every product
     /// request traverse this same `GatewayHttpApp`.
     pub fn serve(self) -> Result<(), GatewayLauncherError> {
-        self.into_server(ListenerRunStyle::Standalone)?
-            .run_forever()
+        if matches!(&self.mode, GatewayMode::Oracle(_)) {
+            self.into_server(ListenerRunStyle::Standalone, None)?
+                .run_forever();
+        }
+        drain::serve(self)
     }
 
     /// Starts the production listener on a managed thread and returns only
@@ -432,19 +456,20 @@ impl GatewayLauncher {
         self::managed::start(self)
     }
 
-    pub(super) fn into_server(
+    fn into_server(
         self,
         run_style: ListenerRunStyle,
+        drain: Option<Arc<drain::Admission>>,
     ) -> Result<pingora_core::server::Server, GatewayLauncherError> {
         let mut server = match run_style {
             ListenerRunStyle::Standalone => pingora_core::server::Server::new(None)
                 .map_err(|error| GatewayLauncherError::Listener(error.to_string()))?,
             #[cfg(unix)]
-            ListenerRunStyle::Managed => {
+            ListenerRunStyle::OwnedShutdown => {
                 let mut configuration = pingora_core::server::configuration::ServerConf::new()
                     .ok_or_else(|| {
                         GatewayLauncherError::Listener(
-                            "cannot construct managed listener configuration".to_owned(),
+                            "cannot construct Gateway listener configuration".to_owned(),
                         )
                     })?;
                 configuration.grace_period_seconds = Some(0);
@@ -453,19 +478,23 @@ impl GatewayLauncher {
             }
         };
         server.bootstrap();
-        server.add_services(self.into_services());
+        server.add_services(self.into_services(drain));
         Ok(server)
     }
 
     /// Both operating-system lifecycle adapters execute these exact production services.
     /// Windows owns the shutdown watch because Pingora's Windows Server loop owns Ctrl-C.
-    pub(super) fn into_services(
+    fn into_services(
         self,
+        drain: Option<Arc<drain::Admission>>,
     ) -> Vec<Box<dyn pingora_core::services::ServiceWithDependents>> {
         let Self {
+            listener_worker_threads,
             listen,
             mode,
             launch_identity,
+            control_sync,
+            tier2,
         } = self;
         #[cfg(feature = "e2e-test-control")]
         let (lifecycle, test_control) = match mode {
@@ -481,7 +510,7 @@ impl GatewayLauncher {
             GatewayMode::Production {
                 runtime,
                 test_control,
-            } => (ListenerLifecycle::Production(runtime), test_control),
+            } => (ListenerLifecycle::Production(runtime, drain), test_control),
         };
         #[cfg(not(feature = "e2e-test-control"))]
         let lifecycle = match mode {
@@ -491,16 +520,34 @@ impl GatewayLauncher {
                 readiness_path: fixture.readiness.path,
                 executable_sha256: launch_identity.executable_sha256,
             }),
-            GatewayMode::Production { runtime } => ListenerLifecycle::Production(runtime),
+            GatewayMode::Production { runtime } => ListenerLifecycle::Production(runtime, drain),
         };
         let app = GatewayHttpApp::new(Arc::new(lifecycle));
         let mut service =
             pingora_core::services::listening::Service::new("hirouted".to_owned(), app);
-        service.threads = Some(LISTENER_WORKER_THREADS);
+        service.threads = Some(usize::from(listener_worker_threads.get()));
         service.add_tcp(&listen.to_string());
-        #[allow(unused_mut)] // Additional test-control service exists only with its feature.
         let mut services: Vec<Box<dyn pingora_core::services::ServiceWithDependents>> =
             vec![Box::new(service)];
+        if let Some(sender) = tier2 {
+            services.push(Box::new(
+                pingora_core::services::background::background_service(
+                    "management Tier 2 reporting",
+                    sender,
+                ),
+            ));
+        }
+        if let Some((sync, usage)) = control_sync {
+            services.push(Box::new(
+                pingora_core::services::background::background_service(usage.service_name(), usage),
+            ));
+            services.push(Box::new(
+                pingora_core::services::background::background_service(
+                    "management configuration sync",
+                    sync,
+                ),
+            ));
+        }
         #[cfg(feature = "e2e-test-control")]
         if let Some(test_control) = test_control {
             let app = GatewayHttpApp::new(test_control.listener());
@@ -520,12 +567,12 @@ impl GatewayLauncher {
 pub(super) enum ListenerRunStyle {
     Standalone,
     #[cfg(unix)]
-    Managed,
+    OwnedShutdown,
 }
 
 enum ListenerLifecycle {
     Oracle(OracleFixtureAdapter),
-    Production(Arc<ProductionGatewayRuntime>),
+    Production(Arc<ProductionGatewayRuntime>, Option<Arc<drain::Admission>>),
 }
 
 #[async_trait]
@@ -536,7 +583,14 @@ impl GatewayLifecycle for ListenerLifecycle {
     ) -> Result<SessionReuse, TransportError> {
         match self {
             Self::Oracle(lifecycle) => lifecycle.process(session).await,
-            Self::Production(lifecycle) => lifecycle.process(session).await,
+            Self::Production(runtime, Some(drain)) => {
+                let _request = match drain.enter() {
+                    Ok(request) => request,
+                    Err(code) => return runtime.reject_admission(session, code).await,
+                };
+                runtime.process(session).await
+            }
+            Self::Production(runtime, None) => runtime.process(session).await,
         }
     }
 }
@@ -747,6 +801,26 @@ pub enum GatewayLauncherError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_worker_threads_reach_pingora() {
+        let lkg = std::env::temp_dir().join(format!(
+            "missing-worker-threads-{}.json",
+            std::process::id()
+        ));
+        for count in [None, NonZeroU8::new(4)] {
+            let mut launcher =
+                GatewayLauncher::production("127.0.0.1:18317".parse().unwrap(), &lkg).unwrap();
+            if let Some(threads) = count {
+                launcher = launcher.with_listener_worker_threads(threads);
+            }
+            let services = launcher.into_services(None);
+            assert_eq!(
+                services[0].threads(),
+                Some(count.map_or(2, |n| usize::from(n.get())))
+            );
+        }
+    }
 
     #[test]
     fn not_implemented_body_is_exact_typed_json() {

@@ -142,7 +142,7 @@ impl<P: ComputeCandidatePort, T: ModelDirectoryTransportV1> NativeModelConnectio
             policy: &policy,
             failure: Mutex::new(route.failure.clone()),
         };
-        let check = self.check_using(
+        let (check, issued) = self.check_using(
             draft,
             credential,
             cancellation,
@@ -184,39 +184,12 @@ impl<P: ComputeCandidatePort, T: ModelDirectoryTransportV1> NativeModelConnectio
             expected_network_revision: context.edit.expected_network_revision,
             route,
         };
-        let candidate = &check.candidate.candidate;
-        let mut checks = self
-            .network_checks
-            .lock()
-            .map_err(|_| NativeModelConnectionErrorV1::InvalidDraft)?;
-        if checks
-            .get(&candidate.candidate_ref)
-            .is_none_or(|(revision, _)| *revision <= candidate.candidate_revision)
-        {
-            checks.insert(
-                candidate.candidate_ref.clone(),
-                (candidate.candidate_revision, network.clone()),
-            );
-        }
+        self.publish_network_evidence(&issued, network.clone())?;
         Ok(ModelConnectionCheckViewV2 {
             check,
             network,
             failure,
         })
-    }
-
-    /// Save authority uses the exact current backend candidate revision, never UI supplied evidence.
-    pub fn network_check_evidence(
-        &self,
-        candidate: &ComputeCandidateRefV2,
-    ) -> Result<NativeNetworkCheckEvidenceV1, NativeModelConnectionErrorV1> {
-        self.network_checks
-            .lock()
-            .map_err(|_| NativeModelConnectionErrorV1::InvalidDraft)?
-            .get(&candidate.candidate_ref)
-            .filter(|(r, _)| *r == candidate.candidate_revision)
-            .map(|(_, e)| e.clone())
-            .ok_or(NativeModelConnectionErrorV1::InvalidDraft)
     }
 }
 

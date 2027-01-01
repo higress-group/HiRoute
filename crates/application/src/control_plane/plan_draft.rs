@@ -8,10 +8,11 @@ use serde_json::Value;
 
 fn preview(
     port: &dyn RoutingFactsPort,
+    workspace: &WorkspaceId,
     change: &hiroute_domain::PlanDraftChangeV1,
 ) -> Result<PlanDraftPreviewV1, ErrorCode> {
     let state = port
-        .plan_draft_snapshot(&WorkspaceId::default(), change)
+        .plan_draft_snapshot(workspace, change)
         .map_err(map_control_error)?;
     preview_plan_draft(change, &state).map_err(map_preview_error)
 }
@@ -28,14 +29,17 @@ pub(super) fn dispatch_preview(
     if request.protected_grant.is_some() {
         return failed(ErrorCode::CapabilityDenied, request.request_id);
     }
-    let Some(port) = service.ports.as_ref().and_then(|p| p.routing.as_deref()) else {
+    let Some(ports) = service.ports.as_ref() else {
+        return failed(ErrorCode::DaemonUnavailable, request.request_id);
+    };
+    let Some(port) = ports.routing.as_deref() else {
         return failed(ErrorCode::DaemonUnavailable, request.request_id);
     };
     let payload: PlanDraftPreviewRequestV1 = match serde_json::from_value(request.payload) {
         Ok(value) => value,
         Err(_) => return failed(ErrorCode::InvalidArguments, request.request_id),
     };
-    match preview(port, &payload.change) {
+    match preview(port, &ports.workspace_id, &payload.change) {
         Ok(result) => succeeded(result, request.request_id),
         Err(error) => failed(error, request.request_id),
     }
@@ -62,6 +66,7 @@ pub(super) fn dispatch_apply(
     }
     if let Some(replay) = replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         PrincipalKind::InteractiveUser,
         "ApplyAgentPlanChange",
         &payload.idempotency_key,
@@ -70,9 +75,10 @@ pub(super) fn dispatch_apply(
     ) {
         return replay;
     }
+    let workspace = ports.workspace_id.clone();
     let prepared = (|| {
         let state = port
-            .plan_draft_snapshot(&WorkspaceId::default(), &payload.change)
+            .plan_draft_snapshot(&workspace, &payload.change)
             .map_err(map_control_error)?;
         let reproduced = preview_plan_draft(&payload.change, &state).map_err(map_preview_error)?;
         if reproduced.change_digest != payload.accept_digest
@@ -107,7 +113,7 @@ pub(super) fn dispatch_apply(
                 .map_err(|e| e.error_code())?;
         let port = port.clone();
         Ok(prepared.with_revalidation(move || {
-            let current = preview(port.as_ref(), &payload.change)
+            let current = preview(port.as_ref(), &workspace, &payload.change)
                 .map_err(|_| crate::TransactionError::ChangePreviewStale)?;
             if current.change_digest != payload.accept_digest
                 || current.expected_revisions != payload.expected_revisions

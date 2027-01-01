@@ -4,9 +4,9 @@ import { TrialRequiredMark } from './TrialRequiredMark';
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '../../host/index.ts';
 import type { Outcome, Preview } from '../agents/types';
-import { trialModelChoices, type TrialAgentChoices, type TrialAgentSnapshot } from './agent-read';
+import { supportsTrialMapping, trialModelChoices, type TrialAgentChoices, type TrialAgentSnapshot } from './agent-read';
 import { useTrialAgents } from './useTrialAgents';
-import { agentDisplayName, agentEcosystem } from '../agents/ecosystems';
+import { agentDisplayName, agentEcosystem, agentPageEntries } from '../agents/ecosystems';
 import { agentEditorSeed, editorFingerprint } from '../agents/editor-state';
 import { agentModelStatus } from '../agents/status';
 import { agentSettingsSpec, prerequisiteCheck } from '../agents/settings-request';
@@ -16,37 +16,41 @@ import type { OperationReference } from '../model-connections/types';
 import type { Plan } from '../../plan-editor';
 import { initialTrialMapping, trialMappingValues, type TrialMapping } from './model';
 
-export function TrialAgentChoice({ snapshot, value, onChange, language, disabled = false, loading = false, onRetry, agentError, presetError, presetTarget = false }: {
-  snapshot: TrialAgentSnapshot; value: TrialMapping; onChange(value: TrialMapping): void; language: 'zh' | 'en'; disabled?: boolean; loading?: boolean; onRetry?(): void; agentError?: string; presetError?: string; presetTarget?: boolean;
-}) {
+export function TrialAgentChoice({ snapshot, inspectOnly, value, onChange, language, disabled = false, loading = false, onRetry, agentError, presetError, presetTarget = false }: {
+  value: TrialMapping; onChange(value: TrialMapping): void; language: 'zh' | 'en'; disabled?: boolean; loading?: boolean; onRetry?(): void; agentError?: string; presetError?: string; presetTarget?: boolean;
+} & ({ snapshot: TrialAgentSnapshot; inspectOnly?: false } | { snapshot?: never; inspectOnly: true })) {
   const t = (zh: string, en: string) => language === 'zh' ? zh : en;
   const agentErrorId = useId(), presetErrorId = useId();
-  const usable = trialModelChoices(snapshot.choices);
-  const agent = snapshot.selected?.agent_id === value.agentId ? snapshot.selected : null;
+  const usable = inspectOnly ? agentPageEntries([]).filter(entry => supportsTrialMapping(entry.agent_id)) : trialModelChoices(snapshot.choices);
+  const agent = snapshot?.selected?.agent_id === value.agentId ? snapshot?.selected : null;
   const known = !loading && !!agent && agentEditorSeed(agent, 'model', []).known;
   const selection = agent && agentModelStatus(agent)?.current_selection;
   const current = (preset: 'opus' | 'sonnet' | 'haiku') => {
     const choice = selection?.mode === 'claude_launcher' ? selection.preset_mappings[preset] : null;
-    if (choice?.kind === 'plan') return snapshot.plans.plans.find(plan => plan.agent_plan_id === choice.plan_id)?.desired.display_name ?? t('已删除的路由', 'A removed route');
+    if (choice?.kind === 'plan') return snapshot?.plans.plans.find(plan => plan.agent_plan_id === choice.plan_id)?.desired.display_name ?? t('已删除的路由', 'A removed route');
     return t('原生模型', 'Native model');
   };
   return <fieldset disabled={disabled} className="trial-agent-choice">
+    {inspectOnly && <p className="field-help">{t('选择一种 Agent 查看映射选项。本机发现与当前设置只在 HiRoute Desktop 中读取。', 'Choose an Agent integration to inspect its mapping options. HiRoute Desktop reads local installations and current settings.')}</p>}
     {usable.length > 1 ? <label className="field"><span className="field-label">Agent<TrialRequiredMark language={language} /></span><select className="input" aria-required="true" aria-invalid={!!agentError} aria-describedby={agentError ? agentErrorId : undefined} value={value.agentId} onChange={e => onChange({ ...value, agentId: e.target.value })}><option value="">{t('选择 Agent', 'Select an Agent')}</option>{usable.map(item => <option key={item.agent_id} value={item.agent_id}>{agentDisplayName(item.agent_id, language)}</option>)}</select></label>
       : !usable.length && <p className="field-help">{t('还没有可以修改模型设置的 Agent。请重新读取或到 Agent 页面接入。', 'No Agent with editable model settings yet. Reload or connect one from Agents.')}{onRetry && <button type="button" className="btn btn-quiet" onClick={onRetry}>{t('重新读取 Agent', 'Reload Agents')}</button>}</p>}
     {agentError && <p id={agentErrorId} className="oc-inline-error">{agentError}</p>}
     {agentEcosystem(value.agentId) === 'claude' ? <div className="trial-presets" role="group" data-trial-target={presetTarget ? 'presets' : undefined} aria-label={t('应用到哪些预设', 'Presets to change')}>
       <span className="trial-presets-title">{t(`${agentDisplayName(value.agentId, language)} 的模型预设`, `${agentDisplayName(value.agentId, language)} model presets`)}<TrialRequiredMark language={language} /></span>
-      {(['opus', 'sonnet', 'haiku'] as const).map(preset => <label key={preset} className="trial-preset"><input type="checkbox" disabled={!known} aria-invalid={!!presetError} aria-describedby={presetError ? presetErrorId : undefined} checked={value.presets.includes(preset)} onChange={e => onChange({ ...value, presets: e.target.checked ? [...value.presets, preset] : value.presets.filter(p => p !== preset) })} /><strong>{preset[0].toUpperCase() + preset.slice(1)}</strong><span>{t('现在：', 'Now: ')}{known ? current(preset) : t('尚未核实', 'Not yet verified')}</span></label>)}
+      {(['opus', 'sonnet', 'haiku'] as const).map(preset => <label key={preset} className="trial-preset"><input type="checkbox" disabled={!known && !inspectOnly} aria-invalid={!!presetError} aria-describedby={presetError ? presetErrorId : undefined} checked={value.presets.includes(preset)} onChange={e => onChange({ ...value, presets: e.target.checked ? [...value.presets, preset] : value.presets.filter(p => p !== preset) })} /><strong>{preset[0].toUpperCase() + preset.slice(1)}</strong><span>{t('现在：', 'Now: ')}{known ? current(preset) : t('尚未核实', 'Not yet verified')}</span></label>)}
       {presetError && <p id={presetErrorId} className="oc-inline-error">{presetError}</p>}
     </div> : value.agentId && <p className="field-help">{agentDisplayName(value.agentId, language)} · {agentEcosystem(value.agentId) === 'codex'
-      ? !known ? t('正在核实接入方式…', 'Checking the connection mode…') : value.agentId === 'agent_codex_desktop'
+      ? inspectOnly ? (value.agentId === 'agent_codex_desktop'
+        ? t('在独立 Codex Desktop 中将路由设为默认模型。', 'Make the route the default model in the independent Codex Desktop.')
+        : t('将路由设为 HiRoute profile 或默认接入的模型。实际方式取决于本机配置。', 'Make the route the model for the HiRoute profile or the default connection. The actual mode depends on local settings.'))
+      : !known ? t('正在核实接入方式…', 'Checking the connection mode…') : value.agentId === 'agent_codex_desktop'
         ? t('将此路由设为独立 Desktop 的默认模型。普通 Codex 与 CLI profile 保持原配置。', 'Use this route as the independent Desktop’s default model. Ordinary Codex and the CLI profile keep their settings.')
         : agent?.codex_access?.selected_mode === 'root'
         ? t('沿用默认接入，将此路由设为默认模型；映射后重新启动对应的 Codex CLI 或 Desktop。', 'Keep the default connection and use this route as the default model. Restart the corresponding Codex CLI or Desktop after mapping.')
         : t('按需使用 · 仅 Codex CLI。将此路由设为 HiRoute profile 的默认模型；映射后用启动命令开启新会话。普通 Codex 和 Desktop 保持原配置。', 'On demand · Codex CLI only. Use this route as the HiRoute profile’s default model, then start a new session with its launch command. Ordinary Codex and Desktop keep their settings.')
       : t('将此路由加入可用路由。', 'Add this route to the allowed routes.')}</p>}
     {loading ? <p role="status">{t('正在读取所选 Agent 的模型配置…', 'Reading the selected Agent model settings…')}</p>
-      : value.agentId && !known && <p role="alert">{t('所选 Agent 的模型配置尚未确认。请重试或到 Agent 页面处理。', 'The selected Agent model settings are unconfirmed. Retry or inspect the Agent page.')}{onRetry && <button type="button" className="btn btn-quiet" onClick={onRetry}>{t('重试', 'Retry')}</button>}</p>}
+      : value.agentId && !known && !inspectOnly && <p role="alert">{t('所选 Agent 的模型配置尚未确认。请重试或到 Agent 页面处理。', 'The selected Agent model settings are unconfirmed. Retry or inspect the Agent page.')}{onRetry && <button type="button" className="btn btn-quiet" onClick={onRetry}>{t('重试', 'Retry')}</button>}</p>}
     <p className="field-help">{t('只调整选中的模型路由。权限、工具审批和任务协作不变。', 'Only the selected model routing changes. Permissions, tool approval and task collaboration stay unchanged.')}</p>
   </fieldset>;
 }

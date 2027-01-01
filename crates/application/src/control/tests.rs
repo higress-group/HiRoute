@@ -78,7 +78,7 @@ fn control_status_reports_gateway_as_a_fact_without_failing_the_query() {
         &MemoryDiscovery(vec![agent()]),
         &WorkspaceId::default(),
         true,
-        false,
+        ControlRole::ControlOnly,
     )
     .unwrap();
     assert_eq!(status.setup_revision, 7);
@@ -93,7 +93,7 @@ fn role_all_status_reports_the_composed_daemon_and_gateway() {
         &MemoryDiscovery(vec![agent()]),
         &WorkspaceId::default(),
         true,
-        true,
+        ControlRole::All,
     )
     .unwrap();
     assert_eq!(status.daemon, "role_all");

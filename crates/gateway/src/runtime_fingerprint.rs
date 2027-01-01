@@ -1,11 +1,18 @@
-//! Process-local equality evidence. Never use this for authentication, stored
-//! observation identities, recovery integrity, or other security boundaries.
+//! Explicit equality modes: private Local caches and canonical-source shared proofs.
+//! Local MD5 evidence must never become persisted or shared recovery authority.
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::Mutex;
 
 use hiroute_gateway_core::runtime::body::{MemoryRole, Reservation, StreamBudget};
+use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
+use sha2::Sha256;
+
+mod strong;
+pub(crate) use strong::{
+    FingerprintMode, FingerprintStamp, deserialize_shared_stamp, serialize_shared_stamp,
+};
 
 use crate::content_ref::ContentRef;
 use crate::replay::{ReplayError, ReplayStore};
@@ -14,31 +21,63 @@ const MAX_CACHE_BYTES: usize = 256 * 1024;
 const MAX_CACHE_ENTRIES: usize = 1024;
 const ENTRY_BYTES: usize = 256;
 
-/// Keep the existing private history-state carrier to avoid changing unrelated
-/// identity/ticket types. Only the first 16 bytes contain MD5; the rest are zero.
-/// This carrier is ephemeral, versioned by the hash domain, and never persisted.
+/// Local stays allocation-free. Strong hashing is selected before canonical
+/// inputs are read; it never wraps an already computed Local digest.
 #[derive(Clone)]
-pub(crate) struct RuntimeHash(Md5);
+pub(crate) struct RuntimeHash(HashState);
+
+#[derive(Clone)]
+enum HashState {
+    Local(Md5),
+    Shared(Box<Hmac<Sha256>>),
+}
 
 impl RuntimeHash {
     pub(crate) fn new() -> Self {
-        Self(Md5::new_with_prefix(b"hiroute-runtime-equality/md5-v1"))
+        Self::with_mode(&FingerprintMode::Local)
+    }
+
+    pub(crate) fn with_mode(mode: &FingerprintMode) -> Self {
+        match mode {
+            FingerprintMode::Local => Self(HashState::Local(Md5::new_with_prefix(
+                b"hiroute-runtime-equality/md5-v1",
+            ))),
+            FingerprintMode::Shared(key) => {
+                let mut hash = <Hmac<Sha256> as Mac>::new_from_slice(key.bytes())
+                    .expect("HMAC accepts every key length");
+                hash.update(b"hiroute-shared-equality/hmac-sha256-v1");
+                hash.update(&key.epoch().to_be_bytes());
+                Self(HashState::Shared(Box::new(hash)))
+            }
+        }
     }
 
     pub(crate) fn new_with_prefix(bytes: impl AsRef<[u8]>) -> Self {
-        let mut hash = Self::new();
+        Self::with_mode_and_prefix(&FingerprintMode::Local, bytes)
+    }
+
+    pub(crate) fn with_mode_and_prefix(mode: &FingerprintMode, bytes: impl AsRef<[u8]>) -> Self {
+        let mut hash = Self::with_mode(mode);
         hash.update(bytes);
         hash
     }
 
     pub(crate) fn update(&mut self, bytes: impl AsRef<[u8]>) {
-        self.0.update(bytes);
+        match &mut self.0 {
+            HashState::Local(hash) => Digest::update(hash, bytes),
+            HashState::Shared(hash) => Mac::update(hash.as_mut(), bytes.as_ref()),
+        }
     }
 
     pub(crate) fn finalize(self) -> [u8; 32] {
-        let mut output = [0; 32];
-        output[..16].copy_from_slice(&self.0.finalize());
-        output
+        match self.0 {
+            HashState::Local(hash) => {
+                let mut output = [0; 32];
+                output[..16].copy_from_slice(&hash.finalize());
+                output
+            }
+            HashState::Shared(hash) => (*hash).finalize().into_bytes().into(),
+        }
     }
 
     pub(crate) fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
@@ -52,9 +91,9 @@ pub(crate) struct DigestWriter {
 }
 
 impl DigestWriter {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_mode(mode: &FingerprintMode) -> Self {
         Self {
-            hash: RuntimeHash::new(),
+            hash: RuntimeHash::with_mode(mode),
             length: 0,
         }
     }
@@ -211,3 +250,6 @@ mod tests {
         assert_eq!(hash.finalize(), RuntimeHash::digest(content));
     }
 }
+
+#[cfg(test)]
+pub(crate) mod strong_tests;

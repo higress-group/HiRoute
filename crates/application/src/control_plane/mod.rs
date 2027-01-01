@@ -240,6 +240,7 @@ pub(crate) fn dispatch_apply_compute(
     if let Some(operation_kind) = management_kind {
         if let Some(replay) = replay_apply(
             ports.control.as_ref(),
+            &ports.workspace_id,
             PrincipalKind::InteractiveUser,
             operation_kind,
             &payload.idempotency_key,
@@ -273,6 +274,7 @@ pub(crate) fn dispatch_apply_compute(
     }
     if let Some(replay) = replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         PrincipalKind::InteractiveUser,
         "ApplyComputeConnectionChange",
         &payload.idempotency_key,
@@ -521,6 +523,7 @@ mod tests;
 /// Early replay is a read optimization; the writer performs the authoritative lookup again.
 pub(crate) fn replay_apply(
     control: &dyn crate::control::ControlStatePort,
+    workspace: &hiroute_domain::WorkspaceId,
     principal: PrincipalKind,
     kind: &str,
     key: &str,
@@ -532,12 +535,7 @@ pub(crate) fn replay_apply(
     if hiroute_domain::validate_idempotency_key(key).is_err() {
         return Some(failed(ErrorCode::InvalidArguments, request_id.to_owned()));
     }
-    match control.operation_for_idempotency(
-        &hiroute_domain::WorkspaceId::default(),
-        principal,
-        kind,
-        key,
-    ) {
+    match control.operation_for_idempotency(workspace, principal, kind, key) {
         Ok(None) => None,
         Ok(Some(existing)) if &existing.accepted_digest == digest => {
             Some(accepted_apply(existing, request_id.to_owned()))

@@ -4,7 +4,7 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(test)]
 use std::sync::Condvar;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -87,10 +87,18 @@ pub(super) enum Command {
 struct ReadyRequest {
     request: RequestObservation,
     status: Arc<ContentStatus>,
+    running: Arc<AtomicUsize>,
+}
+
+impl Drop for ReadyRequest {
+    fn drop(&mut self) {
+        self.running.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub(super) struct WorkQueue {
     sender: Sender<Box<ReadyRequest>>,
+    running: Arc<AtomicUsize>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -215,7 +223,14 @@ impl WorkQueue {
                 }
             }));
         }).ok()?;
-        Some(Self { sender })
+        Some(Self {
+            sender,
+            running: Arc::default(),
+        })
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.running.load(Ordering::Acquire) == 0
     }
 
     pub(super) fn register(&self, request: &RequestObservation, status: &ContentStatus) -> bool {
@@ -245,11 +260,13 @@ impl WorkQueue {
             }
             state.queued = true;
         }
+        self.running.fetch_add(1, Ordering::AcqRel);
         if self
             .sender
             .try_send(Box::new(ReadyRequest {
                 request: request.clone(),
                 status: Arc::clone(status),
+                running: self.running.clone(),
             }))
             .is_err()
         {

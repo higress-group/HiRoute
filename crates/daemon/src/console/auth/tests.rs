@@ -18,6 +18,30 @@ fn headers(bearer: &str) -> HeaderMap {
     );
     h
 }
+
+#[tokio::test]
+async fn auth_store_work_does_not_block_the_runtime() {
+    let (root, store) = auth();
+    let auth = Arc::new(Mutex::new(store));
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, finish) = std::sync::mpsc::channel();
+    let write = tokio::spawn(async move {
+        with_auth(&auth, move |auth| {
+            entered.send(()).unwrap();
+            finish
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .map_err(|_| AuthError::Unavailable)?;
+            auth.create_token("Test".into(), None)
+        })
+        .await
+    });
+    waiting.await.unwrap();
+    release.send(()).unwrap();
+    write.await.unwrap().unwrap();
+    let reopened = ConsoleAuth::open(root.path()).unwrap();
+    assert_eq!(reopened.list_tokens().len(), 1);
+}
+
 #[test]
 fn regression_all_installed_product_commands_can_be_audited_without_expiring_a_session() {
     let (_root, mut auth) = auth();

@@ -68,7 +68,7 @@ pub fn request_with_timeout(
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-pub(super) fn try_request_with_timeout(
+pub fn try_request_with_timeout(
     address: SocketAddr,
     method: &str,
     path: &str,

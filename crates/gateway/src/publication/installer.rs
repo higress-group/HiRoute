@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -61,9 +61,20 @@ pub enum PublicationFailpoint {
 #[derive(Debug)]
 pub struct PublishedGatewayPublication {
     snapshot: Arc<GatewayPublicationSnapshotV3>,
-    pub(crate) aliases: BTreeMap<Arc<str>, CompiledAlias>,
+    pub(crate) aliases: Arc<BTreeMap<Arc<str>, CompiledAlias>>,
     pub(crate) grants: Arc<[CompiledGrant]>,
+    grants_by_digest: Arc<HashMap<Arc<str>, usize>>,
     pub(crate) core: Arc<ActivePublication>,
+    pub(crate) request_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
+    memory_owner: Option<Arc<PublicationInstaller>>,
+}
+
+fn index_grants(grants: &[CompiledGrant]) -> Arc<HashMap<Arc<str>, usize>> {
+    let mut map = HashMap::with_capacity(grants.len());
+    for (index, grant) in grants.iter().enumerate() {
+        map.insert(Arc::clone(&grant.bearer_token_sha256), index);
+    }
+    Arc::new(map)
 }
 
 impl PublishedGatewayPublication {
@@ -76,12 +87,59 @@ impl PublishedGatewayPublication {
         grants: Arc<[CompiledGrant]>,
         core: Arc<ActivePublication>,
     ) -> Self {
+        let grants_by_digest = index_grants(&grants);
         Self {
             snapshot,
-            aliases,
+            aliases: Arc::new(aliases),
             grants,
+            grants_by_digest,
             core,
+            request_snapshot: None,
+            memory_owner: None,
         }
+    }
+
+    pub(crate) fn compile_memory(
+        snapshot: GatewayPublicationSnapshotV3,
+        context: Arc<crate::server::remote::bundle::RequestSnapshot>,
+    ) -> Result<Arc<Self>, PublicationInstallError> {
+        snapshot.validate()?;
+        let compiled = compile(&snapshot)?;
+        let owner = Arc::new(PublicationInstaller::new());
+        let prepared = match owner
+            .prepare_uncancelled(compiled.envelope, Instant::now() + CORE_INSTALL_DEADLINE)?
+        {
+            PrepareOutcome::Prepared(prepared) => prepared,
+            PrepareOutcome::Duplicate(_) => {
+                return Err(PublicationInstallError::CoreDuplicateWithoutAggregate);
+            }
+        };
+        let core = owner.publish_uncancelled(prepared, Instant::now() + CORE_INSTALL_DEADLINE)?;
+        let grants_by_digest = index_grants(&compiled.grants);
+        Ok(Arc::new(Self {
+            snapshot: Arc::new(snapshot),
+            aliases: Arc::new(compiled.aliases),
+            grants: compiled.grants,
+            grants_by_digest,
+            core,
+            request_snapshot: Some(context),
+            memory_owner: Some(owner),
+        }))
+    }
+
+    pub(crate) fn with_request_snapshot(
+        &self,
+        context: Arc<crate::server::remote::bundle::RequestSnapshot>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            snapshot: Arc::clone(&self.snapshot),
+            aliases: Arc::clone(&self.aliases),
+            grants: Arc::clone(&self.grants),
+            grants_by_digest: Arc::clone(&self.grants_by_digest),
+            core: Arc::clone(&self.core),
+            request_snapshot: Some(context),
+            memory_owner: self.memory_owner.as_ref().map(Arc::clone),
+        })
     }
 
     pub fn workspace_id(&self) -> &str {
@@ -124,7 +182,7 @@ impl PublishedGatewayPublication {
         {
             return Err(PublicationInstallError::InvalidDurableState);
         }
-        let mut aliases = self.aliases.clone();
+        let mut aliases = self.aliases.as_ref().clone();
         for (alias_id, compiled) in &mut aliases {
             let source_alias = source
                 .aliases
@@ -136,9 +194,12 @@ impl PublishedGatewayPublication {
         }
         Ok(Arc::new(Self {
             snapshot: Arc::clone(&self.snapshot),
-            aliases,
+            aliases: Arc::new(aliases),
             grants: Arc::clone(&self.grants),
+            grants_by_digest: Arc::clone(&self.grants_by_digest),
             core: Arc::clone(&self.core),
+            request_snapshot: self.request_snapshot.as_ref().map(Arc::clone),
+            memory_owner: self.memory_owner.as_ref().map(Arc::clone),
         }))
     }
 
@@ -152,13 +213,9 @@ impl PublishedGatewayPublication {
             return None;
         }
         let verifier = token_sha256(token);
-        let mut matched = None;
-        for grant in self.grants.iter() {
-            if constant_time_digest_eq(&verifier, &grant.bearer_token_sha256) {
-                matched = Some(grant.clone());
-            }
-        }
-        matched
+        let &index = self.grants_by_digest.get(verifier.as_str())?;
+        let grant = self.grants.get(index)?;
+        constant_time_digest_eq(&verifier, &grant.bearer_token_sha256).then(|| grant.clone())
     }
 }
 
@@ -372,20 +429,27 @@ impl GatewayPublicationInstaller {
                 .ok_or(PublicationInstallError::ConsumedPrepared)?,
             Instant::now() + CORE_INSTALL_DEADLINE,
         )?;
+        let grants = prepared
+            .grants
+            .take()
+            .ok_or(PublicationInstallError::ConsumedPrepared)?;
+        let grants_by_digest = index_grants(&grants);
         let published = Arc::new(PublishedGatewayPublication {
             snapshot: prepared
                 .snapshot
                 .take()
                 .ok_or(PublicationInstallError::ConsumedPrepared)?,
-            aliases: prepared
-                .aliases
-                .take()
-                .ok_or(PublicationInstallError::ConsumedPrepared)?,
-            grants: prepared
-                .grants
-                .take()
-                .ok_or(PublicationInstallError::ConsumedPrepared)?,
+            aliases: Arc::new(
+                prepared
+                    .aliases
+                    .take()
+                    .ok_or(PublicationInstallError::ConsumedPrepared)?,
+            ),
+            grants,
+            grants_by_digest,
             core,
+            request_snapshot: None,
+            memory_owner: None,
         });
         // This is the sole externally visible linearization point. Requests
         // never consult the core installer independently.

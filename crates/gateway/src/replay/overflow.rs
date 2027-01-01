@@ -1,9 +1,11 @@
 //! Encoded observation overflow. Temporary writes never acknowledge durable content.
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use hiroute_diagnostics::files::VerifiedFile;
 use sha2::{Digest, Sha256};
 
 use super::{ReplayError, ReplayStore, lock, secure_path};
@@ -12,10 +14,15 @@ const MAGIC: &[u8; 8] = b"HRCTSP01";
 const HEADER_BYTES: usize = 24;
 const DIGEST_BYTES: usize = 32;
 const IO_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_CONTENT_SEGMENTS: usize = 4096;
 
 #[derive(Clone)]
 pub(crate) struct OverflowFactory {
     root: Arc<secure_path::SecureRoot>,
+    // Every writer/range retains the Content root lock until its backing closes.
+    content_lock: Option<Arc<VerifiedFile>>,
+    content_quota: Option<Arc<OverflowQuota>>,
+    segment_limit: usize,
 }
 
 impl ReplayStore {
@@ -23,6 +30,9 @@ impl ReplayStore {
     pub(crate) fn overflow_factory(&self) -> OverflowFactory {
         OverflowFactory {
             root: Arc::clone(self.inner.directory.root()),
+            content_lock: None,
+            content_quota: None,
+            segment_limit: usize::MAX,
         }
     }
 }
@@ -88,6 +98,15 @@ impl OverflowQuota {
         }
     }
 
+    fn reserve_segment(&self, limit: usize) -> Result<(), ReplayError> {
+        self.live_segments
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+                live.checked_add(1).filter(|next| *next <= limit)
+            })
+            .map(|_| ())
+            .map_err(|_| ReplayError::StructureLimit)
+    }
+
     fn released(&self, reserved: usize, retained: u64) {
         self.reserved.fetch_sub(reserved, Ordering::AcqRel);
         self.retained.fetch_sub(retained, Ordering::AcqRel);
@@ -112,6 +131,8 @@ struct DirectoryOwner {
     quota: Arc<OverflowQuota>,
     failed_reserved: AtomicUsize,
     failed_retained: AtomicU64,
+    failed_segments: AtomicUsize,
+    content_lock: Option<Arc<VerifiedFile>>,
 }
 
 impl Drop for DirectoryOwner {
@@ -122,6 +143,10 @@ impl Drop for DirectoryOwner {
             self.quota.released(
                 self.failed_reserved.load(Ordering::Relaxed),
                 self.failed_retained.load(Ordering::Relaxed),
+            );
+            self.quota.live_segments.fetch_sub(
+                self.failed_segments.load(Ordering::Relaxed),
+                Ordering::AcqRel,
             );
         } else {
             self.quota.cleanup_failures.fetch_add(1, Ordering::Relaxed);
@@ -204,6 +229,10 @@ impl Drop for Segment {
         let retained = self.retained.load(Ordering::Relaxed);
         if removed {
             self.directory.quota.released(reserved, retained);
+            self.directory
+                .quota
+                .live_segments
+                .fetch_sub(1, Ordering::AcqRel);
         } else {
             self.directory
                 .failed_reserved
@@ -211,15 +240,21 @@ impl Drop for Segment {
             self.directory
                 .failed_retained
                 .fetch_add(retained, Ordering::Relaxed);
+            if self.directory.content_lock.is_some() {
+                self.directory
+                    .failed_segments
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.directory
+                    .quota
+                    .live_segments
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
             self.directory
                 .quota
                 .cleanup_failures
                 .fetch_add(1, Ordering::Relaxed);
         }
-        self.directory
-            .quota
-            .live_segments
-            .fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -239,6 +274,13 @@ impl OverflowRange {
 
     /// The caller owns independent drain scratch. This never needs queue credit.
     pub(crate) fn read(&self) -> Result<Vec<u8>, ReplayError> {
+        if self.segment.directory.content_lock.is_some() {
+            self.segment
+                .directory
+                .directory
+                .root()
+                .recheck_content_identity()?;
+        }
         let mut header = [0; HEADER_BYTES];
         self.segment.read_at(self.offset, &mut header)?;
         if header[..8] != *MAGIC
@@ -289,10 +331,49 @@ pub(crate) struct OverflowWriter {
 }
 
 impl OverflowFactory {
+    /// Open the exclusive Content-only root. Startup holds the lock while
+    /// discarding previous-process scratch, whose sequence tail is uncertain.
+    pub(crate) fn open_content_root(
+        root: &Path,
+        content_lock: Arc<VerifiedFile>,
+        quota: Arc<OverflowQuota>,
+        expected_root: [u64; 2],
+    ) -> Result<Self, ReplayError> {
+        let root = secure_path::prepare_content_root(root, expected_root)?;
+        Ok(Self {
+            root,
+            content_lock: Some(content_lock),
+            content_quota: Some(quota),
+            segment_limit: MAX_CONTENT_SEGMENTS,
+        })
+    }
+
+    pub(crate) fn quota(&self) -> Option<Arc<OverflowQuota>> {
+        self.content_quota.clone()
+    }
+
+    pub(crate) fn discard_content_orphan(
+        &self,
+        name: &str,
+        expected: [u64; 2],
+    ) -> Result<(), ReplayError> {
+        if self.content_lock.is_none() {
+            return Err(ReplayError::UnsafePath);
+        }
+        secure_path::discard_content_orphan(&self.root, name, expected)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_segment_limit_for_test(mut self, limit: usize) -> Self {
+        assert!(self.content_quota.is_some());
+        self.segment_limit = limit;
+        self
+    }
+
     pub(crate) fn writer(&self, quota: Arc<OverflowQuota>, segment_bytes: usize) -> OverflowWriter {
         OverflowWriter {
             factory: self.clone(),
-            quota,
+            quota: self.quota().unwrap_or(quota),
             segment_bytes: segment_bytes.max(HEADER_BYTES + DIGEST_BYTES),
             directory: OnceLock::new(),
             state: Mutex::new(WriterState {
@@ -309,6 +390,9 @@ impl OverflowWriter {
         sequence: u64,
         payload: &[u8],
     ) -> Result<OverflowRange, ReplayError> {
+        if self.factory.content_lock.is_some() {
+            self.factory.root.recheck_content_identity()?;
+        }
         let length = HEADER_BYTES
             .checked_add(payload.len())
             .and_then(|bytes| bytes.checked_add(DIGEST_BYTES))
@@ -322,6 +406,8 @@ impl OverflowWriter {
                 quota: Arc::clone(&self.quota),
                 failed_reserved: AtomicUsize::new(0),
                 failed_retained: AtomicU64::new(0),
+                failed_segments: AtomicUsize::new(0),
+                content_lock: self.factory.content_lock.clone(),
             });
             let _ = self.directory.set(Arc::clone(&created));
             let retained = Arc::clone(self.directory.get().unwrap());
@@ -336,8 +422,21 @@ impl OverflowWriter {
             if needs_segment {
                 let Some(replacement) = spare.take() else {
                     drop(state);
-                    let (entry, file) = secure_path::create_file(&directory.directory, "content")?;
-                    self.quota.live_segments.fetch_add(1, Ordering::AcqRel);
+                    self.quota.reserve_segment(self.factory.segment_limit)?;
+                    let created = secure_path::create_file(&directory.directory, "content");
+                    let (entry, file) = match created {
+                        Ok(created) => created,
+                        Err(error) => {
+                            // A failed create/verification may have left an
+                            // entry. Keep its slot until directory cleanup.
+                            if self.factory.content_lock.is_some() {
+                                directory.failed_segments.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                self.quota.live_segments.fetch_sub(1, Ordering::AcqRel);
+                            }
+                            return Err(error);
+                        }
+                    };
                     self.quota.created_segments.fetch_add(1, Ordering::Relaxed);
                     spare = Some(Arc::new(Segment {
                         directory: Arc::clone(&directory),
@@ -389,6 +488,9 @@ impl OverflowWriter {
         {
             let mut handle = lock(&segment.file);
             handle.as_mut().ok_or(ReplayError::AfterTerminal)?.flush()?;
+        }
+        if self.factory.content_lock.is_some() {
+            self.factory.root.recheck_content_identity()?;
         }
         Ok(OverflowRange {
             segment,

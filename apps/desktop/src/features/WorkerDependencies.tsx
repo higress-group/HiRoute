@@ -1,6 +1,6 @@
 import { invoke, isTauriHost } from '../host/index.ts';
 import { useEffect, useRef, useState } from 'react';
-import { BrandIcon, Disclosure, UiIcon, copyText } from '../ui';
+import { Disclosure, UiIcon, copyText } from '../ui';
 import type { PlanOperation } from '../plan-editor-persistence';
 import {
   recommendedWorkerDependencies,
@@ -44,11 +44,13 @@ export function WorkerDependencies({
   harness,
   language,
   active,
+  unavailableReason,
   onOperation,
 }: {
   harness: WorkerHarness;
   language: 'zh' | 'en';
   active: boolean;
+  unavailableReason?: string;
   onOperation?: (operation: PlanOperation | null) => void;
 }) {
   const zh = language === 'zh';
@@ -72,7 +74,7 @@ export function WorkerDependencies({
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || unavailableReason) return;
     let disposed = false;
     void invoke<ExecutorAvailability>('worker_executor_availability')
       .then(value => {
@@ -82,7 +84,7 @@ export function WorkerDependencies({
       })
       .catch(() => {});
     return () => { disposed = true; };
-  }, [active, harness]);
+  }, [active, harness, unavailableReason]);
 
   function errorMessage(cause: unknown) {
     const code = failureCode(cause);
@@ -97,7 +99,7 @@ export function WorkerDependencies({
   }
 
   async function discover(automatic = false) {
-    if (!active || refreshing) return;
+    if (!active || unavailableReason || refreshing) return;
     const requestGeneration = ++generation.current;
     setRefreshing(true);
     setError('');
@@ -136,7 +138,7 @@ export function WorkerDependencies({
   }
 
   async function saveSelection() {
-    if (!selection || !workerDependencySelectionComplete(selection) || submitting) return;
+    if (unavailableReason || !selection || !workerDependencySelectionComplete(selection) || submitting) return;
     setSubmitting(true);
     setError('');
     setNotice('');
@@ -192,6 +194,7 @@ export function WorkerDependencies({
   }
 
   const state = view ? workerDependencySelectionState(view, harness) : null;
+  const workstationOnly = Boolean(unavailableReason);
   const savedSelection = view ? selectedWorkerDependencies(view, harness) : null;
   const replacingSelection = Boolean(view && selection && savedSelection
     && !workerDependencySelectionMatches(view, selection));
@@ -213,7 +216,7 @@ export function WorkerDependencies({
     <div className="editor-section-heading">
       <div>
         <h3>{text(`${name} 本机安装`, `${name} local installation`)}</h3>
-        <p>{text('这里只选择已有安装，不会自动运行安装命令。缺少依赖也不影响保存路由。', 'This selects an existing installation and never runs install commands. Missing dependencies do not block saving the route.')}</p>
+        <p>{unavailableReason ? text('查看此执行 Agent 所需的本机组件。', 'Review the local components this execution agent requires.') : text('这里只选择已有安装，不会自动运行安装命令。缺少依赖也不影响保存路由。', 'This selects an existing installation and never runs install commands. Missing dependencies do not block saving the route.')}</p>
       </div>
       {state === 'configured' && <span className="badge good no-dot">{text('已配置', 'Configured')}</span>}
     </div>
@@ -228,7 +231,7 @@ export function WorkerDependencies({
     {!view && <div className="option-panel"><div className="option-row"><div><strong>{text('检测本机安装', 'Detect local installation')}</strong><span>{harness === 'qoder_cli'
       ? text('查找当前环境中的 Qoder CLI。', 'Find Qoder CLI in the current environment.')
       : components.length === 1 ? text(`查找当前环境中的 ${name}。`, `Find ${name} in the current environment.`)
-      : harness === 'pi' ? text('查找 Pi 和 Node.js。', 'Find Pi and Node.js.') : text(`查找 ${name}、连接组件和必要的 Node.js。`, `Find ${name}, its adapter, and Node.js when required.`)}</span></div><button className="btn btn-primary" type="button" disabled={refreshing} onClick={() => void discover()}>{refreshing ? text('正在检测…', 'Detecting…') : text('一键检测', 'Detect')}</button></div></div>}
+      : harness === 'pi' ? text('查找 Pi 和 Node.js。', 'Find Pi and Node.js.') : text(`查找 ${name}、连接组件和必要的 Node.js。`, `Find ${name}, its adapter, and Node.js when required.`)}</span>{unavailableReason && <span>{unavailableReason}</span>}</div><button className="btn btn-primary" type="button" disabled={workstationOnly || refreshing} onClick={() => void discover()}>{refreshing ? text('正在检测…', 'Detecting…') : text('一键检测', 'Detect')}</button></div></div>}
 
     {view && <div className={`callout ${state === 'configured' ? 'good' : state === 'found' ? '' : 'warn'}`}>
       <UiIcon name={state === 'incomplete' ? 'warning' : 'check'} />
@@ -247,16 +250,18 @@ export function WorkerDependencies({
     {view && state === 'incomplete' && view.install_hints.filter(hint => hint.harness === harness && components.includes(hint.component)).map((hint, index) => <div className="option-row" key={`${hint.component}:${hint.reason_code}:${index}`}><div><strong>{text(`需要 ${componentName(hint.component)}`, `${componentName(hint.component)} required`)}</strong><span>{hint.reason_code === 'worker.dependencies.scan_incomplete' ? text('本次检测未能完整扫描，请重新检测。', 'The scan was incomplete. Detect again.') : text('当前没有找到可用路径。', 'No usable path was found.')}</span></div>{hint.command && <button className="btn" type="button" onClick={() => void copyCommand(hint.command!)}>{text('复制安装命令', 'Copy install command')}</button>}</div>)}
 
     {view && <div className="editor-actions worker-dependency-actions">
-      <button className="btn" type="button" disabled={refreshing || submitting} onClick={() => void discover()}>{refreshing ? text('正在检测…', 'Detecting…') : text('重新检测', 'Detect again')}</button>
-      {(!savedSelection || replacingSelection) && <button className="btn btn-primary" type="button" disabled={!workerDependencySelectionComplete(selection) || refreshing || submitting} onClick={() => void saveSelection()}>{submitting ? text('正在保存…', 'Saving…') : savedSelection ? text('更换安装', 'Replace installation') : text('使用此安装', 'Use this installation')}</button>}
+      <button className="btn" type="button" disabled={workstationOnly || refreshing || submitting} onClick={() => void discover()}>{refreshing ? text('正在检测…', 'Detecting…') : text('重新检测', 'Detect again')}</button>
+      {(!savedSelection || replacingSelection) && <button className="btn btn-primary" type="button" disabled={workstationOnly || !workerDependencySelectionComplete(selection) || refreshing || submitting} onClick={() => void saveSelection()}>{submitting ? text('正在保存…', 'Saving…') : savedSelection ? text('更换安装', 'Replace installation') : text('使用此安装', 'Use this installation')}</button>}
       <button className="btn btn-quiet" type="button" onClick={() => setAdvanced(value => !value)}>{advanced ? text('收起高级设置', 'Hide Advanced') : savedSelection ? text('更换或高级设置', 'Replace or Advanced') : text('高级设置', 'Advanced')}</button>
     </div>}
 
-    {advanced && view && <Disclosure className="native-details" defaultOpen label={text('安装路径与候选', 'Installation paths and candidates')} language={language}>{components.map(component => <div className="field" key={component}>
+    {((advanced && view) || workstationOnly) && <Disclosure className="native-details" defaultOpen={!workstationOnly} label={text('安装路径与候选', 'Installation paths and candidates')} language={language}>
+      {workstationOnly && <div className="option-row"><div><strong>{text('检测结果', 'Detection results')}</strong><span>{text('此控制台无法读取工作站上的候选路径和已选安装。', 'Workstation candidates and the selected installation are unavailable in this Console.')}</span></div></div>}
+      {components.map(component => <div className="field" key={component}>
       <label className="field-label" htmlFor={`worker-${harness}-${component}`}>{componentName(component)} {component === 'node' && harness !== 'pi' && <span className="muted">{text('按连接组件需要选填', 'Optional when the adapter does not require it')}</span>}</label>
-      <input id={`worker-${harness}-${component}`} className="input" value={inputValue(component)} placeholder={text('输入绝对路径', 'Enter an absolute path')} onChange={event => selectCandidate(component, event.target.value)} />
-      {!!candidates(component).length && <div className="native-list">{candidates(component).map(candidate => <button className={`list-row${inputValue(component) === candidate.path ? ' active' : ''}`} type="button" key={`${component}:${candidate.path}`} onClick={() => selectCandidate(component, candidate.path)}><span className="row-main"><span className="row-title">{candidate.path}</span><span className="row-meta">{candidate.source} · {candidate.state}</span></span>{inputValue(component) === candidate.path && <UiIcon name="check" />}</button>)}</div>}
-    </div>)}</Disclosure>}
+      <input id={`worker-${harness}-${component}`} className="input" value={inputValue(component)} placeholder={workstationOnly ? text('工作站路径不可用', 'Workstation path unavailable') : text('输入绝对路径', 'Enter an absolute path')} disabled={workstationOnly} onChange={event => selectCandidate(component, event.target.value)} />
+      {!!candidates(component).length && <div className="native-list">{candidates(component).map(candidate => <button className={`list-row${inputValue(component) === candidate.path ? ' active' : ''}`} type="button" key={`${component}:${candidate.path}`} disabled={workstationOnly} onClick={() => selectCandidate(component, candidate.path)}><span className="row-main"><span className="row-title">{candidate.path}</span><span className="row-meta">{candidate.source} · {candidate.state}</span></span>{inputValue(component) === candidate.path && <UiIcon name="check" />}</button>)}</div>}
+    </div>)}{workstationOnly && <div className="editor-actions"><button className="btn btn-primary" type="button" disabled>{text('使用此安装', 'Use this installation')}</button></div>}</Disclosure>}
 
     {notice && <div className="callout" role="status"><UiIcon name="info" /><span>{notice}</span></div>}
     {error && <div className="callout bad" role="alert"><UiIcon name="warning" /><span>{error}</span></div>}

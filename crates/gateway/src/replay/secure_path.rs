@@ -56,6 +56,49 @@ pub(super) fn prepare_root(
     finish_open_root(canonical, handle, orphan_ttl)
 }
 
+/// Content startup first binds the held root to its already-owned lock, then
+/// explicitly disposes only inspected scratch. Ordinary Replay keeps its TTL.
+pub(super) fn prepare_content_root(
+    path: &Path,
+    expected: [u64; 2],
+) -> Result<Arc<SecureRoot>, ReplayError> {
+    reject_ambiguous_path(path)?;
+    let handle = platform::open_directory(path)?;
+    platform::validate_content_directory(&handle)?;
+    if platform::storage_identity(&handle)? != expected {
+        return Err(ReplayError::UnsafePath);
+    }
+    let root = Arc::new(SecureRoot {
+        path: path.into(),
+        handle,
+    });
+    root.recheck_content_identity()?;
+    Ok(root)
+}
+
+pub(super) fn discard_content_orphan(
+    root: &Arc<SecureRoot>,
+    name: &str,
+    expected: [u64; 2],
+) -> Result<(), ReplayError> {
+    root.recheck_content_identity()?;
+    if !name.starts_with(REQUEST_PREFIX) || name.contains(['/', '\\']) {
+        return Err(ReplayError::UnsafePath);
+    }
+    let handle = platform::open_content_directory(&root.handle, name)?;
+    if platform::storage_identity(&handle)? != expected {
+        return Err(ReplayError::UnsafePath);
+    }
+    let directory = SecureDirectory {
+        root: Arc::clone(root),
+        name: name.into(),
+        path: root.path.join(name),
+        identity: platform::identity(&handle)?,
+        handle,
+    };
+    platform::remove_content_directory(&directory)
+}
+
 pub(super) fn reopen_root(
     previous: &Arc<SecureRoot>,
     orphan_ttl: Duration,
@@ -207,6 +250,20 @@ pub(super) fn validate_owner_file_handle(file: &File) -> Result<(), ReplayError>
 impl SecureRoot {
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn recheck_identity(&self) -> Result<(), ReplayError> {
+        let current = platform::open_directory(&self.path)?;
+        platform::validate_directory(&current)?;
+        if platform::identity(&current)? != platform::identity(&self.handle)? {
+            return Err(ReplayError::UnsafePath);
+        }
+        Ok(())
+    }
+
+    pub(super) fn recheck_content_identity(&self) -> Result<(), ReplayError> {
+        self.recheck_identity()?;
+        platform::validate_content_directory(&self.handle)
     }
 }
 

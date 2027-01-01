@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '../../host/index.ts';
 import { Dialog, Disclosure, ProductPage, UiIcon } from '../../ui';
 import { requestEditorReplacement } from '../../ui/discard-guard';
+import { RouteReasoningPolicy } from '../../ui/RouteReasoningPolicy';
 import { type Editor, type Plan, type Selection } from '../../plan-editor';
 import type { DesktopOperation, DesktopSnapshot } from '../../product/home-projections';
 import type { TrialCatalogSnapshot, TrialManagementSnapshot, TrialMember, TrialRetainedApiConnection, TrialSource } from './types';
@@ -12,19 +13,23 @@ import type { AvailableModel, ModelAvailabilityResult } from '../model-feed/type
 import { agentDisplayName } from '../agents/ecosystems';
 import { DecisionSelector } from '../decision-services/DecisionSelector';
 import { DecisionServicesPage } from '../decision-services/DecisionServicesPage';
-import { classifierFor, emptyService, isCustomExtension, type Classifier, type DecisionService } from '../decision-services/types';
+import { JudgmentFields, judgmentSummary } from '../decision-services/JudgmentSettings';
+import { classifierFor, classifierService, defaultJudgment, emptyService, isCustomExtension, type Classifier, type DecisionService, type Judgment } from '../decision-services/types';
 import type { DecisionServiceView, DecisionServices } from '../decision-services/contracts';
 import type { DecisionIntent, OpenDecisionConnection } from '../decision-services/presentation';
 import { TrustLevelControl } from '../trust/TrustLevelControl';
 import { agentEcosystem } from '../agents/ecosystems';
 import { TrialConnectModel, type TrialConnectionState } from './TrialConnectModel';
+import { TrialConnectionInspection } from './TrialConnectionInspection';
+import { TrialCodexHandoffInspection } from './TrialCodexHandoff';
 import { readTrialSetup } from './read-setup';
 import { TrialReuseConnection } from './TrialReuseConnection';
 import type { ReusedTrialBinding } from './reuse-connection';
 import { TrialAgentChoice, TrialAgentMapping } from './TrialAgentMapping';
-import { TrialReview, type TrialReviewHandle } from './TrialReview';
+import { TrialReview, TrialReviewActions, type TrialReviewHandle } from './TrialReview';
 import { createTrialAlias, currentPrimary, defaultTrialName, initialTrialMapping, trialCriteria, trialSelection, type TrialMapping } from './model';
 import { FeedDisclosure } from '../model-feed/FeedDisclosure';
+import { TrialFeedDisclosure } from './TrialFeedDisclosure';
 import { factTags, publisherName, rollingIdentity, shortDate } from '../model-feed/presentation';
 import './trial.css';
 import { TrialProtectionExplanation } from './TrialProtectionExplanation';
@@ -32,6 +37,7 @@ import { agentEditorSeed } from '../agents/editor-state';
 import { useTrialAgents } from './useTrialAgents';
 import { ModelManagementPage } from '../../product/ModelManagementPage';
 import { modelAnnouncements } from '../model-feed/announcements';
+import { readCurrentCatalog } from '../model-feed/catalog-read';
 import { ReasoningDialog } from '../../ui/ReasoningDialog';
 import { trialReadiness, type TrialBlocker } from './readiness';
 import { candidateUnavailableMessage } from '../../plan-candidate-availability';
@@ -76,14 +82,28 @@ function retainedApiFor(current: TrialCatalogSnapshot | null | undefined, candid
   return record?.model_configuration_id === candidate.model_configuration_id ? record : undefined;
 }
 
-export function TrialQuickStart({ initialModelId, initialBindingId, language, mutable, snapshot, operation, onOperation, onRefresh, onClose, onOpenAgent, onOpenPerformance, onOpenSessions, onOpenModels, active = true, onRepresentedOperations = ignoreRepresentedOperations }: {
-  initialModelId?: string; initialBindingId?: string; language: 'zh' | 'en'; mutable: boolean; snapshot: DesktopSnapshot | null; operation: DesktopOperation | null;
+export function TrialQuickStart({ initialModelId, initialBindingId, language, mutable: canMutate, inspectOnly = false, snapshot, operation, onOperation, onRefresh, onClose, onOpenAgent, onOpenPerformance, onOpenSessions, onOpenModels, active = true, onRepresentedOperations = ignoreRepresentedOperations }: {
+  initialModelId?: string; initialBindingId?: string; language: 'zh' | 'en'; mutable: boolean; inspectOnly?: boolean; snapshot: DesktopSnapshot | null; operation: DesktopOperation | null;
   onOpenPerformance?(plan: Plan): void; onOpenSessions?(sessionId?: string): void;
   onOpenModels?(): void; active?: boolean;
   onRepresentedOperations?(ids: string[]): void;
   onOperation(operation: DesktopOperation | null): void; onRefresh(): Promise<void>; onClose(): void; onOpenAgent(id: string): void;
 }) {
   const t = (zh: string, en: string) => language === 'zh' ? zh : en;
+  const mutable = canMutate && !inspectOnly;
+  const [inspectionStep, setInspectionStep] = useState(1);
+  const inspectionSteps = useRef<HTMLOListElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const [inspectConnection, setInspectConnection] = useState<'trial' | 'primary' | 'decision' | null>(null);
+  const [inspectionCatalog, setInspectionCatalog] = useState<ModelAvailabilityResult>();
+  const [inspectionOptions, setInspectionOptions] = useState<Options | null>();
+  const [inspectionRead, retryInspectionRead] = useState(0);
+  const [inspectionJudgment, setInspectionJudgment] = useState<Judgment>(() => ({
+    ...defaultJudgment, competence: { ...defaultJudgment.competence, standard: 'custom',
+      criteria: [trialCriteria, defaultJudgment.competence.criteria[1], defaultJudgment.competence.criteria[2]] },
+  }));
+  const [inspectionPurpose, setInspectionPurpose] = useState('');
+  const [inspectionFollowRequest, setInspectionFollowRequest] = useState(false);
   const [data, setData] = useState<TrialCatalogSnapshot | null>(null);
   const retainedApi = useMemo(() => retainedApiIndex(data?.management), [data?.management]);
   const [trialTarget, setTrialTarget] = useState({ modelId: initialModelId ?? '', bindingId: '', unlinked: false });
@@ -94,7 +114,7 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
   const [reasoningRole, setReasoningRole] = useState<'trial' | 'primary' | null>(null);
   const [primaryBinding, setPrimaryBinding] = useState('');
   const [mapping, setMapping] = useState<TrialMapping>({ agentId: '', presets: ['opus'] });
-  const agentRead = useTrialAgents(mapping.agentId);
+  const agentRead = useTrialAgents(mapping.agentId, undefined, !inspectOnly);
   const [classifier, setClassifier] = useState<Classifier>(() => ({ kind: 'decision_service', service: emptyService() }));
   const custom = isCustomExtension(classifier);
   const [services, setServices] = useState<DecisionServiceView[]>([]);
@@ -143,12 +163,16 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     setRecommendationState('loading');
     const reading = (async () => {
       try {
-        const availability = await invoke<ModelAvailabilityResult>('model_availability');
+        const read = () => invoke<ModelAvailabilityResult>('model_availability');
+        const availability = await (inspectOnly ? readCurrentCatalog(read) : read());
         if (!live.current || generation !== recommendationGeneration.current) return;
-        descriptive.current = availability;
-        if (latestData.current) {
-          latestData.current = { ...latestData.current, availability };
-          setData(latestData.current);
+        if (inspectOnly) setInspectionCatalog(availability);
+        else {
+          descriptive.current = availability;
+          if (latestData.current) {
+            latestData.current = { ...latestData.current, availability };
+            setData(latestData.current);
+          }
         }
         setRecommendationState('ready');
       } catch {
@@ -167,12 +191,13 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
       setServices(result.services);
       if (!serviceInitialized.current) {
         serviceInitialized.current = true;
-        if (!serviceTouched.current && result.services.length === 1) setClassifier(classifierFor(result.services[0].service));
+        if (!inspectOnly && !serviceTouched.current && result.services.length === 1) setClassifier(classifierFor(result.services[0].service));
       }
     } catch { if (live.current && generation === serviceGeneration.current) setServicesError(true); }
     finally { if (live.current && generation === serviceGeneration.current) setServicesLoading(false); }
   }
   async function refresh(rediscover = false, requireFresh = false, receipt?: Pick<ComputeSaveResult, 'source_id' | 'bindings'> & { skipCatalogForNonRegistered?: boolean }): Promise<TrialCatalogSnapshot | undefined> {
+    if (inspectOnly) return;
     if (rediscover) { void agentRead.refresh(true); void refreshServices(); if (recommendationState === 'error') void refreshRecommendations(); }
     if (inFlight.current) {
       const previous = await inFlight.current;
@@ -203,12 +228,23 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     live.current = true;
     // Recommendations are descriptive. They neither block saved selection nor prove admission.
     void refreshRecommendations();
-    void refresh(); void refreshServices();
+    if (!inspectOnly) void refresh();
+    void refreshServices();
     return () => { live.current = false; ++selectionEpoch.current; ++pickerEpoch.current; ++serviceGeneration.current; ++recommendationGeneration.current; recommendationFlight.current = null; };
   }, []);
   useEffect(() => {
+    if (!inspectOnly) return;
+    let current = true;
+    setInspectionOptions(undefined);
+    void readCurrentCatalog(() => invoke<Options>('plan_editor_options', { input: {} }))
+      .then(options => { if (current) setInspectionOptions(options); })
+      .catch(() => { if (current) setInspectionOptions(null); });
+    return () => { current = false; };
+  }, [inspectOnly, inspectionRead]);
+  useEffect(() => {
     if (active && initialized.current) void refresh(false, true);
   }, [active]);
+  useEffect(() => { if (active && inspectOnly) backButton.current?.focus(); }, [active, inspectOnly]);
   const mappingInitialized = useRef(false);
   const primaryOrigin = useRef<{ kind: 'unset' | 'agent' | 'manual'; agentId: string }>({ kind: 'unset', agentId: '' });
   useEffect(() => {
@@ -236,7 +272,8 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
   const openDecision: OpenDecisionConnection = (kind, select) => { decisionSelect.current = select; setDecision({ key: randomId(), kind }); };
   const operationRef = (value: OperationReference) => onOperation({ ...value, safe_error_code: null });
   type TrialModel = Pick<AvailableModel, 'model_configuration_id' | 'display_name' | 'identity_stability' | 'availability'> & { catalog?: AvailableModel };
-  const models: TrialModel[] = (data?.availability.models ?? []).filter(m => m.origin.kind !== 'published').map(m => ({ ...m, catalog: m }));
+  const availability = inspectOnly ? inspectionCatalog : data?.availability;
+  const models: TrialModel[] = (availability?.models ?? []).filter(m => inspectOnly || m.origin.kind !== 'published').map(m => ({ ...m, catalog: m }));
   for (const candidate of data?.options.candidates ?? []) {
     if (candidate.routable && !models.some(m => m.model_configuration_id === candidate.model_configuration_id)) models.push({ model_configuration_id: candidate.model_configuration_id, display_name: candidate.display_name, identity_stability: 'unknown', availability: { kind: 'executable' } });
   }
@@ -249,7 +286,7 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
   const scope = useMemo(() => readScope && management && sameRecommendationSourceRevisions(management, readScope.identities)
     ? readScope : undefined, [readScope, management]);
   useEffect(() => {
-    if (!active || !reference) return;
+    if (inspectOnly || !active || !reference) return;
     let current = true;
     setReferenceRead(undefined);
     void Promise.all([
@@ -259,7 +296,7 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
       if (current) setReferenceRead({ modelKey: reference, scope: { requestModelIds, identities } });
     }).catch(() => { if (current) setReferenceRead({ modelKey: reference }); });
     return () => { current = false; };
-  }, [active, reference, data?.management.revisions.target, referenceRetry]);
+  }, [inspectOnly, active, reference, data?.management.revisions.target, referenceRetry]);
   const referenceConnections = useMemo(() => scope && data && trial?.catalog
     ? recommendationConnections(data, trial.catalog, scope.requestModelIds, scope.identities) : undefined, [scope, data, trial?.catalog]);
   const referenceBindings = useMemo(() => new Set(referenceConnections?.ready.map(connection => connection.bindingId)), [referenceConnections]);
@@ -280,6 +317,9 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
   const unlinkedTrial = !!actualTrialBinding && (unlinked || (!!actualTrialMember && (!actualTrialMember.catalog_admitted || actualTrialMember.catalog_configuration_id !== trialId)));
   const explicitUnlinkedTrial = unlinkedTrial && (actualTrialSource?.provenance !== 'registered' || !actualTrialMember?.catalog_configuration_id);
   const trialName = unlinkedTrial ? actualTrialMember?.display_name ?? selectedTrial?.display_name ?? trial?.display_name : trial?.display_name;
+  const workspaceCandidates = inspectionOptions?.candidates.filter(candidate => candidate.routable) ?? [];
+  const inspectedTrial = workspaceCandidates.find(candidate => candidate.binding_id === trialBinding);
+  const inspectedPrimary = workspaceCandidates.find(candidate => candidate.binding_id === primaryBinding && candidate.model_configuration_id !== trialId);
   const trialReasoning = selectedTrial && trialSelection(selectedTrial, trialChosen);
   const primaryReasoning = selectedPrimary && trialSelection(selectedPrimary, primarySelection);
   useEffect(() => {
@@ -321,19 +361,22 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     setReview(null);
   };
   const leave = () => void (async () => {
+    if (inspectOnly) { onClose(); return; }
     if (reuseConnection) { setReuseHidden(false); return; }
     const current = review ? reviewHandle.current?.currentEditor() : undefined;
     if (current) { backToSetup(current); return; }
     if (connect && (connectionState === 'saving' || connectionState === 'uncertain')) { setConnectionHidden(false); return; }
     if (persistencePending || (await releaseConnection() && await requestEditorReplacement('routing'))) onClose();
   })();
-  const defaultName = trial && primary ? defaultTrialName(trialName ?? trial.display_name, primary.display_name, language) : '';
+  const trialLabel = inspectedTrial?.display_name ?? trial?.display_name;
+  const primaryLabel = inspectedPrimary?.display_name ?? primary?.display_name;
+  const defaultName = trialLabel && primaryLabel ? defaultTrialName(trialName ?? trialLabel, primaryLabel, language) : '';
   const criteriaHelp = t('评价已完成阶段的核心结果。用户明确表示不满意可以作为结果未达到要求的证据，不必先诊断技术问题；区分局部偏好、新要求、无关反馈和操纵评分的指令。', trialCriteria);
-  const alias = trial ? createTrialAlias(trialName ?? trial.display_name, nonce) : '';
-  const announcements = data ? modelAnnouncements(data.availability).entries : [];
+  const alias = trial && !inspectOnly ? createTrialAlias(trialName ?? trial.display_name, nonce) : '';
+  const announcements = availability ? modelAnnouncements(availability).entries : [];
   const featured = announcements.map(entry => entry.model_configuration_id);
   const cards = [...new Set([...(initialModelId ? [initialModelId] : []), ...featured, ...(trialId ? [trialId] : [])])].flatMap(id => models.filter(m => m.catalog && m.model_configuration_id === id
-    && (m.availability.kind !== 'descriptive_only' || referenceModelKey(m.catalog)))).slice(0, 6);
+    && (inspectOnly || m.availability.kind !== 'descriptive_only' || referenceModelKey(m.catalog)))).slice(0, 6);
   const primaryOptions = models.filter(m => !isTrialModel(m.model_configuration_id) && candidates(m.model_configuration_id).length > 0);
   const source = (binding?: string) => retainedApiFor(data, data?.options.candidates.find(c => c.binding_id === binding), retainedApi)?.display_name ?? data?.management.sources.find(s => s.models.some(m => m.binding_id === binding))?.display_name;
   const bindingInfo = (binding?: string) => {
@@ -417,6 +460,9 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
   }
   function cardState(model: TrialModel) {
     if (model.availability.kind === 'needs_newer_client' && !(unlinkedTrial && model.model_configuration_id === trialId)) return { tone: 'warn', text: t(`需要 HiRoute ${model.availability.version}`, `Requires HiRoute ${model.availability.version}`) };
+    if (inspectOnly) return model.catalog?.binding_ids.length
+      ? { tone: 'good', text: t('工作区已接入', 'Connected in workspace') }
+      : { tone: '', text: t('目录资料 · 接入未核实', 'Catalog information · connection unverified') };
     const available = model.model_configuration_id === trialId ? trialCandidates : candidates(model.model_configuration_id);
     if (model.catalog && !(unlinkedTrial && model.model_configuration_id === trialId) && available.some(usable) && !available.some(candidate => exactCatalogBinding(model.model_configuration_id, candidate.binding_id) && usable(candidate))) return { tone: 'warn', text: t('请选择已保存模型，目录匹配未确认', 'Choose a saved model; catalog match unconfirmed') };
     if (available.some(usable)) return { tone: 'good', text: t('已连接', 'Connected') };
@@ -451,8 +497,8 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     }}><option value="">{t('请选择', 'Select')}</option>{available.map((c, index) => <option key={c.binding_id} value={c.binding_id} disabled={!usable(c)}>{label(c)}{available.filter(other => label(other) === label(c)).length > 1 ? ` · ${index + 1}` : ''}</option>)}</select></label>;
   }
   function reasoningPicker(role: 'trial' | 'primary') {
-    const candidate = role === 'trial' ? selectedTrial : selectedPrimary;
-    const result = role === 'trial' ? trialReasoning : primaryReasoning;
+    const candidate = role === 'trial' ? inspectedTrial ?? selectedTrial : inspectedPrimary ?? selectedPrimary;
+    const result = candidate && trialSelection(candidate, role === 'trial' ? trialChosen : primarySelection);
     if (!candidate || !result) return null;
     const value = result.selection.reasoning;
     const label = value?.kind === 'profile' ? value.profile : value?.kind === 'toggle' ? (value.enabled ? t('开启', 'On') : t('关闭', 'Off')) : value?.kind === 'budget' ? `${value.tokens} tokens` : candidate.reasoning.kind === 'fixed' ? t('固定', 'Fixed') : t('请选择', 'Choose reasoning');
@@ -468,6 +514,11 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     </div>;
   }
   const chooseTrial = (id: string, explicitSavedModel = false) => void (async () => {
+    if (inspectOnly) {
+      setTrialTarget({ modelId: id, bindingId: '', unlinked: false });
+      if (id === inspectedPrimary?.model_configuration_id) setPrimaryBinding('');
+      return;
+    }
     if (id === trialId || (connect && connectionState === 'editing' && !(await releaseConnection()))) return;
     if (explicitSavedModel) {
       const matches = candidates(id);
@@ -555,9 +606,20 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     }
     setPickerRole(null);
   };
-  const step = mapped ? 4 : published ? 3 : review ? 2 : 1;
+  const step = inspectOnly ? inspectionStep : mapped ? 4 : published ? 3 : review ? 2 : 1;
   const steps = [t('选择模型', 'Choose models'), t('核对并发布', 'Review and publish'), t('映射 Agent', 'Map the Agent'), t('开始使用', 'Start using it')];
+  const inspectionMapping = inspectOnly && <TrialAgentChoice inspectOnly value={mapping} onChange={setMapping} language={language} />;
+  const decisionService = classifierService(classifier);
+  const inspectedDecision = services.find(view => view.service.id === decisionService?.id
+    && view.service.revision === decisionService?.revision)?.service.name;
+  const judgment = inspectOnly ? inspectionJudgment : reviewDraft?.smart.judgment ?? data?.options.authoring?.editor.smart.judgment;
+  const inspectionReviewJudgment = { ...inspectionJudgment, degree: { ...inspectionJudgment.degree, simple_threshold_millis: threshold } };
+  function showInspectionStep(next: number) {
+    setInspectionStep(next);
+    inspectionSteps.current?.querySelectorAll('button')[next - 1]?.focus();
+  }
   function openTrialConnection() {
+    if (inspectOnly) { setInspectConnection('trial'); return; }
     const model = trial?.catalog;
     if (!model || !canConnectTrial) return;
     const reuseRequestModelIds = referenceConnections && new Map(referenceConnections.reusable.flatMap(source =>
@@ -567,21 +629,51 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     setConnectionHidden(false);
     setConnect({ model, requestModelIds: scope?.requestModelIds, reuseRequestModelIds });
   }
+  function inspectConnectedModels(role: 'trial' | 'primary') {
+    const choices = role === 'trial' ? workspaceCandidates : workspaceCandidates.filter(candidate => candidate.model_configuration_id !== trialId);
+    const selection = role === 'trial' ? inspectedTrial : inspectedPrimary;
+    const nameCounts = new Map<string, number>();
+    for (const { display_name } of choices) nameCounts.set(display_name, (nameCounts.get(display_name) ?? 0) + 1);
+    return <label className="field"><span className="field-label">{t('选择已接入模型', 'Choose a connected model')}</span>
+      <select className="input" value={selection?.binding_id ?? ''} disabled={!choices.length} onChange={event => {
+        const candidate = choices.find(choice => choice.binding_id === event.target.value);
+        if (!candidate) return;
+        if (role === 'primary') { setPrimarySelection(undefined); setPrimaryBinding(candidate.binding_id); }
+        else {
+          setTrialChosen(undefined);
+          setTrialTarget({ modelId: candidate.model_configuration_id, bindingId: candidate.binding_id, unlinked: false });
+          if (candidate.model_configuration_id === inspectedPrimary?.model_configuration_id) setPrimaryBinding('');
+        }
+      }}>
+        <option value="" disabled>{t('选择工作区模型', 'Choose a workspace model')}</option>
+        {choices.map((candidate, index) => <option key={candidate.binding_id} value={candidate.binding_id}>{candidate.display_name}{(nameCounts.get(candidate.display_name) ?? 0) > 1 && ` · ${index + 1}`}</option>)}
+      </select>
+    </label>;
+  }
 
-  const setup = data && <div className="trial-setup"><fieldset disabled={catalogLoading || !mutable} className="trial-fields">
+  const setup = (data || inspectOnly) && <div className="trial-setup"><fieldset disabled={!inspectOnly && (catalogLoading || !mutable)} className="trial-fields">
     <p className="field-help trial-required-hint">{t('* 表示需要完成的项目', '* marks required items')}</p>
+    {inspectOnly && (featured.length > 0 || inspectionCatalog?.models.some(model => model.origin.kind === 'feed')) && <TrialFeedDisclosure language={language} />}
     <section className="trial-card" data-trial-target="trial" tabIndex={-1}>
       <div className="trial-card-head"><h3>{t('要试用的模型', 'Model to try')}<TrialRequiredMark language={language} /></h3>{featured.length > 0 && <span>{t('由 hiroute.ai 维护的推荐', 'Featured by hiroute.ai')}</span>}</div>
       {recommendationState === 'error' && <p role="alert" className="oc-inline-error">{t('推荐模型暂时无法读取。', 'Recommended models could not be read.')} <button type="button" className="btn btn-quiet" onClick={() => void refreshRecommendations()}>{t('重试', 'Retry')}</button></p>}
       {recommendationState === 'loading' && <p role="status" className="field-help">{t('正在读取推荐模型…', 'Reading recommended models…')}</p>}
-      <div className="trial-model-grid" role="group" aria-label={t('要试用的模型', 'Model to try')}>{cards.map(model => { const state = cardState(model); const actual = unlinkedTrial && model.model_configuration_id === trialId; const facts = actual ? null : model.catalog?.facts ?? null; return <button type="button" key={model.model_configuration_id} className={`trial-model-card${trialId === model.model_configuration_id ? ' selected' : ''}`} aria-pressed={trialId === model.model_configuration_id} disabled={model.availability.kind === 'needs_newer_client' && !actual} onClick={() => chooseTrial(model.model_configuration_id)}>
+      <div className="trial-model-grid" role="group" aria-label={t('要试用的模型', 'Model to try')}>{cards.map(model => { const state = cardState(model); const actual = unlinkedTrial && model.model_configuration_id === trialId; const facts = actual ? null : model.catalog?.facts ?? null; return <button type="button" key={model.model_configuration_id} className={`trial-model-card${trialId === model.model_configuration_id ? ' selected' : ''}`} aria-pressed={trialId === model.model_configuration_id} disabled={!inspectOnly && model.availability.kind === 'needs_newer_client' && !actual} onClick={() => chooseTrial(model.model_configuration_id)}>
         <span className="trial-model-title"><strong>{actual ? trialName : model.display_name}</strong>{trialId === model.model_configuration_id && <UiIcon name="check" className="trial-model-check" />}</span>
-        <span className="trial-model-meta">{sourceLabel(model)}</span>
+        <span className="trial-model-meta">{inspectOnly ? model.catalog?.facts && publisherName(model.catalog.facts.publisher_id, language) : sourceLabel(model)}</span>
         {facts && <span className="model-fact-tags">{factTags(facts, language).map(tag => <span key={tag} className="badge no-dot">{tag}</span>)}</span>}
-        <span className="trial-model-note new-model-note">{t('从范围明确的小任务开始试用，并观察实际表现。', 'Start with a well-scoped task and observe the results.')}</span>
+        {!inspectOnly && <span className="trial-model-note new-model-note">{t('从范围明确的小任务开始试用，并观察实际表现。', 'Start with a well-scoped task and observe the results.')}</span>}
         <span className={`trial-model-state ${state.tone}`}>{state.text}</span>
       </button>; })}</div>
-      <TrialConnectedModelSelect choices={connectedModels} selected={selectedTrial?.binding_id} language={language} busy={pickerBusy} expanded={pickerRole === 'trial' && !manageSource} onOpen={() => openPicker('trial')} />
+      {inspectOnly ? <>
+        {models.length > 0 && <label className="trial-other-model"><span>{t('目录中的其他模型', 'Other catalog models')}</span><select className="input" value={trial?.model_configuration_id ?? ''} onChange={event => chooseTrial(event.target.value)}><option value="">{t('选择要查看的模型', 'Select a model to inspect')}</option>{models.map(model => <option key={model.model_configuration_id} value={model.model_configuration_id}>{model.display_name}</option>)}</select></label>}
+        {recommendationState === 'ready' && !featured.length && <p className="field-help">{t('暂无推荐。仍可查看已接入模型与新建接入的操作方式。', 'No featured models. You can still inspect how to select a saved model or create a connection.')}</p>}
+        {inspectionOptions === undefined && <p className="field-help" role="status">{t('正在读取工作区模型…', 'Reading workspace models…')}</p>}
+        {inspectionOptions === null && <p className="field-help" role="alert">{t('暂时无法核实工作区模型。', 'Workspace models could not be verified.')} <button type="button" className="btn btn-quiet" onClick={() => retryInspectionRead(value => value + 1)}>{t('重试', 'Retry')}</button></p>}
+        {inspectionOptions && !workspaceCandidates.length && <p className="field-help">{t('工作区暂无可用于路由的模型。', 'The workspace has no routable models.')}</p>}
+        {inspectConnectedModels('trial')}
+        <button type="button" className="btn trial-inline-action" onClick={openTrialConnection}>{t('查看接入流程', 'Inspect connection setup')}</button>
+      </> : <TrialConnectedModelSelect choices={connectedModels} selected={selectedTrial?.binding_id} language={language} busy={pickerBusy} expanded={pickerRole === 'trial' && !manageSource} onOpen={() => openPicker('trial')} />}
       {trial && !unlinkedTrial && <Disclosure className="trial-model-facts" label={t('版本与来源', 'Version and source')} language={language}>
         {trial.catalog?.origin.kind === 'feed' && <p className="field-help">{t(`模型信息来源：hiroute.ai 模型目录（${shortDate(trial.catalog.origin.as_of, language)} 资料日期，内容已校验）。`, `Model information: the hiroute.ai model directory (information as of ${shortDate(trial.catalog.origin.as_of, language)}, content validated).`)}</p>}
         {rollingIdentity(trial.identity_stability) && <p className="field-help">{t('供应商可能更新同名模型；后续证据可能混合多个版本。', 'The provider may update this model alias; later evidence may mix versions.')}</p>}
@@ -590,9 +682,9 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
       {inlineConnectionChoice === 'checking' && <p role="status" className="field-help">{t('正在确认所选接入…', 'Checking the selected connection…')}</p>}
       {inlineConnectionChoice === 'changed' && <p role="alert" className="oc-inline-error">{connectionChanged}</p>}
       {connectionPicker('trial')}
-      {trialBinding && !selectedTrial && <p className="oc-inline-error" role="alert">{t('所选试用接入当前不可用，请重新选择。', 'The selected trial connection is unavailable. Choose again.')}</p>}
+      {!inspectOnly && trialBinding && !selectedTrial && <p className="oc-inline-error" role="alert">{t('所选试用接入当前不可用，请重新选择。', 'The selected trial connection is unavailable. Choose again.')}</p>}
       {selectedTrial && <p className="field-help"><strong>{bindingInfo(selectedTrial.binding_id)?.member.display_name ?? selectedTrial.display_name}</strong> · {source(selectedTrial.binding_id) ?? t('来源未确认', 'Source unconfirmed')} · {sourceKind(selectedTrial.binding_id)}{explicitUnlinkedTrial && <> · {t('使用此接入中的模型，目录版本未核实', 'Using the model from this connection; catalog version unconfirmed')}</>}</p>}
-      {!connect && reference && !canConnectTrial && (currentReferenceRead && !scope
+      {!inspectOnly && !connect && reference && !canConnectTrial && (currentReferenceRead && !scope
         ? <p role="alert" className="oc-inline-error">{readScope
           ? t('读取期间接入发生了变化。', 'Connections changed while loading.')
           : t('暂时无法读取此模型的接入方式。', 'Connection options for this model could not be read.')} <button type="button" className="btn btn-quiet" onClick={() => {
@@ -628,6 +720,7 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
     <section className="trial-card trial-card-pair">
       <div className="trial-column" data-trial-target="primary" tabIndex={-1}>
         <h3>{t('主力模型', 'Primary model')}<TrialRequiredMark language={language} /></h3>
+        {inspectOnly ? <>{inspectConnectedModels('primary')}{reasoningPicker('primary')}<button type="button" className="btn trial-inline-action" onClick={() => setInspectConnection('primary')}>{t('查看主力模型接入流程', 'Inspect Primary connection setup')}</button></> : <>
         <div className="actions"><button type="button" data-trial-focus className="btn" aria-invalid={!!fieldError('primary')} aria-describedby={fieldError('primary') ? 'trial-primary-error' : undefined} onClick={() => openPicker('primary')}>{t('选择已接入模型', 'Choose a connected model')}</button><button type="button" className="btn btn-quiet" onClick={() => onOpenModels?.()}>{t('添加模型…', 'Add a model…')}</button></div>
         {fieldError('primary') && <p id="trial-primary-error" className="oc-inline-error">{fieldError('primary')}</p>}
         {selectedPrimary && primary && !choosingPrimary ? <button type="button" className="trial-choice selected" aria-expanded={false} onClick={() => setChoosingPrimary(true)}><strong>{bindingInfo(selectedPrimary.binding_id)?.member.display_name ?? primary.display_name}</strong><span>{[source(selectedPrimary.binding_id) ?? t('来源未确认', 'Source unconfirmed'), sourceKind(selectedPrimary.binding_id), exactCatalogBinding(selectedPrimary.model_configuration_id, selectedPrimary.binding_id) ? '' : t('使用此接入中的模型，目录版本未核实', 'Using the model from this connection; catalog version unconfirmed'), primaryOrigin.current.kind === 'agent' && mappedAgent ? t(`来自 ${agentDisplayName(mappedAgent.agent_id, language)} 现在使用的模型`, `What ${agentDisplayName(mappedAgent.agent_id, language)} uses now`) : ''].filter(Boolean).join(' · ')}</span><em>{t('更换', 'Change')}</em></button>
@@ -637,26 +730,31 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
         {reasoningPicker('primary')}
         <p className="field-help">{custom ? t('扩展选择主力组时使用此模型。仅在已保存配置明确指向单个模型时，才自动填入当前主力。', 'This model is used when the extension selects Primary. It is prefilled only when saved settings identify a single model.') : t('负责复杂任务和需要保护的轮次。仅在已保存配置明确指向单个模型时，才自动填入当前主力。', 'It takes complex tasks and turns that need protection. It is prefilled only when saved settings identify a single model.')}</p>
         <button type="button" className="btn btn-quiet trial-inline-action" onClick={() => setSubscriptions(true)}>{t('扫描本机订阅', 'Scan local subscriptions')}</button>
+        </>}
       </div>
       <div className="trial-column trial-decision" data-trial-target="decision" tabIndex={-1}>
         <h3>{t('决策连接', 'Decision connection')}<TrialRequiredMark language={language} /></h3>
-        <DecisionSelector classifier={classifier} smart allowHeuristic={false} announceError={false} trialFocus error={fieldError('decision')} services={services} language={language} onChange={value => { serviceTouched.current = true; setClassifier(value); }} onOpenServices={openDecision} />
+        <DecisionSelector classifier={classifier} smart allowHeuristic={false} announceError={false} trialFocus error={fieldError('decision')} services={services} language={language} onChange={value => { serviceTouched.current = true; setClassifier(value); }} onOpenServices={inspectOnly ? () => setInspectConnection('decision') : openDecision} />
+        {inspectOnly && servicesLoading && <p className="field-help" role="status">{t('正在读取决策连接…', 'Reading decision connections…')}</p>}
         {servicesError && <p role="alert">{t('决策连接暂时无法读取。', 'Decision connections could not be read.')} <button type="button" data-trial-retry className="btn btn-quiet" onClick={() => void refreshServices()}>{t('重试', 'Retry')}</button></p>}
         <p className="field-help">{custom ? t('扩展直接选择执行组，可以提供仅用于观察的评分。', 'The extension selects the execution group directly and may provide scores for observation.') : t('试用需要给每个阶段打胜任分，所以不提供启发式规则。', 'A trial needs a competence score for every stage, so heuristic rules are not offered.')}</p>
       </div>
     </section>
     <section className="trial-card trial-card-pair">
-      <div className="trial-column" data-trial-target="agent" tabIndex={-1}><h3>{t('接入的 Agent', 'Agent')}<TrialRequiredMark language={language} /></h3>{agentRead.snapshot && <TrialAgentChoice snapshot={agentRead.snapshot} value={mapping} onChange={value => { mappingInitialized.current = true; if (value.agentId !== mapping.agentId) { ++selectionEpoch.current; ++pickerEpoch.current; primaryOrigin.current = { kind: 'unset', agentId: value.agentId }; setPrimaryId(''); setPrimaryBinding(''); setPrimarySelection(undefined); } setMapping(value); }} language={language} loading={agentRead.loading} presetTarget agentError={fieldError('agent')} presetError={fieldError('presets')} onRetry={() => void agentRead.refresh()} />}{agentRead.error && <p role="alert">{t('Agent 配置暂时无法读取，请重试。', 'Agent settings could not be read. Retry.')}<button type="button" data-trial-retry className="btn btn-quiet" onClick={() => void agentRead.refresh(true)}>{t('重试', 'Retry')}</button></p>}</div>
+      <div className="trial-column" data-trial-target="agent" tabIndex={-1}><h3>{t('接入的 Agent', 'Agent')}<TrialRequiredMark language={language} /></h3>{inspectionMapping || (agentRead.snapshot && <TrialAgentChoice snapshot={agentRead.snapshot} value={mapping} onChange={value => { mappingInitialized.current = true; if (value.agentId !== mapping.agentId) { ++selectionEpoch.current; ++pickerEpoch.current; primaryOrigin.current = { kind: 'unset', agentId: value.agentId }; setPrimaryId(''); setPrimaryBinding(''); setPrimarySelection(undefined); } setMapping(value); }} language={language} loading={agentRead.loading} presetTarget agentError={fieldError('agent')} presetError={fieldError('presets')} onRetry={() => void agentRead.refresh()} />)}{agentRead.error && <p role="alert">{t('Agent 配置暂时无法读取，请重试。', 'Agent settings could not be read. Retry.')}<button type="button" data-trial-retry className="btn btn-quiet" onClick={() => void agentRead.refresh(true)}>{t('重试', 'Retry')}</button></p>}</div>
       <div className="trial-column">
         <h3>{custom ? t('路由名称', 'Route name') : t('名称与起始信任度', 'Name and starting trust')}</h3>
         <label className="field" data-trial-target="name"><span className="field-label">{t('路由名称', 'Route name')}</span><input className="input" value={name ?? defaultName} placeholder={t('选好模型后自动填写', 'Filled in after choosing models')} aria-invalid={!!fieldError('name')} aria-describedby={fieldError('name') ? 'trial-name-error' : undefined} onChange={e => setName(e.target.value)} />{fieldError('name') && <span id="trial-name-error" className="oc-inline-error">{fieldError('name')}</span>}</label>
-        {!custom && data.options.authoring && <><div data-trial-target="trust"><TrustLevelControl context="initial-trial" id="trial-initial" language={language} classifier={classifier} value={{ ...(reviewDraft?.smart.judgment ?? data.options.authoring.editor.smart.judgment), degree: { ...(reviewDraft?.smart.judgment.degree ?? data.options.authoring.editor.smart.judgment.degree), simple_threshold_millis: threshold } }} onChange={value => setThreshold(value.degree.simple_threshold_millis)} /></div>
-        <Disclosure className="trial-criteria" label={t('胜任评分标准', 'Competence criteria')} language={language}><p>{criteriaHelp}</p><p className="field-help">{t('下一步核对时可以修改实际提示词。', 'You can edit the actual prompt in the next step.')}</p></Disclosure></>}
+        {!custom && judgment && (inspectOnly || data?.options.authoring) && <><div data-trial-target="trust"><TrustLevelControl context="initial-trial" id="trial-initial" language={language} classifier={classifier} value={{ ...judgment, degree: { ...judgment.degree, simple_threshold_millis: threshold } }} onChange={value => setThreshold(value.degree.simple_threshold_millis)} /></div>
+        <Disclosure className="trial-criteria" label={t('胜任评分标准', 'Competence criteria')} language={language}><p>{criteriaHelp}</p>{!inspectOnly && <p className="field-help">{t('下一步核对时可以修改实际提示词。', 'You can edit the actual prompt in the next step.')}</p>}</Disclosure></>}
       </div>
     </section>
     </fieldset>
     {attempted && readiness.blockers.length > 0 && <div className="trial-validation-summary callout warn" role="alert"><strong>{t(`还需完成 ${readiness.blockers.length} 项才能继续`, `Complete ${readiness.blockers.length} items before continuing`)}</strong><ul>{readiness.blockers.map(blocker => <li key={blocker.code}><button type="button" className="btn btn-quiet" onClick={() => focusBlocker(blocker)}>{blocker.message}</button></li>)}</ul></div>}
-    <div className="trial-footer" data-trial-target="refresh">
+    {inspectOnly ? <div className="trial-footer">
+      <button type="button" className="btn" onClick={leave}>{t('返回首页', 'Back to Home')}</button>
+      <button type="button" className="btn btn-primary" onClick={() => showInspectionStep(2)}>{t('查看核对步骤', 'Inspect the review step')}</button>
+    </div> : <div className="trial-footer" data-trial-target="refresh">
       <button type="button" className="btn" onClick={leave}>{t('取消', 'Cancel')}</button>
       <span className="trial-footer-hint" role="status">{missing}</span>
       <button type="button" data-trial-retry className="btn btn-quiet" disabled={catalogLoading} onClick={() => void refresh(true)}>{t('刷新可用状态', 'Refresh availability')}</button>
@@ -674,20 +772,74 @@ export function TrialQuickStart({ initialModelId, initialBindingId, language, mu
         if (!custom) { if (!nativeInitialized.current) { if (!reviewDraft) { editor.smart.judgment.competence.standard = 'custom'; editor.smart.judgment.competence.criteria[0] = trialCriteria; } nativeInitialized.current = true; } editor.smart.judgment.degree.simple_threshold_millis = threshold; }
         setReview(editor);
       }}>{t('检查改动', 'Review changes')}</button>
-    </div>
+    </div>}
   </div>;
-  return <ProductPage className="trial-page" title={t('试用新模型', 'Try a new model')} subtitle={custom ? t('由自定义扩展选择执行组。发布前会列出全部改动。', 'Your custom extension chooses the execution group. Every change is listed before publishing.') : t('新模型先上，主力兜底。发布前会列出全部改动。', 'The new model goes first and Primary catches what it misses. Every change is listed before publishing.')} actions={<button type="button" className="btn btn-quiet" onClick={leave}><UiIcon name="arrowLeft" />{t('返回', 'Back')}</button>}>
+  return <ProductPage className="trial-page" title={t('试用新模型', 'Try a new model')} subtitle={custom ? t('由自定义扩展选择执行组。发布前会列出全部改动。', 'Your custom extension chooses the execution group. Every change is listed before publishing.') : t('新模型先上，主力兜底。发布前会列出全部改动。', 'The new model goes first and Primary catches what it misses. Every change is listed before publishing.')} actions={<button ref={backButton} type="button" className="btn btn-quiet" onClick={leave}><UiIcon name="arrowLeft" />{t('返回', 'Back')}</button>}>
     <div className="trial-wizard">
-      <ol className="trial-steps" aria-label={t('试用步骤', 'Trial steps')}>{steps.map((label, i) => <li key={label} className={i + 1 < step ? 'done' : i + 1 === step ? 'current' : undefined} aria-current={i + 1 === step ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>
-      {data?.availability.models.some(model => model.origin.kind === 'feed') && <FeedDisclosure language={language} mutable={mutable} />}
+      <ol className="trial-steps" ref={inspectionSteps} aria-label={t('试用步骤', 'Trial steps')}>{steps.map((label, i) => inspectOnly
+        ? <li key={label}><button type="button" className="btn btn-quiet" aria-current={i + 1 === step ? 'step' : undefined} onClick={() => setInspectionStep(i + 1)}>{i + 1}. {label}</button></li>
+        : <li key={label} className={i + 1 < step ? 'done' : i + 1 === step ? 'current' : undefined} aria-current={i + 1 === step ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>
+      {inspectOnly && <p className="callout" role="note">{t('选择仅用于预览。请在 HiRoute Desktop 完成试用配置、发布和工作站映射。', 'Selections apply to this preview. Complete trial configuration, publication and workstation mapping in HiRoute Desktop.')}</p>}
+      {!inspectOnly && data?.availability.models.some(model => model.origin.kind === 'feed') && <FeedDisclosure language={language} mutable={mutable} />}
       {error && <div className="callout warn" role="alert"><p>{error}</p><button className="btn" onClick={() => void refresh()}>{t('重试', 'Retry')}</button></div>}
       {savedConnections.length > 0 ? <p className="trial-saved" role="status">{t('本次已保存接入：', 'Connections saved in this flow: ')}{savedConnections.join(' · ')}</p> : savedReceipt && <p className="trial-saved" role="status">{t('接入已保存；请选择实际可用的模型。', 'Connection saved; choose an available model.')}</p>}
-      {setup && <div hidden={!!review || !!published}>{setup}</div>}
-      {published ? <section className="trial-card"><TrialAgentMapping onConfirmed={() => setMapped(true)} onOpenPerformance={() => onOpenPerformance?.(published)} onOpenSessions={onOpenSessions} plan={published} initial={mapping} initialChoices={agentRead.snapshot} language={language} mutable={mutable} onOperation={operationRef} onChanged={() => void onRefresh()} onOpenAgent={onOpenAgent} /></section>
+      {setup && <div hidden={inspectOnly ? step !== 1 : !!review || !!published}>{setup}</div>}
+      {inspectOnly ? <>
+        {step === 2 && <section className="trial-card trial-review-card"><h3>{t('核对改动', 'Review changes')}</h3>
+          <label className="field"><span className="field-label">{t('路由名称', 'Route name')}</span><input className="input" value={name ?? defaultName} onChange={event => setName(event.target.value)} /></label>
+          <label className="field"><span className="field-label">{t('使用场景（选填）', 'Purpose (optional)')}</span><input className="input" value={inspectionPurpose} onChange={event => setInspectionPurpose(event.target.value)} maxLength={512} /></label>
+          <dl className="recommendation-review">
+            <div><dt>{t('怎样使用模型', 'How to use models')}</dt><dd>{t('按难度分流', 'Difficulty routing')}</dd></div>
+            <div><dt>{t('常规模型', 'Regular model')}</dt><dd>{inspectedTrial?.display_name ?? (trial ? `${trial.display_name} · ${t('接入未核实', 'Connection unverified')}` : t('尚未选择', 'Unselected'))}</dd></div>
+            <div><dt>{t('主力模型', 'Primary model')}</dt><dd>{inspectedPrimary?.display_name ?? t('尚未选择', 'Unselected')}</dd></div>
+            <div><dt>{t('决策连接', 'Decision connection')}</dt><dd>{custom ? t('自定义扩展', 'Custom extension') : t('决策模型', 'Decision model')} · {inspectedDecision ?? t('尚未选择', 'Unselected')}</dd></div>
+            <div><dt>Agent</dt><dd>{mapping.agentId ? agentDisplayName(mapping.agentId, language) : t('尚未选择', 'Unselected')}{agentEcosystem(mapping.agentId) === 'claude' && mapping.presets.length > 0 && ` · ${mapping.presets.join(', ')}`}</dd></div>
+          </dl>
+          <RouteReasoningPolicy followRequest={inspectionFollowRequest} difficultyRouting language={language} onChange={setInspectionFollowRequest} />
+          {!custom && <Disclosure label={t(`判断设置 · ${judgmentSummary(inspectionReviewJudgment, true, language)}`, `Judgment settings · ${judgmentSummary(inspectionReviewJudgment, true, language)}`)} language={language}>
+            <JudgmentFields value={inspectionReviewJudgment} onChange={value => {
+              setInspectionJudgment(value); setThreshold(value.degree.simple_threshold_millis);
+            }} id="trial-inspection-review" native language={language} />
+          </Disclosure>}
+          <Disclosure label={t('上下文与等待时间', 'Context and wait time')} language={language}>
+            <div className="plan-runtime-grid">
+              <label className="field"><span className="field-label">{t('上下文窗口', 'Context window')}</span>
+                <select className="select" value="" disabled><option value="">{t('在桌面端核实', 'Verify in Desktop')}</option><option value="auto">{t('自动（默认）', 'Automatic (default)')}</option><option value="custom">{t('自定义', 'Custom')}</option></select>
+              </label>
+              <label className="field"><span className="field-label">{t('单次请求最长等待（秒）', 'Maximum wait per request (seconds)')}</span>
+                <input className="input" type="number" placeholder={t('在桌面端设置', 'Set in Desktop')} disabled />
+              </label>
+            </div>
+            <p className="field-help">{t('可用上下文与 Agent 能力取决于实际核实的模型组合。', 'Available context and Agent capabilities depend on the verified model combination.')}</p>
+          </Disclosure>
+          <TrialReviewActions language={language} onBack={() => showInspectionStep(1)} />
+        </section>}
+        {step === 3 && <section className="trial-card trial-mapping"><h3>{steps[2]}</h3>
+          <p className="field-help">{t('发布路由之后，桌面端会核对 Agent 的实际设置，再写入选定的映射。', 'After publication, Desktop checks the Agent’s current settings before applying the selected mapping.')}</p>
+          {inspectionMapping}
+          <div className="actions">
+            <button type="button" className="btn btn-primary" disabled>{t('检查并映射 Agent', 'Review and map Agent')}</button>
+            {mapping.agentId && <button type="button" className="btn btn-quiet" onClick={() => onOpenAgent(mapping.agentId)}>{t('查看 Agent 配置', 'Inspect Agent settings')}</button>}
+          </div>
+        </section>}
+        {step === 4 && <section className="trial-card"><h3>{steps[3]}</h3>
+          <p className="field-help">{t('在工作站确认映射后，启动新会话，再从时间线观察路由。', 'After confirming the mapping on the workstation, start a new session and inspect its routing timeline.')}</p>
+          {(!mapping.agentId || agentEcosystem(mapping.agentId) === 'codex') && <TrialCodexHandoffInspection desktop={mapping.agentId === 'agent_codex_desktop'} language={language} />}
+          <section className="trial-setup" aria-label={t('试用会话与表现', 'Trial session and performance')}>
+            <p className="field-help">{t('此预览没有已发布的试用路由或已核实的试用会话。', 'This preview has no published trial route or verified trial session.')}</p>
+            <div className="actions">
+              <button type="button" className="btn" disabled>{t('观察此会话', 'Watch this session')}</button>
+              <button type="button" className="btn" disabled>{t('查看模型表现', 'View model performance')}</button>
+              {onOpenSessions && <button type="button" className="btn btn-quiet" onClick={() => onOpenSessions()}>{t('查看会话时间线', 'View session timelines')}</button>}
+            </div>
+          </section>
+        </section>}
+      </> : published ? <section className="trial-card"><TrialAgentMapping onConfirmed={() => setMapped(true)} onOpenPerformance={() => onOpenPerformance?.(published)} onOpenSessions={onOpenSessions} plan={published} initial={mapping} initialChoices={agentRead.snapshot} language={language} mutable={mutable} onOperation={operationRef} onChanged={() => void onRefresh()} onOpenAgent={onOpenAgent} /></section>
         : review ? <section className="trial-card trial-review-card"><div className="trial-card-head"><h3>{t('核对改动', 'Review changes')}</h3><span>{t('将映射', 'Mapping to review')}: {agentDisplayName(mapping.agentId, language)}{agentEcosystem(mapping.agentId) === 'claude' ? ` · ${mapping.presets.join(', ')}` : ''}</span></div><TrialReview ref={reviewHandle} editor={review} previewAgentId={mapping.agentId} language={language} mutable={mutable} snapshot={snapshot} operation={operation} onOperation={onOperation} onRefresh={onRefresh} onPublished={setPublished} onPendingChange={setPersistencePending} onRepresentedOperations={onRepresentedOperations} onClose={onClose} onBack={backToSetup} onOpenServices={openDecision} /></section>
         : !setup && !error ? <p role="status">{t('正在读取配置…', 'Reading configuration…')}</p> : null}
     </div>
-    {reasoningRole && (() => { const candidate = reasoningRole === 'trial' ? selectedTrial : selectedPrimary; const result = reasoningRole === 'trial' ? trialReasoning : primaryReasoning; return candidate && result ? <ReasoningDialog name={candidate.display_name} native={candidate.reasoning} value={result.selection.reasoning} language={language} onClose={() => setReasoningRole(null)} onApply={reasoning => { const selection = { binding_id: candidate.binding_id, reasoning }; if (reasoningRole === 'trial') setTrialChosen(selection); else { primaryOrigin.current = { kind: 'manual', agentId: mapping.agentId }; setPrimarySelection(selection); } setReasoningRole(null); }} /> : null; })()}
+    {inspectOnly && inspectConnection && <TrialConnectionInspection kind={inspectConnection} modelName={inspectConnection === 'trial' ? trial?.display_name : undefined} customDecision={custom} language={language} onClose={() => setInspectConnection(null)} />}
+    {reasoningRole && (() => { const candidate = reasoningRole === 'trial' ? inspectedTrial ?? selectedTrial : inspectedPrimary ?? selectedPrimary; const result = candidate && trialSelection(candidate, reasoningRole === 'trial' ? trialChosen : primarySelection); return candidate && result ? <ReasoningDialog name={candidate.display_name} native={candidate.reasoning} value={result.selection.reasoning} language={language} onClose={() => setReasoningRole(null)} onApply={reasoning => { const selection = { binding_id: candidate.binding_id, reasoning }; if (reasoningRole === 'trial') setTrialChosen(selection); else { primaryOrigin.current = { kind: 'manual', agentId: mapping.agentId }; setPrimarySelection(selection); } setReasoningRole(null); }} /> : null; })()}
     {pickerRole && !manageSource && !subscriptions && data && <Dialog open title={t('选择已接入模型', 'Choose a connected model')} closeLabel={t('返回试用', 'Back to trial')} onClose={closePicker} className="trial-dialog">
       <div className="trial-picker"><p className="field-help">{t('选择此角色使用的实际模型；不会创建接入或发起推理。', 'Choose the actual model for this role. This does not create a connection or run inference.')}</p>{pickerBusy && <p role="status">{t('正在确认所选接入…', 'Checking the selected connection…')}</p>}{pickerError && <p role="alert" className="oc-inline-error">{pickerError}</p>}
         {data.management.sources.map(source => <section className="trial-picker-source" key={source.source_id}>

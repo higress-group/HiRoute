@@ -52,6 +52,9 @@ pub enum RuntimeHealth {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeStateEntry {
+    /// In-process provenance for a read-only copy of a healthy shared state.
+    /// Never persisted, and never a substitute for the generation used by CAS.
+    pub fallback: Option<RuntimeStateFallback>,
     pub generation: u64,
     pub health: RuntimeHealth,
     pub probe_lease_until: Option<Instant>,
@@ -60,10 +63,24 @@ pub struct RuntimeStateEntry {
     pub transient_backoff_step: u8,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeStateFallback {
+    pub(crate) shared: u64,
+    pub(crate) local: u64,
+}
+
+impl RuntimeStateFallback {
+    pub(crate) fn matches(self, admitted: u64, current: u64) -> bool {
+        (admitted, current) == (self.shared, self.local)
+            || (admitted, current) == (self.local, self.shared)
+    }
+}
+
 impl Default for RuntimeStateEntry {
     fn default() -> Self {
         Self {
             generation: 0,
+            fallback: None,
             health: RuntimeHealth::Active,
             probe_lease_until: None,
             transient_backoff_step: 0,
@@ -128,7 +145,11 @@ pub struct InMemoryRuntimeStateStore {
 
 impl InMemoryRuntimeStateStore {
     pub fn entry(&self, key: &RuntimeStateKey) -> RuntimeStateEntry {
-        self.entries.lock().get(key).cloned().unwrap_or_default()
+        let mut entry = self.entries.lock().get(key).cloned().unwrap_or_default();
+        entry.probe_lease_until = entry
+            .probe_lease_until
+            .filter(|until| *until > Instant::now());
+        entry
     }
 
     pub fn insert(&self, key: RuntimeStateKey, entry: RuntimeStateEntry) {
@@ -158,7 +179,12 @@ impl RuntimeStateStore for InMemoryRuntimeStateStore {
         let required_generation = expected_generation
             .checked_add(1)
             .ok_or(RuntimeStateError::Rejected)?;
-        if current.generation != expected_generation || next.generation != required_generation {
+        if current.generation != expected_generation
+            || next.generation != required_generation
+            || current
+                .probe_lease_until
+                .is_some_and(|until| until <= Instant::now())
+        {
             return Ok(CasOutcome::Conflict);
         }
         entries.insert(key.clone(), next);
@@ -180,7 +206,12 @@ impl RuntimeStateStore for InMemoryRuntimeStateStore {
         if current.generation != expected_generation {
             return Ok(ProbeLeaseOutcome::Conflict);
         }
-        if current.probe_lease_until.is_some_and(|until| until > now) {
+        if lease_duration.is_zero() {
+            return Err(RuntimeStateError::Rejected);
+        }
+        if matches!(current.health, RuntimeHealth::CoolingDown { until } if until > now)
+            || current.probe_lease_until.is_some_and(|until| until > now)
+        {
             return Ok(ProbeLeaseOutcome::Busy);
         }
         let mut next = current;

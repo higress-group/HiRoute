@@ -6,6 +6,7 @@ import { observationAccessLost, observationCancelled, observationFailureCode } f
 import { observationRecoveryText, recoverObservation, type ObservationRecoveryStatus } from './observation-recovery';
 import { formatTokenCount } from './usage-presentation';
 import { ContentExcerpt } from './Sessions';
+import type { ContentState } from './session-content-status';
 import { selectionReasonLabel } from './selection-reasons';
 import { qualityReasoningLabel } from './plan-quality-state';
 import { modelLabel, type ModelLabelIndex } from './model-labels';
@@ -45,9 +46,12 @@ const TICKS = 18;
 const REQUESTS = 6;
 
 /** `active` allows reads at all; `displayed` adds continuing polling. Otherwise one probe settles availability. */
-export function RoutingTimeline({ session, language, active, displayed, refreshVersion, requestId, modelLabels = noLabels, contentCleared = false, clearedRequestIds = [], onSelectRequest, onOpenPerformance, onViewConversation, onAvailability }: {
-  session: string; language: 'zh' | 'en'; active: boolean; displayed: boolean; refreshVersion: number; requestId: string | null; contentCleared?: boolean; clearedRequestIds?: readonly string[];
+export function RoutingTimeline({ session, language, active, displayed, refreshVersion, requestId, modelLabels = noLabels, contentStateForRequest, onExcerptContentState, onSelectRequest, onDisplayedRequest, onOpenPerformance, onViewConversation, onAvailability }: {
+  session: string; language: 'zh' | 'en'; active: boolean; displayed: boolean; refreshVersion: number; requestId: string | null;
+  contentStateForRequest?(requestId: string): ContentState | undefined;
+  onExcerptContentState?(requestId: string, state: ContentState): void;
   modelLabels?: ModelLabelIndex;
+  onDisplayedRequest?(request: TimelineRequest | null): void;
   onSelectRequest(request: TimelineRequest): void; onOpenPerformance(plan: string): void;
   onViewConversation?(request: TimelineRequest): void; onAvailability?(availability: TimelineAvailability): void;
 }) {
@@ -236,7 +240,8 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
     [...timeline.current.querySelectorAll<HTMLElement | SVGGElement>(`[${focus.attribute}]`)]
       .find(element => element.getAttribute(focus.attribute) === focus.owner)?.focus();
   }, [turns, displayed, recovery]);
-  useEffect(() => { const turn = turns.find(t => t.requests.some(r => r.request_id === requestId)); if (turn) setSelected(turn.turn_id); }, [requestId, turns]);
+  const requestedTurn = turns.find(turn => turn.requests.some(request => request.request_id === requestId));
+  useEffect(() => { if (requestedTurn) setSelected(requestedTurn.turn_id); }, [requestedTurn]);
   const blocked = error === 'SCOPE_TOO_LARGE';
   const availability: TimelineAvailability = turns.length || (recovery && hadTurns.current) ? 'turns' : blocked ? 'blocked' : error ? 'unavailable' : loaded ? 'empty' : 'loading';
   useEffect(() => { onAvailability?.(availability); }, [availability]);
@@ -278,7 +283,12 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
   }, [displayed, markVisible, turns.length > 0]);
   useEffect(() => setAllRequests(false), [selected]);
 
-  const selectedTurn = turns.find(t => t.turn_id === selected) ?? turns[turns.length - 1];
+  const selectedTurn = requestedTurn ?? turns.find(t => t.turn_id === selected) ?? turns[turns.length - 1];
+  const excerptRequest = selectedTurn?.requests[0];
+  const displayedRequest = selectedTurn?.requests.find(request => request.request_id === requestId) ?? excerptRequest;
+  useLayoutEffect(() => {
+    onDisplayedRequest?.(displayedRequest ?? null);
+  }, [onDisplayedRequest, displayedRequest]);
   const overviewTabStop = turns.some(turn => turn.turn_id === overviewFocus) ? overviewFocus : selectedTurn?.turn_id;
   const coordinates = new Map(turns.map((turn, i) => [turn.turn_id, i + 1]));
   const index = (turn: TimelineTurn) => coordinates.get(turn.turn_id)!;
@@ -288,7 +298,7 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
     // uses the opening RequestId. Ambiguous retained identities cannot locate a score.
     if (turn.agent_turn_id) assessmentCoordinates.set(turn.agent_turn_id, assessmentCoordinates.has(turn.agent_turn_id) ? null : index(turn));
   }
-  const boundary = (turn: TimelineTurn) => turn.boundary === 'new_user_message' ? text('新消息', 'New message') : turn.boundary === 'context_rebuilt' ? text('上下文重建', 'Context rebuilt') : text('边界未确认', 'Boundary unknown');
+  const boundary = (turn: TimelineTurn) => !turn.agent_turn_id ? text('Agent 轮次边界未确认', 'Agent turn boundary unconfirmed') : turn.boundary === 'new_user_message' ? text('新消息', 'New message') : turn.boundary === 'context_rebuilt' ? text('上下文重建', 'Context rebuilt') : text('边界未确认', 'Boundary unknown');
   const laneName = (lane: Lane) => lane === 'primary' ? text('主力', 'Primary') : lane === 'regular' ? text('常规', 'Regular') : text('分组未确认', 'Group unconfirmed');
   const tone = (lane: Lane) => lane === 'regular' ? 'cyan' : lane === 'primary' ? 'purple' : '';
   const selectedLane = (turn: TimelineTurn): Lane => turn.selection?.execution_group ?? 'unknown';
@@ -298,7 +308,10 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
   const turnModel = (turn: TimelineTurn) => {
     if (pending(turn)) return { text: text('判断中…', 'Choosing a model…'), detail: null };
     if (turn.presentation?.execution_attribution === 'mixed') return { text: text('多个执行模型', 'Multiple execution models'), detail: null };
-    if (turn.presentation?.execution_attribution === 'unknown') return { text: text('模型未确认', 'Model unconfirmed'), detail: null };
+    if (turn.presentation?.execution_attribution === 'unknown') {
+      if (turn.requests.length === 1) return requestModel(turn, turn.requests[0]);
+      return { text: text('模型未确认', 'Model unconfirmed'), detail: null };
+    }
     const last = [...turn.requests].reverse().find(request => request.native_model || turn.presentation?.request_models.some(item => item.request_id === request.request_id && item.model_configuration_id));
     const id = last ? turn.presentation?.request_models.find(item => item.request_id === last.request_id)?.model_configuration_id : turn.model_configuration_id;
     return modelLabel(id ?? turn.model_configuration_id, last?.native_model, modelLabels, language);
@@ -424,36 +437,40 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
     if (turn.assessment_state === 'pending') return text('下一轮开始后，根据你的反馈给这一轮评分。', 'Scored from your feedback once the next agent turn starts.');
     return text('这一轮没有评分。', 'This agent turn was not scored.');
   }
-  const status = (turn: TimelineTurn) => ({ running: text('运行中', 'Running'), completed: text('完成', 'Completed'), failed: text('失败', 'Failed'), interrupted: text('中断', 'Interrupted') } as Record<string, string>)[turn.status] ?? text('状态未知', 'Status unknown');
+  const status = (turn: TimelineTurn) => ({ running: text('运行中', 'Running'), completed: text('完成', 'Completed'), failed: text('失败', 'Failed'), interrupted: text('中断', 'Interrupted') } as Record<string, string>)[turn.status] ?? text('Agent 轮次结束状态未记录', 'Agent turn completion was not recorded');
   const transition = (kind: string) => ({ initial_selection: text('首次选择', 'Initial selection'), between_turn_change: text('跨轮模型切换', 'Between-turn model change'), continuation_boundary: text('续接边界', 'Continuation boundary'), within_request_fallback: text('请求内模型回退', 'Within-request fallback'), credential_relay: text('凭据接力', 'Credential relay'), reasoning_change: text('推理设置变化', 'Reasoning change'), unknown: text('切换证据尚不完整', 'Transition evidence incomplete') } as Record<string, string>)[kind] ?? text('切换类型未知', 'Unknown transition');
 
   const detail = selectedTurn && (() => {
     const lane = laneOf(selectedTurn);
-    const requests = allRequests ? selectedTurn.requests : selectedTurn.requests.slice(0, REQUESTS);
+    const selectedIndex = selectedTurn.requests.findIndex(request => request === displayedRequest);
+    const requests = allRequests || selectedIndex >= REQUESTS ? selectedTurn.requests : selectedTurn.requests.slice(0, REQUESTS);
     const changes = (selectedTurn.transitions ?? []).filter(change => !['unchanged', 'initial_selection'].includes(change.kind));
     return <div className="routing-turn-detail">
       <div className="routing-detail-main">
         <div className="routing-detail-head">
-          <strong>T{index(selectedTurn)}</strong><span className="badge no-dot">{boundary(selectedTurn)}</span><span className={`badge no-dot ${tone(lane)}`} title={turnModel(selectedTurn).detail ?? undefined}>{text('模型：', 'Model: ')}{turnModel(selectedTurn).text}{turnModel(selectedTurn).detail && <span className="sr-only"> · {turnModel(selectedTurn).detail}</span>}</span>
+          <strong>T{index(selectedTurn)}</strong><span className="badge no-dot">{boundary(selectedTurn)}</span><span className={`badge no-dot ${tone(lane)}`} title={turnModel(selectedTurn).detail ?? undefined}>{selectedTurn.presentation?.execution_attribution === 'unknown' && selectedTurn.requests.length === 1 ? text('本次请求模型：', 'Request model: ') : text('模型：', 'Model: ')}{turnModel(selectedTurn).text}{turnModel(selectedTurn).detail && <span className="sr-only"> · {turnModel(selectedTurn).detail}</span>}</span>
           <span className="routing-detail-actions">
-            {onViewConversation && selectedTurn.requests[0] && <button type="button" className="btn btn-quiet" onClick={() => onViewConversation(selectedTurn.requests[0])}>{text('查看对话', 'View conversation')}</button>}
+            {onViewConversation && displayedRequest && <button type="button" className="btn btn-quiet" onClick={() => onViewConversation(displayedRequest)}>{text('查看对话', 'View conversation')}</button>}
             {selectedTurn.plan_id && <button type="button" className="btn btn-quiet" onClick={() => onOpenPerformance(selectedTurn.plan_id!)}>{text('查看模型表现', 'View model performance')}</button>}
           </span>
         </div>
-        <p className="routing-boundary-basis muted">{selectedTurn.boundary === 'new_user_message' ? text('本轮重新判断', 'A fresh decision for this turn') : selectedTurn.boundary === 'context_rebuilt' ? text('上下文重建后重新判断。', 'A fresh decision after the context was rebuilt.') : text('没有足够记录确认这一轮的起因。', 'The retained records do not establish what started this turn.')}</p>
-        {selectedTurn.boundary !== 'unknown' && <Disclosure label={text('查看边界依据', 'View boundary evidence')} language={language}><p className="muted">{selectedTurn.boundary === 'new_user_message'
+        <p className="routing-boundary-basis muted">{!selectedTurn.agent_turn_id ? text('已记录本次请求，尚无法确认它在 Agent 轮次中的位置。', 'This request is recorded; its position within an Agent turn is unconfirmed.') : selectedTurn.boundary === 'new_user_message' ? text('本轮重新判断', 'A fresh decision for this turn') : selectedTurn.boundary === 'context_rebuilt' ? text('上下文重建后重新判断。', 'A fresh decision after the context was rebuilt.') : text('没有足够记录确认这一轮的起因。', 'The retained records do not establish what started this turn.')}</p>
+        {selectedTurn.boundary !== 'unknown' && <Disclosure label={text('查看边界依据', 'View boundary evidence')} language={language}><p className="muted">{!selectedTurn.agent_turn_id
+          ? text('这条记录没有已确认的 Agent 轮次身份，尚无法确认新消息或工具续轮的边界。', 'This record has no confirmed Agent turn identity, so a new-message or tool-continuation boundary cannot be established.')
+          : selectedTurn.boundary === 'new_user_message'
           ? text('会话开始或网关确认的对话延续都可能触发重新判断。客户端自动追加的后台消息也可能满足此规则。', 'A session opening or gateway-confirmed continuing history may trigger a fresh decision. Client-generated background messages can also meet this rule.')
           : text('上下文中的消息步骤比上一份可比较记录少，按压缩归因。回退或共享会话的后台、子代理请求也可能满足此条件。', 'The context has fewer message steps than the prior comparable checkpoint, so this is attributed to compaction. Rewinds or background and subagent requests sharing a session can also meet this condition.')}</p></Disclosure>}
-        {selectedTurn.requests[0] && <blockquote className="routing-quote"><ContentExcerpt recoverReads active={active && displayed} contentCleared={contentCleared || clearedRequestIds.includes(selectedTurn.requests[0].request_id)} request={selectedTurn.requests[0].request_id} requestRunning={selectedTurn.requests[0].outcome === null} language={language} fallback={text('这一轮的消息暂不可用', 'This turn’s message is unavailable')} limit={140} revision={selectedTurn.content_digest} /></blockquote>}
+        {excerptRequest && <blockquote className="routing-quote"><ContentExcerpt recoverReads active={active && displayed} contentState={contentStateForRequest?.(excerptRequest.request_id)} onContentState={onExcerptContentState} request={excerptRequest.request_id} requestRunning={excerptRequest.outcome === null} language={language} fallback={text('这一轮的消息暂不可用', 'This turn’s message is unavailable')} limit={140} revision={selectedTurn.content_digest} /></blockquote>}
         <div className="routing-detail-block"><span>{text('阶段开始时的模型选择', 'Model selection at the start of this stage')}</span>{pending(selectedTurn) ? <p>{text('判断中…', 'Choosing a model…')}</p> : historicalExplanation(selectedTurn)}</div>
         <div className="routing-detail-block"><span>{text('胜任评分', 'Competence score')}</span><div><span className={`routing-score ${scoreTone(selectedTurn)}`}>{score(selectedTurn)}</span></div><p>{scoreExplanation(selectedTurn)}</p></div>
         <p className="routing-detail-facts">{[
           status(selectedTurn),
-          text(`${selectedTurn.tool_continuations} 次工具续轮`, `${selectedTurn.tool_continuations} tool continuation${selectedTurn.tool_continuations === 1 ? '' : 's'}`),
+          selectedTurn.agent_turn_id ? text(`${selectedTurn.tool_continuations} 次工具续轮`, `${selectedTurn.tool_continuations} tool continuation${selectedTurn.tool_continuations === 1 ? '' : 's'}`) : text('工具续轮关系未确认', 'Tool continuation relationship unconfirmed'),
           selectedTurn.relays.length ? text(`${selectedTurn.relays.length} 次请求内接力`, `${selectedTurn.relays.length} relay${selectedTurn.relays.length === 1 ? '' : 's'} within requests`) : '',
           selectedTurn.reasoning_profile_id && (!selectedTurn.presentation || selectedTurn.presentation.execution_attribution === 'single') ? qualityReasoningLabel(selectedTurn.reasoning_profile_id, language) : '',
           selectedTurn.evidence_partial ? text('证据不完整', 'Incomplete evidence') : '',
         ].filter(Boolean).join(' · ')}</p>
+        {selectedTurn.status === 'unknown' && selectedTurn.requests.length > 0 && selectedTurn.requests.every(request => request.outcome !== null && !failed(request)) && <p className="routing-detail-facts">{text('已记录的请求均已完成。', 'All recorded requests completed successfully.')}</p>}
         {changes.map((change, i) => {
           const withinTurn = Boolean(change.previous_request_id && selectedTurn.requests.some(request => request.request_id === change.previous_request_id));
           const label = change.kind !== 'unknown' || !withinTurn ? transition(change.kind)
@@ -467,13 +484,13 @@ export function RoutingTimeline({ session, language, active, displayed, refreshV
       </div>
       <div className="routing-detail-requests">
         <span className="routing-detail-label">{text(`请求（${selectedTurn.requests.length}）`, `Requests (${selectedTurn.requests.length})`)}</span>
-        <div className="routing-turn-requests">{requests.map((request, i) => <button className={`routing-request${request.request_id === requestId ? ' selected' : ''}${failed(request) ? ' failed' : ''}`} type="button" key={request.request_id} onClick={() => onSelectRequest(request)}>
+        <div className="routing-turn-requests">{requests.map((request, i) => <button className={`routing-request${request === displayedRequest ? ' selected' : ''}${failed(request) ? ' failed' : ''}`} type="button" key={request.request_id} aria-pressed={request === displayedRequest} onClick={() => onSelectRequest(request)}>
           <span className="routing-request-index">#{i + 1}</span>
           <span className="routing-request-main"><span>{text('输入', 'In')} {tokens(request.input_tokens, request)} · {text('输出', 'Out')} {tokens(request.output_tokens, request)}</span><small title={requestModel(selectedTurn, request).detail ?? undefined}>{[requestModel(selectedTurn, request).text, request.duration_ms === null ? '' : `${(request.duration_ms / 1000).toFixed(1)} s`, request.costs.map(costAmount).join(' · '), failed(request) ? text('失败', 'Failed') : ''].filter(Boolean).join(' · ')}{requestModel(selectedTurn, request).detail && <span className="sr-only"> · {requestModel(selectedTurn, request).detail}</span>}</small></span>
           <span className={`badge no-dot ${request.cache_read_share !== null && request.cache_read_share >= 0.5 ? 'good' : ''}`}>{text('缓存', 'Cache')} {percent(request.cache_read_share)}</span>
           {request.decision_failure && <span className="routing-request-decision-failure">{fallbackText(request.decision_failure)}</span>}
         </button>)}</div>
-        {!allRequests && selectedTurn.requests.length > REQUESTS && <button type="button" className="btn btn-quiet" onClick={() => setAllRequests(true)}>{text(`显示全部 ${selectedTurn.requests.length} 个请求`, `Show all ${selectedTurn.requests.length} requests`)}</button>}
+        {requests.length < selectedTurn.requests.length && <button type="button" className="btn btn-quiet" onClick={() => setAllRequests(true)}>{text(`显示全部 ${selectedTurn.requests.length} 个请求`, `Show all ${selectedTurn.requests.length} requests`)}</button>}
         {selectedTurn.cost_by_model.length > 0 && <p className="routing-detail-facts">{text('这一轮按模型估算：', 'This turn by model: ')}{selectedTurn.cost_by_model.map(cost => `${names.get(cost.model_configuration_id ?? '') ?? cost.model_configuration_id ?? text('模型未知', 'unknown model')} ${costAmount(cost)}`).join(' · ')}</p>}
       </div>
     </div>;

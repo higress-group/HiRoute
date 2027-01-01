@@ -230,3 +230,38 @@ fn decode<T: DeserializeOwned>(value: &str) -> Result<T, PlanVersionError> {
 fn storage(_: rusqlite::Error) -> PlanVersionError {
     PlanVersionError::StorageUnavailable
 }
+
+impl hiroute_domain::PlanManagementReadPort for ControlStore {
+    fn published_plan_versions(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Vec<PlanVersionV1>, PlanVersionError> {
+        ControlStore::published_plan_versions(self, workspace)
+    }
+    fn plan_drafts(&self, workspace: &WorkspaceId) -> Result<Vec<PlanDraftV1>, PlanVersionError> {
+        ControlStore::plan_drafts(self, workspace)
+    }
+    fn plan_draft(
+        &self,
+        workspace: &WorkspaceId,
+        id: &str,
+    ) -> Result<Option<PlanDraftV1>, PlanVersionError> {
+        ControlStore::plan_draft(self, workspace, id)
+    }
+    fn plan_head(
+        &self,
+        workspace: &WorkspaceId,
+        id: &AgentPlanId,
+    ) -> Result<Option<PlanHeadV1>, PlanVersionError> {
+        ControlStore::plan_head(self, workspace, id)
+    }
+    fn plan_heads(&self, workspace: &WorkspaceId) -> Result<Vec<PlanHeadV1>, PlanVersionError> {
+        ControlStore::plan_heads(self, workspace)
+    }
+    fn lookup_exact_plan_version(
+        &self,
+        reference: &PlanExecutionRef,
+    ) -> Result<PlanVersionV1, PlanVersionError> {
+        ControlStore::lookup_exact_plan_version(self, reference)
+    }
+}

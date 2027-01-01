@@ -5,8 +5,83 @@ import type { DesktopSnapshot } from '../../product/home-projections';
 import { routingEditorEntries } from '../../routing-editor-entries';
 import { replacementSlots, replaceRouteModel } from './replacement-route';
 import { sameConnection, type RecommendationConnections, type RecommendedConnection } from './recommendation-connection';
+import { Disclosure } from '../../ui';
+import type { AvailableModel } from '../model-feed/types';
+import { TrialModelConnectionDetails } from './TrialConnectionInspection';
 
 export type RecommendationReplacement = { plan: Plan; draft?: Draft; editor: Editor };
+
+export function ReplacementInspection({ catalog, model, language }: {
+  catalog?: DesktopSnapshot['catalog']; model: AvailableModel; language: 'zh' | 'en';
+}) {
+  const t = (zh: string, en: string) => language === 'zh' ? zh : en;
+  const entries = catalog ? routingEditorEntries(catalog.plans, catalog.drafts).filter(entry => entry.plan && !entry.staleDraft) : [];
+  const [routeId, setRouteId] = useState('');
+  const [bindingId, setBindingId] = useState('');
+  const [slotId, setSlotId] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [routeRead, setRouteRead] = useState<{ plan: Plan; draft?: Draft; options?: Options }>();
+  const selected = entries.find(entry => entry.plan?.agent_plan_id === routeId);
+  const plan = selected?.plan, draft = selected?.draft;
+  useEffect(() => {
+    if (!plan) return;
+    let current = true;
+    void invoke<Options>('plan_editor_options', { input: { authoring: { plan_id: plan.agent_plan_id }, include_unavailable: true } }).then(options => {
+      if (!current) return;
+      const matches = options.authoring?.plan_id === plan.agent_plan_id && options.authoring.expected_head_revision === plan.head.head_revision;
+      setRouteRead({ plan, draft, options: matches ? options : undefined });
+    }).catch(() => { if (current) setRouteRead({ plan, draft }); });
+    return () => { current = false; };
+  }, [plan, draft, retry]);
+  const read = routeRead && routeRead.plan === plan && routeRead.draft === draft ? routeRead : undefined;
+  const options = read?.options;
+  const editor = draft?.editor ?? options?.authoring?.editor;
+  const connections = options?.candidates.filter(candidate => candidate.routable
+    && candidate.model_configuration_id === model.model_configuration_id && model.binding_ids.includes(candidate.binding_id)) ?? [];
+  const candidate = connections.find(connection => connection.binding_id === bindingId);
+  const slots = editor && options ? replacementSlots(editor, options, candidate, language) : [];
+  const slot = slots.find(value => value.id === slotId && !value.reason);
+  const unselected = t('尚未选择', 'Unselected');
+
+  return <section className="recommendation-step">
+    <Disclosure label={t('接入方式', 'Connection options')} language={language}><TrialModelConnectionDetails language={language} /></Disclosure>
+    <label className="field"><span className="field-label">{t('路由', 'Route')}</span>
+      <select className="select" value={selected ? routeId : ''} disabled={!entries.length} onChange={event => {
+        setRouteId(event.target.value); setRouteRead(undefined); setSlotId(''); setBindingId('');
+      }}>
+        <option value="">{t('选择路由', 'Choose a route')}</option>
+        {entries.map(entry => <option key={entry.key} value={entry.plan!.agent_plan_id}>{(entry.draft?.editor.display_name ?? entry.plan!.desired.display_name) + (entry.draft ? t('（有草稿）', ' (has draft)') : '')}</option>)}
+      </select>
+    </label>
+    {!entries.length && <p className="field-help">{catalog ? t('暂无可查看的已有路由。', 'There are no existing routes to inspect.') : t('当前路由尚未核实。', 'Current routes are unconfirmed.')}</p>}
+    {plan && !read && <p role="status">{t('正在读取模型位置…', 'Reading model positions…')}</p>}
+    {read && !options && <p role="alert">{t('暂时无法核实此路由的模型位置。', 'Model positions for this route could not be verified.')} <button type="button" className="btn btn-quiet" onClick={() => { setRouteRead(undefined); setRetry(value => value + 1); }}>{t('重试', 'Retry')}</button></p>}
+    <label className="field"><span className="field-label">{t('可用接入', 'Available connections')}</span>
+      <select className="select" value={candidate?.binding_id ?? ''} disabled={!connections.length} onChange={event => { setBindingId(event.target.value); setSlotId(''); }}>
+        <option value="">{t('选择接入', 'Choose a connection')}</option>
+        {connections.map(connection => <option key={connection.binding_id} value={connection.binding_id}>{connection.display_name}</option>)}
+      </select>
+    </label>
+    {options && !connections.length && <p className="field-help">{t('工作区目录与路由读取中没有可核实的匹配接入。', 'The workspace catalog and routing data do not confirm a matching connection.')}</p>}
+    <label className="field"><span className="field-label">{t('模型位置', 'Model position')}</span>
+      <select className="select" value={slot?.id ?? ''} disabled={!slots.length} onChange={event => setSlotId(event.target.value)}>
+        <option value="">{t('选择要替换的位置', 'Choose a position to replace')}</option>
+        {slots.map(value => <option key={value.id} value={value.id} disabled={!!value.reason}>{value.label} · {value.oldName}{value.reason && ` (${value.reason})`}</option>)}
+      </select>
+    </label>
+    {options && !slots.length && <p className="field-help">{t('此路由暂无可检查的模型位置。', 'This route has no model positions to inspect.')}</p>}
+    <Disclosure label={t('预览模型替换', 'Preview model replacement')} language={language}>
+      <dl className="recommendation-review">
+        <div><dt>{t('路由', 'Route')}</dt><dd>{editor?.display_name ?? plan?.desired.display_name ?? unselected}</dd></div>
+        <div><dt>{t('位置', 'Position')}</dt><dd>{slot?.label ?? unselected}</dd></div>
+        <div><dt>{t('原模型', 'Current model')}</dt><dd>{slot?.oldName ?? unselected}</dd></div>
+        <div><dt>{t('替换为', 'Replace with')}</dt><dd>{candidate?.display_name ?? `${model.display_name} · ${t('接入未核实', 'Connection unverified')}`}</dd></div>
+      </dl>
+      <p className="field-help">{t('这是替换预览。请在智能路由中编辑、核实并发布实际改动。', 'This is a replacement preview. Edit, verify and publish the actual change in Smart routing.')}</p>
+      <button type="button" className="btn btn-primary" disabled>{t('保存为草稿', 'Save as draft')}</button>
+    </Disclosure>
+  </section>;
+}
 
 export function ReplacementRoute({ connection, language, mutable, readConnections, onConnectionChanged, onBack, onSave, onBusy }: {
   connection: RecommendedConnection;

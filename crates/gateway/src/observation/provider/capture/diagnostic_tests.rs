@@ -29,6 +29,7 @@ fn request(runtime: &DiagnosticRuntime) -> RequestObservation {
         RequestObservationCapture {
             enabled: true,
             content: true,
+            report_content_capture: false,
         },
         gateway.key,
         gateway.channels.clone(),

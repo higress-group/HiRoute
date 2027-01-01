@@ -601,6 +601,8 @@ impl RequestObservation {
 pub struct AcceptedResponseCapture {
     request: RequestObservation,
     attempt: Option<Arc<AttemptObservation>>,
+    capture: Option<super::provider::CanonicalCaptureHandle>,
+    frame_ordinal: u32,
     ended: bool,
 }
 
@@ -609,6 +611,8 @@ impl AcceptedResponseCapture {
         Self {
             request,
             attempt: None,
+            capture: None,
+            frame_ordinal: 0,
             ended: false,
         }
     }
@@ -627,7 +631,7 @@ impl AcceptedResponseCapture {
             return;
         }
         if !body.is_empty() || end_stream {
-            let frame_ordinal = self.request.lock_state().response_frame_ordinal;
+            let frame_ordinal = self.frame_ordinal;
             let frame_id = stable_id(
                 "frame",
                 &self.request.inner.key,
@@ -638,32 +642,44 @@ impl AcceptedResponseCapture {
                     body,
                 ],
             );
-            if let Some(attempt) = self.request.accept_current(&frame_id, body.len()) {
-                let capture_attempt = self
-                    .attempt
-                    .get_or_insert_with(|| Arc::new(attempt.clone()))
-                    .clone();
+            let capture_attempt = if let Some(cached) = &self.attempt {
+                self.request.accept_subsequent_frame(&frame_id, body.len());
+                self.frame_ordinal = self.frame_ordinal.saturating_add(1);
+                Some(Arc::clone(cached))
+            } else if let Some(attempt) = self.request.accept_current(&frame_id, body.len()) {
+                let attempt = Arc::new(attempt);
+                self.attempt = Some(Arc::clone(&attempt));
+                self.frame_ordinal = self.frame_ordinal.saturating_add(1);
+                Some(attempt)
+            } else {
+                None
+            };
+            if let Some(capture_attempt) = capture_attempt {
+                if self.capture.is_none() {
+                    self.capture = self.request.response_capture();
+                }
                 let result = self
-                    .request
-                    .response_capture()
+                    .capture
+                    .as_ref()
                     .ok_or("canonical_capture_not_bound")
                     .and_then(|capture| {
                         capture.accepted_frame(
                             self.request.clone(),
-                            capture_attempt,
+                            Arc::clone(&capture_attempt),
                             frame_id,
-                            body,
+                            body.clone(),
                             end_stream,
                         )
                     });
                 if let Err(reason) = result {
-                    self.request.begin_response_content(&attempt);
+                    self.request.begin_response_content(&capture_attempt);
                     self.request.finish_response_content("abort", Some(reason));
                 }
             }
         }
         if end_stream {
             self.ended = true;
+            self.capture = None;
             self.request.clear_response_capture();
         }
     }
@@ -678,6 +694,13 @@ impl RequestObservation {
     ) {
         if let Some((store, ticket)) = self.inner.agent_turn_output.get() {
             store.accept_output(ticket, &delivery.events);
+        }
+        if let Some((capture, _)) = self.inner.hold_response.get()
+            && let Ok(mut capture) = capture.lock()
+        {
+            for event in &delivery.events {
+                capture.accept(&event.event);
+            }
         }
         if let Some(usage) = delivery.usage.take() {
             self.usage_model(&usage);

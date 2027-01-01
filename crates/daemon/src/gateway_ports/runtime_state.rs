@@ -193,6 +193,7 @@ fn gateway_state(
         .map(|lease| clock.unix_millis_to_instant(lease.expires_at_unix_millis()))
         .transpose()?;
     Ok(RuntimeStateEntry {
+        fallback: None,
         generation: state.generation(),
         health,
         probe_lease_until,

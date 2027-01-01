@@ -290,11 +290,12 @@ fn prepared_candidate_reuse_keeps_bytes_and_rejects_profile_or_cleanup_changes()
     use crate::server::composition::RequestTemplates;
     let wire =
         json!({"model":"alias","input":[{"role":"user","content":"text 中文".repeat(4096)}]});
-    for (candidate, digest, cleanup, hit) in [
-        ("selected", "profile", None, true),
-        ("other", "profile", None, false),
-        ("selected", "changed", None, false),
-        ("selected", "profile", Some(1), false),
+    for (candidate, digest, cleanup, expired, hit) in [
+        ("selected", "profile", None, false, true),
+        ("other", "profile", None, false, false),
+        ("selected", "changed", None, false, false),
+        ("selected", "profile", Some(1), false, false),
+        ("selected", "profile", None, true, false),
     ] {
         let fixture = Fixture::new(1024 * 1024, 16 * 1024);
         let request = fixture.parse(&serde_json::to_vec(&wire).unwrap());
@@ -308,6 +309,10 @@ fn prepared_candidate_reuse_keeps_bytes_and_rejects_profile_or_cleanup_changes()
         let bytes = template.bytes.clone();
         let before = fixture.budget.snapshot().unwrap().live;
         let mut templates = RequestTemplates::new(fixture.budget.clone());
+        if expired {
+            templates.reasoning =
+                crate::responses_reasoning::ResponsesReasoningReplay::expired_for_test();
+        }
         templates.insert("selected", "profile", template);
         assert!(fixture.budget.snapshot().unwrap().live > before);
         let cached = templates.take(candidate, digest, cleanup);

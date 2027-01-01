@@ -9,6 +9,8 @@
 .trial-steps li.current { color: var(--text); font-weight: 600; }
 .trial-steps li.current > span { border-color: var(--accent); background: var(--accent); color: #fff; }
 .trial-steps li.done > span { border-color: var(--accent); color: var(--accent-bright); }
+.trial-steps button { white-space: normal; text-align: start; }
+.trial-steps button[aria-current="step"] { color: var(--accent-bright); font-weight: 650; }
 .trial-saved { margin: 0; color: var(--green); font-size: calc(13px * var(--hr-text-scale)); }
 .trial-setup { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .trial-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }

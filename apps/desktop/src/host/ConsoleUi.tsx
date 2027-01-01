@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Dialog, UiIcon } from '../ui';
 import { hostKind, plaintextConsole } from './index.ts';
-import { logoutConsole } from './console.ts';
 export function SecretTransportWarning({ language }: { language: 'zh' | 'en' }) {
   if (!plaintextConsole() || hostKind() === 'tauri') return null;
   return <p className="console-secret-warning" role="note">{language === 'zh'
@@ -24,10 +23,9 @@ export function HostNotices({ language }: { language: 'zh' | 'en' }) {
   }, []);
   if (hostKind() === 'tauri') return null;
   return <>
-    {hostKind() === 'console' && <div className={`console-transport-bar ${plaintextConsole() ? 'plaintext' : ''}`} role="status">
-      <UiIcon name={plaintextConsole() ? 'warning' : 'info'} />
-      <div><strong>{plaintextConsole() ? (zh ? '未加密的远程连接' : 'Unencrypted remote connection') : (zh ? '浏览器控制台会话' : 'Browser console session')}</strong>{plaintextConsole() && <span>{zh ? '会话、密钥和操作内容会以明文传输。' : 'Session credentials, keys and actions travel as plaintext.'}</span>}</div>
-      {hostKind() === 'console' && <button className="btn btn-quiet" type="button" onClick={() => void logoutConsole()}>{zh ? '退出控制台' : 'Sign out'}</button>}
+    {hostKind() === 'console' && plaintextConsole() && <div className="console-transport-bar plaintext" role="status">
+      <UiIcon name="warning" />
+      <div><strong>{zh ? '未加密的远程连接' : 'Unencrypted remote connection'}</strong><span>{zh ? '会话、密钥和操作内容会以明文传输。' : 'Session credentials, keys and actions travel as plaintext.'}</span></div>
     </div>}
     {presentationUnavailable && <div className="callout" role="status">
       <UiIcon name="warning" /><div>{zh ? '无法保存外观设置。当前窗口仍使用所选外观。' : 'Appearance settings could not be saved. Your choice still applies to this window.'}</div>

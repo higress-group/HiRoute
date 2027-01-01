@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { safeDiagnosticCode } from '../error-code';
-import { invoke } from '../host/index.ts';
+import { hostCapabilities, invoke } from '../host/index.ts';
 
 type UpdateView = {
   current_version: string;
@@ -22,6 +22,7 @@ const startupDelayMs = 1000;
 const pollIntervalMs = 1000;
 
 export function useDesktopUpdates(settingsActive: boolean, onServiceChanged: () => Promise<void>) {
+  const supported = hostCapabilities().updates;
   const [view, setView] = useState<UpdateView | null>(null);
   const [statusError, setStatusError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -32,13 +33,14 @@ export function useDesktopUpdates(settingsActive: boolean, onServiceChanged: () 
   const commandRevision = useRef(0);
   const busy = view !== null && busyPhases.includes(view.phase);
   const recovery = view?.recovery;
-  const observing = settingsActive || busy || actionPending || cancelPending;
+  const observing = supported && (settingsActive || busy || actionPending || cancelPending);
 
   useEffect(() => {
     if (recovery) void onServiceChanged();
   }, [recovery, onServiceChanged]);
 
   const act = useCallback(async (command: UpdateCommand) => {
+    if (!supported) return;
     const key = command === 'update_cancel' ? 'cancel' : 'action';
     if (pending.current[key] || (key === 'action' && pending.current.cancel)) return;
     startupCheck.current = false;
@@ -57,9 +59,10 @@ export function useDesktopUpdates(settingsActive: boolean, onServiceChanged: () 
       pending.current[key] = false;
       setPending(false);
     }
-  }, []);
+  }, [supported]);
 
   useEffect(() => {
+    if (!supported) return;
     if (!observing && !startupCheck.current) return;
     let current = true;
     let timer: number | undefined;
@@ -89,7 +92,7 @@ export function useDesktopUpdates(settingsActive: boolean, onServiceChanged: () 
       current = false;
       window.clearTimeout(timer);
     };
-  }, [act, observing]);
+  }, [act, observing, supported]);
 
   return { view, statusError, actionError, busy, actionPending, cancelPending, act };
 }

@@ -170,7 +170,7 @@ try {
     assert.deepEqual((await current()).bindings,['binding/codex/gpt-6-astra','binding/api/sol']);
     const request=await evaluate(client,'productShell.commands.find(c=>c.command==="plan_editor_options"&&c.payload.input.authoring.plan_id)?.payload.input.authoring');
     assert.equal(request.plan_id,'plan/existing-sol');assert.deepEqual(request.candidates[0].reasoning,{kind:'profile',profile:'low'});assert.equal((await current()).purpose,'Existing purpose');
-    assert.equal(await evaluate(client,'document.querySelector(".plan-alias-field").readOnly'),true);
+    assert.equal(await evaluate(client,'document.querySelector(".plan-alias-field").readOnly'),false);
     await click('.editor-actions button','发布更改');
     await waitFor(client,'productShell.commands.some(c=>c.command==="preview_plan_editor")');
     const saved=await evaluate(client,'productShell.commands.filter(c=>c.command==="preview_plan_editor").map(c=>c.payload.input)');

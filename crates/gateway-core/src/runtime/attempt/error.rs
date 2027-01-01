@@ -30,6 +30,10 @@ pub enum AttemptError {
     ConnectTimeout,
     #[error("upstream request write timed out")]
     RequestWriteTimeout,
+    #[error("request authority rejected the upstream send")]
+    SendGuardRejected,
+    #[error("request admission rejected the upstream send")]
+    SendCommitRejected,
     #[error("upstream first byte timed out")]
     FirstByteTimeout,
     #[error("upstream response stream became idle")]

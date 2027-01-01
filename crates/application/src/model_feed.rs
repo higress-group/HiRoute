@@ -16,20 +16,31 @@ pub trait ModelFeedPort: Send + Sync {
     ) -> Result<ModelMetadataDetailV1, ErrorCode> {
         Err(ErrorCode::DaemonUnavailable)
     }
-    fn feed_status(&self) -> Result<ModelFeedStatusV2, ErrorCode>;
-    fn feed_refresh(&self) -> Result<ModelFeedStatusV2, ErrorCode>;
+    // Feed lifecycle operations are available only on runtimes that own retrieval.
+    fn feed_status(&self) -> Result<ModelFeedStatusV2, ErrorCode> {
+        Err(ErrorCode::DaemonUnavailable)
+    }
+    fn feed_refresh(&self) -> Result<ModelFeedStatusV2, ErrorCode> {
+        Err(ErrorCode::DaemonUnavailable)
+    }
     fn feed_settings(
         &self,
-        request: ModelFeedSettingsRequestV1,
-    ) -> Result<ModelFeedStatusV2, ErrorCode>;
+        _request: ModelFeedSettingsRequestV1,
+    ) -> Result<ModelFeedStatusV2, ErrorCode> {
+        Err(ErrorCode::DaemonUnavailable)
+    }
     fn feed_remove_preview(
         &self,
-        query: ModelFeedRemovalQueryV2,
-    ) -> Result<ModelFeedRemovalPreviewV2, ErrorCode>;
+        _query: ModelFeedRemovalQueryV2,
+    ) -> Result<ModelFeedRemovalPreviewV2, ErrorCode> {
+        Err(ErrorCode::DaemonUnavailable)
+    }
     fn feed_remove(
         &self,
-        request: ModelFeedRemoveRequestV1,
-    ) -> Result<ModelFeedStatusV2, ErrorCode>;
+        _request: ModelFeedRemoveRequestV1,
+    ) -> Result<ModelFeedStatusV2, ErrorCode> {
+        Err(ErrorCode::DaemonUnavailable)
+    }
     fn model_availability(&self) -> Result<ModelAvailabilityResultV2, ErrorCode>;
 }
 

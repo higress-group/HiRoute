@@ -12,6 +12,38 @@ and Gateway cancellation evidence. Interrupting the guardian requests cleanup on
 [Code map](README.md) · [Desktop scenarios](../../apps/desktop/tests/README.md) ·
 [Agent/Worker scenarios](worker-context.md#representative-scenarios)
 
+Enterprise Gateway [wire interoperability](../../crates/control-protocol/tests/wire_roundtrip.rs)
+exchanges both generated RPCs over loopback. [Business component cases](../../crates/control-protocol/tests/snapshot_codecs.rs)
+rebuild the production price index and native route registry, reject corrupted components,
+and retain generation, workspace, lineage and exact binding membership.
+The [protocol contract](../../crates/control-protocol/README.md) owns their wire semantics.
+[Memory lifecycle regressions](../../crates/gateway/src/server/remote/bundle/tests.rs) cover
+complete installation, retained V1, expiry, renewal, rollback and source-scoped decision keys.
+[Core write-boundary cases](../../crates/gateway-core/tests/attempt_exchange/send_guard.rs)
+exercise expiry during connection waits and completion after an already sent request.
+[Retry/fallback cases](../../crates/gateway-core/tests/gateway_lifecycle/send_guard.rs)
+assert zero additional upstream requests and usage for rejected sends.
+[Deadline handling](../../crates/gateway-core/tests/gateway_lifecycle/deadline_failure.rs)
+separates the request deadline from the accounting cleanup window.
+[Delayed TLS](../../tools/e2e-harness/tests/p0_gateway_runtime/model_connect_timeout.rs)
+checks the resulting client response and provider request count on a live socket.
+
+[Shared identity cases](../../crates/gateway/src/server/remote/bundle/identity_tests.rs)
+compare independent replicas and native header/body identity, preserve current-write /
+previous-read epochs, and cover first-user inference for observation with isolated execution state. The
+[identity contract](../gateway-shared-identity.md) describes address derivation and key epochs.
+[Direct usage cases](../../crates/gateway/src/observation/direct_usage/tests.rs)
+cover the 32 MiB / 4096-batch buffer, immutable retry payloads, oldest-batch
+capacity loss and graceful deadline handling. [Source process checks](../../crates/gateway/tests/config_source.rs)
+cover the fixed 9317 listener, startup conflicts, removed flags and file-mode isolation.
+[Process delivery checks](../../crates/gateway/tests/sync_config_process/metrics.rs)
+scrape retries and rejections while a controlled upstream serves requests. The
+[state contract](../gateway-enterprise-state.md) distinguishes local volatile
+acceptance from committed PostgreSQL acknowledgement. The
+[real receiver scenarios](../../crates/management-rpc/tests/usage_postgres.rs)
+cover commit failure, lost-response retry and database restart without duplicate
+billing. Crash tails and evicted observations cannot be recovered from Gateway.
+
 Shared Desktop configuration presentation is exercised by
 [interaction scenarios](../../apps/desktop/tests/v3/browser/frontend-consistency-scenarios.mjs)
 and [production captures](../../apps/desktop/tests/v3/visual/frontend-consistency-captures.mjs).
@@ -775,3 +807,124 @@ checks authorization/revision before preparation, replay without rebuilding and
 separate Restore authority. Shared transport tests in
 [`agent_snapshot/tests.rs`](../../crates/product-session/src/commands/agent_snapshot/tests.rs)
 retain all publication/authority/lifetime fences for selected reads.
+
+## Enterprise Redis fixture
+
+The [owned Redis fixture](../../scripts/redis-fixture.py) and its
+[local operation guide](../redis-fixture.md) supply a real single primary for T70
+and subsequent store/client checks. Its `verify` entry exercises role ACLs, TLS,
+script-cache loss and reconnect against native Redis. Business key mutations and
+Gateway behavior retain their owners in the [state contract](../gateway-enterprise-state.md).
+
+The [real Redis client cases](../../crates/gateway/src/shared_redis/native_tests/mod.rs)
+exercise rustls/ACL, multiplexed reuse, TTL/TIME and same-op-id NOSCRIPT recovery,
+then hold encrypted replies to check unknown writes, bounded cancellation and live
+Gateway probes. These explicit ignored cases require an exclusive owned manifest.
+[Connection/API contract](../gateway-redis.md) owns their invocation and outcomes.
+
+
+ContextHold's [mirror tests](../../crates/gateway/src/context_hold/store_shared_mirror_tests.rs)
+cover strict prefix, immediate delivered response, pinned generation, trusted expiry
+and stale acknowledgments. The [Redis CAS test](../../crates/gateway/src/context_hold/shared.rs)
+uses two clients of an exclusive TLS fixture. It exercises expiry, deletion, concurrent updates
+and bounded operation deduplication. The two-Gateway routing scenario additionally requires
+the `e2e-test-control` Gateway and the `context-hold` enterprise bundle fixture.
+
+
+## Management PostgreSQL foundation
+
+The [management storage cases](../../crates/management-storage/tests/postgres.rs)
+require an explicit owned real PostgreSQL fixture manifest and run the pinned
+TLS, role, bootstrap, pool timeout and restart vectors. The [fixture owner](../../scripts/management-pg-fixture.py)
+controls only its named private data directory and verified postmaster PID.
+[Configuration admission](../../crates/management-storage/tests/config.rs) keeps
+passwords/DSNs outside public diagnostics. See [commands and evidence limits](../management-postgres.md).
+
+[Lease storage regression](../../crates/management-storage/tests/snapshot/lease_storage.rs)
+checks one-hop historical reconstruction under repeated renewal and corruption.
+[Shared decision order](../../crates/gateway/src/server/remote/bundle/tests/decision_credentials.rs)
+checks first choice and pinned in-flight requests. [Redis deletion receipt](../../crates/daemon/src/control/enterprise_observation/deletion_worker/redis_pg_tests.rs)
+requires isolated PG and Redis fixtures. It checks refusal, retry and barrier identity.
+
+[Management Tier 1 commit cases](../../crates/management-storage/tests/tier1_postgres.rs)
+use isolated PostgreSQL to test overlapping event writes, atomic projection
+visibility, a queued eraser, tombstone fencing, sparse receipts and replay.
+[Helm rendering](../../scripts/test-enterprise-helm.py) covers revision-scoped bootstrap,
+fixed runtime defaults and staged traffic. [Install flow tests](../../scripts/test-enterprise-helm-install.py)
+check command ordering and refusal paths without cluster writes.
+[Prometheus rule cases](../../deploy/helm/hiroute/tests/usage-rules.test.yaml)
+exercise the [optional Direct monitor](../../deploy/helm/hiroute/templates/usage-monitoring.yaml).
+Check discovery against actual Pod UIDs separately from these synthetic samples.
+This proves the management database foundation, not a Gateway database path,
+enterprise business repository, billing ACK or complete management process.
+[Retired quota sweep](../../scripts/test-quota-sweep-host.py) takes the same
+binary and fixture arguments as [one-shot provisioning](../../scripts/test-quota-provision-host.py).
+Pass `--management-test-binary` with the matching daemon library test executable
+to exercise the [Management timer](../../crates/daemon/src/management/quota_cleanup.rs)
+with the ordinary runtime PG role. The test starts the first pass immediately
+against disposable PostgreSQL and TLS Redis with synthetic grants, including
+an ACL refusal. Without that flag the CLI runs the same ledger checks.
+The [backup lifecycle test](../../crates/daemon/src/management/backup_lifecycle_tests.rs)
+covers shutdown while the initial timer is sleeping.
+Shared Key quota regressions live in `gateway::key_spending::tests` (real isolated
+TLS Redis) and `ports::spending::tests` (cancelled admission/send intent and exact
+cleanup proof). `control-protocol/tests/key_spending.rs` locks optional-component
+integrity and common management/Gateway addressing. Real two-listener acceptance
+must independently count upstream requests while competing for the last bound and
+while Redis or a mark-sent acknowledgement is unavailable.
+
+
+
+The [PG configuration vectors](../../crates/management-storage/tests/repository.rs)
+cover one-shot capability admission, workspace writer claims, journal/revision CAS,
+staged vs activated visibility, transaction-abort rollback, native route/default/Key
+policy records, registered source projections and restart/outage behavior.
+[Plan and price vectors](../../crates/management-storage/tests/queries.rs) verify
+terminal-journal atomicity, prepared/held/disabled/deleted references, owner recovery
+and exact source/price identity. The [bounded management bridge](../../crates/management-storage/src/repository/bridge.rs)
+keeps synchronous domain calls off the Gateway runtime. These are real PG adapter
+assertions; the T03 service and T93 publication/legacy provenance keep their own
+production assembly and full reference-closure gates.
+
+### Enterprise management workload authentication
+
+[Console-to-Gateway integration](../../crates/daemon/src/management/sync_tests/node_enrollment.rs)
+uses the authenticated Console HTTP handler to issue a join grant, starts the
+production Management RPC listener on loopback and verifies that the actual
+Gateway client enrolls, confirms a published bundle, continues after grant
+disablement and loses access on node revocation. The test requires an owned
+PostgreSQL fixture.
+
+[Node enrollment tests](../../crates/management-rpc/tests/workload_auth.rs)
+exercise both generated business RPCs over mTLS, including enrollment retries,
+certificate renewal, forged identity, expired credentials and revocation on an
+open connection. Run with a private PostgreSQL fixture.
+[Admission tests](../../crates/management-rpc/src/auth/tests.rs) check deadlines
+and reject metadata-only authentication.
+
+[Projected TLS listener cases](../../crates/management-rpc/tests/tls_listener.rs)
+cover live rotation, wrong-key retention, expiry and stalled handshakes.
+The [real management lifetime case](../../crates/daemon/tests/management_rpc.rs)
+starts the T03 production management core in an isolated child process with owned
+PostgreSQL, attaches the same transport through `ManagementHandle::start_rpc_with_internal`,
+and verifies denial/rotation/shutdown boundaries. Its observable business handlers
+are explicit fixtures; T07/T12/T15 product-chain and T50 real-cluster proofs remain
+separate. Select the exact ignored root case with an exclusive PG manifest; the
+ignored subprocess helper requires the parent-supplied private configuration.
+
+### Complete enterprise management snapshots
+
+The ignored [native retained-deletion preview case](../../crates/daemon/src/management/retained_deletion_tests.rs)
+reuses one preview through two real management-authority grants and checks one PG
+erasure/outbox/cursor effect. Its seeded observation rows qualify that native retry
+slice; live Console/model and shared-cleanup evidence remain separate.
+
+[Management V1/V2 acceptance](../../crates/daemon/src/management/sync_tests.rs) runs the
+actual management core in an isolated process, writes Plans through ApplicationService,
+and validates PG-derived bundles with the production Gateway installer. Its trusted grant
+provisioning adapter is explicit. [Snapshot repository vectors](../../crates/management-storage/tests/snapshot.rs)
+cover PG durability/corruption, full-first process identity, deletion paging/ACK/reset and
+HMAC epoch CAS/restart. [Overlapping SyncConfig publications and lease refreshes](../../crates/daemon/src/management/sync_tests/refresh.rs)
+exercise the production publisher and reply transaction with two replicas, a pending control
+writer, unfinished finalization and fault injection at the losing publisher's readback. Run ignored PG cases serially with an owned fixture. These cases
+do not replace TLS credential delivery, live upstream/accounting or real cluster evidence.

@@ -108,6 +108,7 @@ async fn production_response_sink_keeps_only_the_tool_unit_accepted_before_reset
         budget,
         response_capture: AcceptedResponseCapture::new(observation.clone()),
         response_started: true,
+        response_completed: false,
         runtime_state_authority: Default::default(),
         continuation_scanner: active.scanner(),
     };
@@ -197,6 +198,7 @@ async fn native_reasoning_history_is_data_even_without_prior_delivery() {
         budget: budget(),
         response_capture: AcceptedResponseCapture::new(observation),
         response_started: true,
+        response_completed: false,
         runtime_state_authority: Default::default(),
         continuation_scanner: active.scanner(),
     };
@@ -293,6 +295,7 @@ async fn replay_body_reader_uses_bounded_credit_under_retained_request_pressure(
                 observation::accepted_request_for_runtime_test(),
             ),
             response_started: false,
+            response_completed: false,
             runtime_state_authority: Default::default(),
             continuation_scanner: active.scanner(),
         };

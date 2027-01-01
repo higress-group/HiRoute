@@ -5,6 +5,22 @@ use crate::server::core_runtime::observation::wire_diagnostic;
 use hiroute_diagnostics::{correlation::CorrelationDomain, event::DiagnosticEvent};
 
 impl RequestObservation {
+    /// Bind preparation to the pending candidate; only authoritative promotion
+    /// assigns the ordinal that can authorize an upload.
+    pub(crate) fn register_upstream_capture(
+        &self,
+        capture: crate::runtime::wire_capture::PendingCapture,
+    ) {
+        let mut state = self.lock_state();
+        if let Some(pending) = state.pending_attempt.as_ref() {
+            state.upstream_capture = Some((
+                pending.stable_binding_id.clone(),
+                pending.credential_ref.clone(),
+                capture,
+            ));
+        }
+    }
+
     /// The producer supplies only closed projection facts. Correlation and ingress
     /// are bound here; diagnostics never become captured conversation/score facts.
     pub(crate) fn request_projection(

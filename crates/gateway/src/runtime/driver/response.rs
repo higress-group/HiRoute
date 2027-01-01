@@ -23,7 +23,7 @@ use hiroute_gateway_core::runtime::driver::{
 };
 use hiroute_gateway_core::runtime::sse::{EncodedOutputUnit, SemanticProvenance};
 use hiroute_gateway_core::transport::GatewayResponseHead;
-use http::header::CONTENT_TYPE;
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::attempt_outcome::{
@@ -101,6 +101,7 @@ pub(super) fn classify_precommit(
                         state.budget.clone(),
                     )
                     .map_err(|_| Arc::from(MATERIALIZATION_PROTOCOL_FAILED))?
+                    .with_fingerprint_mode(&state.fingerprint_mode)
                     .with_function_encoding(state.function_encoding_projection)
                     .with_omitted_thinking(state.omit_thinking)
                     .with_reasoning_capture(state.reasoning_origin.take()),
@@ -354,7 +355,7 @@ pub(super) fn normalize_attempt_local_reply(
     })
 }
 
-pub(super) fn finalize_attempt_facts(
+pub(super) async fn finalize_attempt_facts(
     state: &ProductionAttemptState,
     readiness: Option<&ProductionReadiness>,
     published_facts: Option<&ProviderClassificationFacts>,
@@ -395,7 +396,39 @@ pub(super) fn finalize_attempt_facts(
     if let Some(usage) = usage.filter(|usage| !usage.is_empty()) {
         facts.usage = Some(model_usage_fact(usage));
     }
-    super::key_spending::settle(state.spending.as_ref(), &facts, completion);
+    if let Some(billing) = &state.billing {
+        use hiroute_control_protocol::billing::BillingKind;
+        let kind = if completion.commits.upstream_request
+            == hiroute_gateway_core::runtime::attempt::CommitFence::Clear
+        {
+            BillingKind::Unsent
+        } else if let Some(usage) = &facts.usage {
+            BillingKind::Usage(hiroute_domain::KeySpendUsageV1 {
+                input_tokens: usage.input.units,
+                output_tokens: usage.output.units,
+                cache_read_tokens: usage.cache_read.units,
+                cache_write_tokens: usage.cache_write.units,
+                reasoning_tokens: usage.reasoning.units,
+            })
+        } else {
+            BillingKind::Unknown
+        };
+        billing
+            .finish(
+                kind,
+                completion.stream
+                    == hiroute_gateway_core::runtime::driver::AttemptStreamOutcome::CompletedEos
+                    && facts.usage.as_ref().is_some_and(|usage| {
+                        usage.input.units.is_some() && usage.output.units.is_some()
+                    }),
+                facts
+                    .provider_request_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+            )
+            .await;
+    }
+    super::key_spending::settle(state.spending.as_deref(), &facts, completion).await;
     facts.ended_at = Some(completion.ended_at);
     facts
 }
@@ -415,6 +448,19 @@ pub(super) fn accepted_response_head(
                 CONTENT_TYPE,
                 HeaderValue::from_static(readiness.content_type),
             );
+            if !readiness.streaming {
+                // Nonstream classification has already materialized the exact
+                // rewritten client bytes. Reuse its O(1) queue count, never an
+                // upstream Content-Length that an alias rewrite can invalidate.
+                let length = readiness.terminal_body.as_ref().map_or_else(
+                    || readiness.prefix.visible_bytes(),
+                    |body| body.bytes().len(),
+                );
+                headers.insert(
+                    CONTENT_LENGTH,
+                    HeaderValue::from_str(&length.to_string()).map_err(safe_error)?,
+                );
+            }
             Ok(GatewayResponseHead {
                 status: readiness.response_status,
                 headers,

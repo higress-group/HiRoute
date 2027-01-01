@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
   buildSaveChange,
   buildCheckDraft,
+  canEditSavedDeclarations,
   clientIdempotencyKey,
+  credentialContext,
   defaultSelectedModelRefs,
   modelCanBeSelected,
   modelSaveCompleted,
@@ -155,6 +157,32 @@ test('native check preserves every endpoint and the saved-source edit revision',
   assert.equal(wire.expected_source_revision, 7);
   assert.deepEqual(wire.additional_endpoints, draft.additional_endpoints);
   assert.equal('entry_kind' in wire, false);
+});
+
+test('returning to the saved protocol restores the credential context while retaining endpoint revision metadata', () => {
+  const endpoint = {
+    base_url: 'https://api.example.test', base_kind: 'api_root',
+    request_path_override: '/v1/chat/completions', inventory_path_override: '/v1/models',
+    protocol: 'chat_completions', protocol_profile_id: 'profile/custom/chat_completions',
+    protocol_profile_revision: 3, authentication: { kind: 'api_key_header', header: 'X-Api-Key' },
+  };
+  const saved = { ...endpoint, additional_endpoints: [{ ...endpoint, base_url: 'https://other.example.test' }] };
+  const toggled = { ...saved, protocol: 'responses', protocol_profile_id: 'profile/custom/responses', protocol_profile_revision: 4 };
+  const reverted = { ...toggled, protocol: saved.protocol, protocol_profile_id: saved.protocol_profile_id, protocol_profile_revision: 5,
+    additional_endpoints: [{ ...saved.additional_endpoints[0], protocol_profile_revision: 7 }] };
+
+  assert.notEqual(credentialContext(toggled), credentialContext(saved));
+  assert.equal(credentialContext(reverted), credentialContext(saved));
+  for (const change of [
+    { base_url: 'https://changed.example.test' }, { request_path_override: '/custom/chat' },
+    { inventory_path_override: null }, { authentication: { kind: 'bearer' } },
+    { authentication: { kind: 'api_key_header', header: 'X-Other-Key' } },
+    { additional_endpoints: [{ ...saved.additional_endpoints[0], request_path_override: '/other/chat' }] },
+  ]) assert.notEqual(credentialContext({ ...saved, ...change }), credentialContext(saved));
+
+  const wire = buildCheckDraft({ ...reverted, models: [], provenance: { kind: 'user_configured', configuration_revision: 2 } });
+  assert.equal(wire.protocol_profile_revision, 5);
+  assert.equal(wire.additional_endpoints[0].protocol_profile_revision, 7);
 });
 
 test('saved source edit restores exact endpoint settings and IPv6 URLs', () => {
@@ -326,4 +354,19 @@ test('save after a repeated check uses the current revision of the same protecte
   assert.deepEqual(build({ candidate_ref: 'candidate/protected', candidate_revision: 1 }).key_edits[0].input_candidate, result.candidate.candidate);
   const other = { candidate_ref: 'candidate/another-slot', candidate_revision: 2 };
   assert.deepEqual(build(other).key_edits[0].input_candidate, other);
+});
+
+test('editing saved declarations never promotes observed or missing sibling facts to user input', () => {
+  const source = { provenance: 'user_configured', models: [blankModel('one'), blankModel('two')] };
+  source.models[1].capabilities.vision = { value: null, basis: 'unknown' };
+  assert.equal(canEditSavedDeclarations(source), true);
+  assert.equal(canEditSavedDeclarations({ ...source, provenance: 'registered' }), false);
+  for (const change of [{ membership: 'observed' }, { catalog_configuration_id: 'catalog' },
+    { upstream_model_id: 'one' }, { capabilities: undefined }]) {
+    assert.equal(canEditSavedDeclarations({ ...source, models: [source.models[0], { ...source.models[1], ...change }] }), false);
+  }
+  for (const basis of ['registered_catalog', 'observed', 'runtime_fallback']) {
+    source.models[1].capabilities.vision = { value: true, basis };
+    assert.equal(canEditSavedDeclarations(source), false);
+  }
 });

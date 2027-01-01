@@ -293,6 +293,80 @@ fn production_request(wire: &Value, replay: &ReplayStore, inline_limit: usize) -
     request
 }
 
+#[test]
+fn rebuilt_request_keeps_the_input_anchor_but_its_copied_user_is_context() {
+    use crate::server::core_runtime::model_ir::{ToolKindV1, ToolOutput, ToolResultStatusV1};
+    let replay = ReplayFixture::new(1024);
+    let mut request = production_request(
+        &json!({"model":"route","input":"Original user input"}),
+        &replay.store,
+        1024,
+    );
+    let mut result = request.messages[0].clone();
+    result.content = vec![ContentPart::ToolResult {
+        logical_id: "call-fixture".into(),
+        tool_kind: ToolKindV1::Function,
+        output: ToolOutput::Json(json!({"ok":true})),
+        status: ToolResultStatusV1::Unknown,
+    }];
+    let mut original: Option<String> = None;
+    for (id, inherited) in [("source-request", false), ("rebuilt-request", true)] {
+        if inherited {
+            request.messages.push(result.clone());
+        }
+        let (sender, receiver) = mpsc::channel();
+        let mut sinks = GatewayObservationSinks::discard();
+        sinks.conversation_content = Arc::new(RecordSink(sender));
+        let mut observation = request_with_sinks(
+            OtelContentPolicy::Disabled,
+            DiagnosticsPort::default(),
+            true,
+            sinks,
+        );
+        let inner = Arc::get_mut(&mut observation.inner).unwrap();
+        inner.key = [53; 32];
+        inner.metadata.request_id = id.into();
+        observation.select_input_capture(
+            &request,
+            None,
+            Some(0),
+            Some("same-input".into()),
+            inherited,
+        );
+        observation.capture_request(&request, &replay.store);
+
+        let mut found_user = false;
+        let mut found_tool_result = false;
+        loop {
+            let record = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+            match record["phase"].as_str() {
+                Some("begin") => {
+                    let anchor = record["capture"]["input_anchor_id"].as_str().unwrap();
+                    if let Some(expected) = &original {
+                        assert_eq!(anchor, expected.as_str());
+                    } else {
+                        original = Some(anchor.to_owned());
+                    }
+                }
+                Some("append") if record["content_kind"] == "text" => {
+                    assert_eq!(record["message_instance_id"], json!(original));
+                    assert_eq!(record["capture"]["context_only"], inherited);
+                    found_user = true;
+                }
+                Some("append") if record["content_kind"] == "tool_result_json" => {
+                    assert_eq!(record["capture"]["context_only"], false);
+                    found_tool_result = true;
+                }
+                Some("finish") => break,
+                Some("abort") => panic!("fixture capture aborted"),
+                _ => {}
+            }
+        }
+        assert!(found_user);
+        assert_eq!(found_tool_result, inherited);
+    }
+}
+
 fn state_request(values: impl IntoIterator<Item = Value>) -> ModelRequestIRV1 {
     use crate::server::core_runtime::adapters::decode_ingress_request;
     use crate::server::core_runtime::model_ir::{ToolKindV1, ToolOutput, ToolResultStatusV1};
@@ -337,8 +411,96 @@ fn request_capture_excludes_opaque_provider_state_and_setup_without_changing_ing
                     .all(|record| record["message_role"] != "system"
                         && record["message_role"] != "developer")
             );
+            let payload: Vec<u8> = captured
+                .records
+                .iter()
+                .filter_map(|record| record["canonical_bytes_base64"].as_str())
+                .flat_map(decoded_base64)
+                .collect();
+            assert!(!String::from_utf8_lossy(&payload).contains("opaque-"));
         }
     }
+}
+
+#[test]
+fn disabled_content_skips_sync_async_and_response_capture_while_lifecycle_continues() {
+    let fixture = ReplayFixture::new(64);
+    let request_ir = production_request(
+        &json!({"model":"route","input":"private-disabled-content"}),
+        &fixture.store,
+        0,
+    );
+    let (sender, receiver) = mpsc::channel();
+    let sink = Arc::new(RecordSink(sender));
+    let mut observation = request_with_sinks(
+        OtelContentPolicy::ContentRefOnly,
+        DiagnosticsPort::default(),
+        true,
+        GatewayObservationSinks {
+            lifecycle: sink.clone(),
+            conversation_content: sink,
+            ..GatewayObservationSinks::discard()
+        },
+    );
+    Arc::get_mut(&mut observation.inner)
+        .unwrap()
+        .capture_content = false;
+    let before = fixture.store.snapshot();
+    observation.capture_request(&request_ir, &fixture.store);
+    observation.capture_request_async(&request_ir, &fixture.store);
+    let attempt = content_attempt();
+    observation.lock_state().accepted_attempt = Some(attempt.clone());
+    observation.begin_response_content(&attempt);
+    observation.emit_canonical_response_delivery(
+        &attempt,
+        "accepted-private-frame",
+        super::super::content::CanonicalFrameDelivery {
+            events: vec![
+                crate::server::core_runtime::model_ir::ModelStreamEventV1::new(
+                    1,
+                    crate::server::core_runtime::model_ir::ModelEvent::TextDelta {
+                        index: 0,
+                        text: "private-disabled-answer".into(),
+                    },
+                ),
+            ],
+            ..Default::default()
+        },
+    );
+    observation.finish_response_content("finish", None);
+    observation
+        .inner
+        .channels
+        .lifecycle
+        .flush(Duration::from_secs(2));
+    observation
+        .inner
+        .channels
+        .content
+        .flush(Duration::from_secs(2));
+    let records: Vec<Value> = receiver.try_iter().collect();
+    assert!(
+        records
+            .iter()
+            .any(|record| record["channel"] == "lifecycle")
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record["channel"] != "conversation_content")
+    );
+    assert!(observation.inner.async_content.get().is_none());
+    assert_eq!(fixture.store.snapshot(), before);
+    assert_eq!(
+        observation
+            .inner
+            .channels
+            .content
+            .content_resource_snapshot()
+            .unwrap()
+            .overflow_written_bytes,
+        0
+    );
 }
 
 #[test]

@@ -74,6 +74,7 @@ pub enum DiagnosticEvent {
     ProductReadEnd(ProductReadEnd),
     DecisionConsoleEnd(DecisionConsoleEnd),
     DecisionTestEnd(DecisionTestEnd),
+    DecisionProbeEnd(DecisionProbeEnd),
     DecisionExchangeFailure(DecisionExchangeFailure),
     ControlStage(ControlStage),
     ProtectedExchange(ProtectedExchange),
@@ -189,6 +190,13 @@ impl DiagnosticEvent {
                     Warn
                 } else {
                     Debug
+                }
+            }
+            DiagnosticEvent::DecisionProbeEnd(end) => {
+                if end.passed {
+                    Info
+                } else {
+                    Warn
                 }
             }
             DiagnosticEvent::DecisionExchangeFailure(_) => Warn,
@@ -314,6 +322,7 @@ impl DiagnosticEvent {
             DiagnosticEvent::ProductReadEnd(_) => "product_read_end",
             DiagnosticEvent::DecisionConsoleEnd(_) => "decision_console_end",
             DiagnosticEvent::DecisionTestEnd(_) => "decision_test_end",
+            DiagnosticEvent::DecisionProbeEnd(_) => "decision_probe_end",
             DiagnosticEvent::DecisionExchangeFailure(_) => "decision_exchange_failure",
             DiagnosticEvent::ControlStage(_) => "control_stage",
             DiagnosticEvent::ProtectedExchange(_) => "protected_exchange",

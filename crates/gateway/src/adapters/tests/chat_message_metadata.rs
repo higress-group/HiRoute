@@ -85,3 +85,86 @@ fn opaque_message_annotations_never_enable_history_reuse() {
     assert!(request.native_only);
     assert!(visible_history_with_replay(&request, &[7; 32], None).is_none());
 }
+
+#[test]
+fn chat_sampling_preserves_native_values_and_cannot_authorize_cleanup() {
+    let chat = IngressProtocol::ChatCompletions;
+    let native = exact_state_profile(chat, chat);
+    let mut body = document();
+    body["temperature"] = json!(0.3);
+    body["top_p"] = json!(0.95);
+    let request = decode_ingress_request(chat, &body).unwrap();
+    assert!(request.native_only);
+    let forwarded = project_candidate_request(&request, &native).unwrap().body;
+    assert_eq!(forwarded["temperature"], body["temperature"]);
+    assert_eq!(forwarded["top_p"], body["top_p"]);
+    assert!(visible_history_with_replay(&request, &[7; 32], None).is_none());
+    assert!(project_candidate_request_template_with_cleanup(&request, &native, Some(2)).is_err());
+    let messages = exact_state_profile(chat, IngressProtocol::Messages);
+    assert!(project_candidate_request(&request, &messages).is_err());
+    assert!(project_candidate_request_template(&request, &messages).is_err());
+}
+
+#[test]
+fn chat_sampling_maps_only_valid_controls_to_responses() {
+    let chat = IngressProtocol::ChatCompletions;
+    let profile = exact_state_profile(chat, IngressProtocol::Responses);
+    for fields in [
+        json!({"temperature":0}),
+        json!({"top_p":1}),
+        json!({"temperature":0.3,"top_p":0.95}),
+        json!({"temperature":2,"top_p":0}),
+    ] {
+        let mut body = document();
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let request = decode_ingress_request(chat, &body).unwrap();
+        let direct = project_candidate_request(&request, &profile).unwrap();
+        let template = project_candidate_request_template(&request, &profile).unwrap();
+        let planned: serde_json::Value = serde_json::from_slice(&template.bytes).unwrap();
+        assert_eq!(planned, direct.body);
+        for name in ["temperature", "top_p"] {
+            assert_eq!(planned.get(name), body.get(name));
+        }
+        assert!(
+            project_candidate_request_template_with_cleanup(&request, &profile, Some(1)).is_err()
+        );
+        assert_eq!(request.native_body.as_ref(), Some(&body));
+    }
+    let mut body = document();
+    body["temperature"] = json!(0.3);
+    body["messages"][1]["vendor"] = json!(true);
+    let unknown = decode_ingress_request(chat, &body).unwrap();
+    assert!(project_candidate_request_template(&unknown, &profile).is_err());
+    body["messages"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("vendor");
+    let mut missing = decode_ingress_request(chat, &body).unwrap();
+    missing.native_body = None;
+    assert!(project_candidate_request_template(&missing, &profile).is_err());
+    for fields in [
+        json!({"temperature":-0.1}),
+        json!({"temperature":2.1}),
+        json!({"temperature":null}),
+        json!({"top_p":"0.8"}),
+        json!({"top_p":1.01}),
+        json!({"temperature":1,"top_p":false}),
+        json!({"temperature":0,"extension":true}),
+    ] {
+        let mut body = document();
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let request = decode_ingress_request(chat, &body).unwrap();
+        assert!(
+            project_candidate_request(&request, &profile).is_err(),
+            "{fields}"
+        );
+        assert!(
+            project_candidate_request_template(&request, &profile).is_err(),
+            "{fields}"
+        );
+    }
+}

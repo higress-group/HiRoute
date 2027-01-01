@@ -1,0 +1,14 @@
+{
+  "scope": {
+    "control_epoch": "test-epoch",
+    "operation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "spec": {
+    "workspace_id": "test-workspace",
+    "session_id": "test-session",
+    "data_class": "content_only",
+    "delete_rollups": false
+  },
+  "through_ms": 100,
+  "accepted_change_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+}

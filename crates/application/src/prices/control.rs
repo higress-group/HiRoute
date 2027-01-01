@@ -1,10 +1,10 @@
 //! Source resolution and stateless Preview. Facts are read under the daemon's existing writer.
-use super::*;
 use crate::control::ControlReadError;
 use hiroute_application_api::*;
 use hiroute_domain::*;
 
 pub struct PriceControlFactsV1 {
+    pub workspace_id: WorkspaceId,
     pub configuration_revision: u64,
     pub catalog_model_ids: std::collections::BTreeSet<String>,
     pub revisions: RevisionSetV1,
@@ -35,6 +35,10 @@ pub struct PriceSourceBinding {
     pub offer_ref: Option<String>,
 }
 pub trait SourcePriceControlPort: Send + Sync {
+    fn price_mutations_available(&self) -> bool {
+        true
+    }
+
     fn price_control_facts(&self) -> Result<PriceControlFactsV1, ControlReadError>;
     fn try_price_control_facts(
         &self,
@@ -89,7 +93,7 @@ pub fn resolve_price_target(
         return Err(ErrorCode::InvalidArguments);
     }
     let target = PriceTargetV1 {
-        workspace_id: WorkspaceId::default(),
+        workspace_id: facts.workspace_id.clone(),
         source_id: binding.source_id.clone(),
         source_identity_digest: binding.source_identity_digest.clone(),
         model_identity,

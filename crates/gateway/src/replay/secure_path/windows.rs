@@ -53,6 +53,42 @@ pub(super) fn identity(file: &File) -> Result<FileIdentity, ReplayError> {
     Ok(FileIdentity { volume, index })
 }
 
+pub(super) fn storage_identity(file: &File) -> Result<[u64; 2], ReplayError> {
+    let (volume, index) = super::super::windows_acl::file_identity(file)?;
+    Ok([u64::from(volume), index])
+}
+
+pub(super) fn validate_content_directory(file: &File) -> Result<(), ReplayError> {
+    validate_directory(file)
+}
+
+pub(super) fn open_content_directory(parent: &File, name: &str) -> Result<File, ReplayError> {
+    let directory =
+        hiroute_platform::windows::security::open_shared_delete_at(parent, name.as_ref(), true)?;
+    validate_content_directory(&directory)?;
+    Ok(directory)
+}
+
+pub(super) fn remove_content_directory(
+    directory: &super::SecureDirectory,
+) -> Result<(), ReplayError> {
+    use hiroute_platform::windows::{diagnostic_files, security};
+
+    // Enumerate and remove through the checked held directory. A replacement
+    // of its pathname cannot redirect disposal into the new directory.
+    let names = diagnostic_files::list_names(&directory.handle)?;
+    if names.len() > super::super::overflow::MAX_CONTENT_SEGMENTS {
+        return Err(ReplayError::StructureLimit);
+    }
+    for name in names {
+        let child = security::open_shared_delete_at(&directory.handle, name.as_ref(), false)?;
+        validate_file(&child)?;
+        security::delete_by_handle(&child)?;
+    }
+    security::delete_by_handle(&directory.handle)?;
+    Ok(())
+}
+
 pub(super) fn remove_file(
     _directory: &File,
     _path: &Path,

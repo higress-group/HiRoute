@@ -1,0 +1,75 @@
+syntax = "proto3";
+package hiroute.tier2.v1;
+import "hiroute/control/v1/control.proto";
+
+// Optional internal telemetry on the authenticated management listener.
+// GatewayControl and all Tier 1 accounting messages remain unchanged.
+service GatewayTier2 {
+  rpc Announce(Tier2Announcement) returns (Tier2AnnouncementReceipt);
+  rpc Receive(Tier2Batch) returns (Tier2BatchReceipt);
+}
+message Tier2Stream {
+  string channel = 1;
+  string producer_id = 2;
+  string producer_epoch = 3;
+  string stream_id = 4;
+}
+message Tier2Announcement {
+  hiroute.control.v1.InstanceIdentity instance = 1;
+  hiroute.control.v1.BundleVersion anchor = 2;
+  repeated Tier2Stream streams = 3;
+  // Unknown volatile evidence, never an exact range or lost-record count.
+  bool uncertain_tail = 4;
+}
+message Tier2AnnouncementReceipt {}
+message Tier2Record {
+  hiroute.control.v1.BundleVersion source = 1;
+  // Exact existing content v3, lifecycle v2 or gap-heartbeat v1 JSON bytes.
+  bytes payload = 2;
+}
+message Tier2Batch {
+  hiroute.control.v1.InstanceIdentity instance = 1;
+  repeated Tier2Record records = 2;
+}
+message Tier2Feedback {
+  oneof outcome {
+    // Existing Product AckV2/NackV1 JSON; no Tier 1 watermark.
+    bytes ack = 1;
+    bytes nack = 2;
+  }
+}
+message Tier2BatchReceipt {
+  // Committed processed prefix, ending at its first NACK.
+  repeated Tier2Feedback feedback = 1;
+}
+
+// Best-effort diagnostic bodies, independent of canonical conversation content.
+service GatewayWireCapture {
+  rpc UploadCapture(UploadWireCaptureRequest) returns (UploadWireCaptureReceipt);
+}
+message UploadWireCaptureRequest {
+  hiroute.control.v1.InstanceIdentity instance = 1;
+  hiroute.control.v1.BundleVersion source = 2;
+  string capture_id = 3;
+  // Legacy paired JSON or a version-prefixed CompactWireCaptureV1 protobuf.
+  bytes payload = 4;
+}
+message UploadWireCaptureReceipt { bool duplicate = 1; }
+
+message CompactWireBodyV1 {
+  bytes bytes = 1;
+  uint64 observed_bytes = 2;
+  bool complete = 3;
+  bool truncated = 4;
+}
+
+message CompactWireCaptureV1 {
+  string request_id = 1;
+  uint32 attempt_ordinal = 2;
+  string upstream_protocol = 3;
+  string profile_digest = 4;
+  bool streaming = 5;
+  CompactWireBodyV1 request = 6;
+  CompactWireBodyV1 response = 7;
+  optional uint32 response_status = 8;
+}

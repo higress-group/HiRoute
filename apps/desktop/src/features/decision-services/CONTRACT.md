@@ -86,6 +86,15 @@ source save refreshes metadata while preserving decision/parent drafts and never
 starts another test. Collapsing retains the mounted editor and original pending
 Operation. Proxy-authentication repair leaves provider-Key management untouched.
 
+Management review keeps new/edit forms, custom-extension protocol help, advanced
+limits and removal confirmations reachable through their existing navigation,
+including a read-only management connection. Save, test, removal confirmation and
+secret entry retain their mutation guards. An unselected shared API source exposes
+blank local review fields and unknown credential, network and effective-window
+facts. Selecting a source resumes the ordinary source-bound draft. An unselected
+review never requests a native network route or resolved decision context.
+Supported enterprise metadata context previews continue for actual model drafts.
+
 The detail UI keeps configuration, credential and network digests internal to the
 existing test-identity and freshness checks. Present the saved version, timing,
 current test state and repair actions; failed-test diagnostics expose the typed

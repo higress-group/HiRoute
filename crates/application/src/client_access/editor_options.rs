@@ -19,7 +19,7 @@ pub(super) fn dispatch(
         return failed(ErrorCode::InvalidArguments, request.request_id);
     }
     let result = port
-        .routing_compilation_snapshot(&WorkspaceId::default())
+        .routing_compilation_snapshot(&ports.workspace_id)
         .map_err(map_control_error)
         .and_then(|state| build_options(ports, payload, state));
     match result {
@@ -45,7 +45,7 @@ pub(super) fn build_options(
     let free_suggestions = if payload.suggest_free {
         Some(
             port.free_plan_suggestions(
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 &payload.requirements,
                 &payload.native_selections,
                 RatingSnapshotSelectionV1::Latest,

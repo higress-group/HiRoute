@@ -196,6 +196,7 @@ impl crate::LocalObservationStore {
             next_cursor,
             transcript_roots,
             roots_partial: roots_partial || anchor_partial,
+            content_completeness: None,
             input_selection,
             input_anchor,
         })

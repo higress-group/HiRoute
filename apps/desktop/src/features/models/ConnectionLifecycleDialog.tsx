@@ -10,6 +10,7 @@ type Props = {
   action: 'rename' | 'remove' | 'delete';
   snapshot: ManagementSnapshot;
   mutable: boolean;
+  previewSupported?: boolean;
   planNames: Record<string, string>;
   onPreview(change: ManagementChange): Promise<SavePreview>;
   onApply(preview: SavePreview): Promise<'saved' | 'uncertain'>;
@@ -23,11 +24,12 @@ export function ConnectionLifecycleDialog(props: Props) {
   const zh = props.language === 'zh';
   const text = (cn: string, en: string) => zh ? cn : en;
   const rename = action === 'rename';
+  const previewSupported = props.previewSupported !== false;
   const changed = props.snapshot.sources.find(item => item.source_id === source.source_id)?.revision !== source.revision;
   const entire = action === 'delete' || (!rename && source.models.length === 1);
   const [name, setName] = useState(source.display_name);
   const [preview, setPreview] = useState<SavePreview | null>(null);
-  const [loading, setLoading] = useState(!rename);
+  const [loading, setLoading] = useState(!rename && previewSupported);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
@@ -41,7 +43,7 @@ export function ConnectionLifecycleDialog(props: Props) {
     edit: rename ? { action: 'rename', display_name: displayName.trim() } : { action: entire ? 'delete' : 'remove_models' },
   });
   useEffect(() => {
-    if (rename || changed) return;
+    if (!previewSupported || rename || changed) return;
     let active = true;
     setLoading(true);
     setPreview(null);
@@ -51,7 +53,7 @@ export function ConnectionLifecycleDialog(props: Props) {
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
     // A changed management revision invalidates the preview. Callback identity is not a revision.
-  }, [source.source_id, source.revision, model?.model_ref, action, changed, props.snapshot.revisions.target]);
+  }, [source.source_id, source.revision, model?.model_ref, action, changed, props.snapshot.revisions.target, previewSupported]);
   const references = preview?.affected_plan_refs ?? [];
   async function refreshReferences() {
     if (changed || submitting.current || !props.mutable) return;
@@ -98,8 +100,10 @@ export function ConnectionLifecycleDialog(props: Props) {
       {entire && <p className="muted">{source.provenance === 'connector_owned' ? text('保留原生客户端登录和配置；再次扫描后需重新添加。', 'Native client sign-ins and configuration are retained. Add the connection again after a new scan.') : text('同时清理这份接入在 HiRoute 中保存的专属凭据。历史使用记录保留。', 'Also remove credentials owned by this HiRoute connection. Usage history is retained.')}</p>}
       {action === 'remove' && entire && <p className="field-help">{text('这是最后一个模型，将一并删除所属接入。', 'This is the last model; its connection will also be deleted.')}</p>}
       {loading && <p role="status">{text('正在检查路由和任务引用…', 'Checking route and task references…')}</p>}
+      {!previewSupported && <p className="field-help">{text('路由和任务引用 · 未知', 'Route and task references · Unknown')}</p>}
       {!!references.length && <div className="callout warn" role="alert"><div><strong>{text('仍被引用，请先调整引用再删除。', 'Still referenced. Update references before deleting.')}</strong><p>{text('已停用的路由和仍保留执行版本的任务也会阻止删除。', 'Disabled routes and retained execution versions also prevent deletion.')}</p>{references.map(id => <button key={id} className="btn btn-quiet" type="button" disabled={saving || !props.onOpenPlan || !props.planNames[id]} onClick={() => { props.onClose(); props.onOpenPlan?.(id); }}>{props.planNames[id] ?? id}</button>)}<p>{text('若已删除路由或调整其模型，请更新引用状态，完成后再次打开此窗口确认删除。', 'After deleting a route or changing its models, update references, then reopen this dialog to confirm removal.')}</p><button className="btn" type="button" disabled={changed || !props.mutable || saving || loading} onClick={() => void refreshReferences()}>{text('更新引用状态', 'Update references')}</button></div></div>}
     </>}
+    {!previewSupported && <p className="field-help">{text('当前管理服务仅支持查看此操作。', 'This action is available for review in the management service.')}</p>}
     {changed && <p className="callout warn" role="alert">{text('这份接入已发生变化，请关闭后重新打开，确认当前配置。', 'This connection changed. Close and reopen to review its current configuration.')}</p>}
     {error && <div className="callout bad" role="alert">{error}</div>}
   </Dialog>;

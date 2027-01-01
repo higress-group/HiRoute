@@ -27,6 +27,7 @@ Command pointers (choose only what the goal needs; prefix each with hiroute):
 - Agent model routes and built-in Skills: agents connect preview / apply / status · agents restore
 - Delegated tasks and history: worker plans / exec / list / status / result / continue / cancel
 - Sessions, model performance and usage: sessions · observation plan-quality · observation plan-trust · value show
+- Enterprise capture metadata: sessions status --tier2-coverage
 
 The UI and CLI connect to the same HiRoute service and share configuration and execution records. Inspect and reuse existing state. Get exact parameters from the installed command’s --help and hiroute schema show --command-id COMMAND_ID --include-schema. Follow the built-in Skill for the required preview, apply and verification, then report the result.
 ```
@@ -257,12 +258,37 @@ hiroute sessions list --include-unlinked --limit 50 --output json
 hiroute sessions show <SESSION_ID> --output json
 hiroute sessions receipt <RECEIPT_ID> --output json
 hiroute sessions status --output json
+hiroute sessions status --tier2-coverage --output json
 hiroute value show --routing <PLAN_ID> --session <SESSION_ID> --output json
 hiroute observation plan-quality samples --plan-id <PLAN_ID> --output json
 hiroute observation plan-quality samples --session-id <SESSION_ID> --limit 50 --output json
 ```
 
 Session queries return facts and a timeline by default, not conversation bodies. A receipt reports the actual route, model, and upstream-reported tokens. When no trustworthy price evidence exists, monetary value remains unknown instead of being fabricated as zero.
+
+Enterprise Gateway delivers usage through a bounded in-memory Direct buffer.
+Committed request facts and receipts remain in PostgreSQL. Private Gateway metrics
+show pending batches and bytes, retries, rejected reports and dropped observations.
+A crash or prolonged outage can lose unacknowledged observations; an unobserved tail
+has no exact count. Reconcile missing supplier usage and fees with independent
+upstream evidence.
+
+Enterprise management's `sessions status --tier2-coverage` reads Tier 2
+`accounted_prefix` coverage metadata for the service's current workspace and
+accounting epoch. It returns the frozen `hiroute.observation.tier2-coverage/v1`
+report directly, without conversation bodies. Received records and explicitly
+declared losses are separate counts; unknown gaps or an uncertain tail keep
+`coverage_ratio` null. These counts do not measure supplier tokens or fees.
+The ordinary Local adapter reports this management-only view as unavailable.
+
+The flag uses the default limit of 100 streams. To request 1–200 streams, save
+`{"view":"tier2_coverage","limit":200}` as `tier2-coverage.json` and run
+`hiroute sessions status --request-file tier2-coverage.json --output json`;
+`--request-stdin` accepts the same strict request. No `--limit` human option,
+workspace, epoch, time or cursor override is accepted. `truncated` and
+`gaps_truncated` indicate bounded output; the report has no continuation cursor.
+Select one status view or one JSON input source per command. The default
+`sessions status` summary and Tier 1 continuation remain unchanged.
 
 `observation plan-quality samples` requires at least a plan or session scope and returns the stage facts used by runtime performance. `branch_execution` records the actual task branch, model group, candidate position, and judgment policy at execution. The turn's selection reason and later stage assessment are stored separately. Use `--competence below-floor|meets-floor` to compare with the saved competence floor, or `--unrated` for missing or partial scores; unrated is not zero. Use the returned cursor for more pages. This query calls no model and returns no protected conversation bodies.
 

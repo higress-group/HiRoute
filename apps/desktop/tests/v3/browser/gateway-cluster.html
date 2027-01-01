@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gateway cluster presentation fixture</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { createElement as h } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import '../../../src/occami/styles.css';
+    import { GatewayClusterPage } from '../../../src/features/GatewayClusterPage';
+    import { PresentationRoot } from '../../../src/ui/PresentationRoot';
+    import { instances } from './gateway-cluster-fixture.mjs';
+
+    const query = new URLSearchParams(location.search);
+    const language = query.get('lang') === 'zh' ? 'zh' : 'en';
+    const theme = query.get('theme') === 'dark' ? 'dark' : 'light';
+    const state = query.get('state') || 'ready';
+    const view = state === 'ready' ? { state, instances }
+      : state === 'empty' ? { state: 'ready', instances: [] } : { state };
+    const root = createRoot(document.getElementById('root'));
+    document.documentElement.lang = language;
+    root.render(h(PresentationRoot, { language, theme, textScale: 1 },
+      h('div', { className: 'app-window host-console' },
+        h('main', { className: 'main', style: { gridColumn: 2 } },
+          h('div', null, h(GatewayClusterPage, {
+            language, title: language === 'zh' ? '网关集群' : 'Gateway cluster', view,
+            onRefresh: () => { document.body.dataset.refreshed = 'true'; },
+          }))))));
+  </script>
+</body>
+</html>

@@ -358,6 +358,7 @@ async fn gateway_ports_runtime_state_preserves_durable_cas_and_typed_probe_outco
         RuntimeStateEntry::default()
     );
     let cooling = RuntimeStateEntry {
+        fallback: None,
         generation: 1,
         health: RuntimeHealth::CoolingDown {
             until: now - Duration::from_millis(1),
@@ -394,6 +395,7 @@ async fn gateway_ports_runtime_state_preserves_durable_cas_and_typed_probe_outco
         ProbeLeaseOutcome::Busy
     );
     let active = RuntimeStateEntry {
+        fallback: None,
         generation: 3,
         health: RuntimeHealth::Active,
         probe_lease_until: None,

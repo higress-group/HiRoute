@@ -216,7 +216,7 @@ fn native_agent_session_derivation_reuses_the_producer_identity_formula() {
     );
 }
 
-fn request(policy: OtelContentPolicy) -> RequestObservation {
+pub(super) fn request(policy: OtelContentPolicy) -> RequestObservation {
     request_with_diagnostics(policy, DiagnosticsPort::default())
 }
 
@@ -240,7 +240,7 @@ fn request_with_capture(
     )
 }
 
-fn request_with_sinks(
+pub(super) fn request_with_sinks(
     policy: OtelContentPolicy,
     diagnostics: DiagnosticsPort,
     enabled: bool,
@@ -349,6 +349,7 @@ pub(super) fn request_with_sinks_capacity(
         super::request::RequestObservationCapture {
             enabled,
             content: true,
+            report_content_capture: false,
         },
         gateway.key,
         gateway.channels.clone(),

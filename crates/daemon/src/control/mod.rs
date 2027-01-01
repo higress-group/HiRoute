@@ -32,12 +32,16 @@ pub(crate) mod agent_removal;
 #[cfg(test)]
 mod capacity_tests;
 mod decision_diagnostics;
+pub(crate) mod enterprise;
+pub(crate) mod enterprise_observation;
 #[cfg(any(unix, windows))]
 mod managed;
 pub(crate) mod runtime;
 
 #[cfg(any(unix, windows))]
 pub(crate) use managed::start_control_with_agent_grants;
+#[cfg(any(unix, windows))]
+pub(crate) use managed::start_management_control;
 #[cfg(any(unix, windows))]
 pub use managed::{ManagedControlError, ManagedControlHandle, ManagedControlPhase, start_control};
 pub use runtime::ProductionControlRuntime;
@@ -242,6 +246,12 @@ impl LocalControlDaemon {
     pub(crate) fn with_released_commands_only(mut self) -> Self {
         self.released_commands_only = true;
         self
+    }
+
+    pub(crate) fn with_application(&self, application: ApplicationService) -> Self {
+        let mut cloned = self.clone();
+        cloned.application = application;
+        cloned
     }
 
     pub(crate) fn with_upgrade_drain(

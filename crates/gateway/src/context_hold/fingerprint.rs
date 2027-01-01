@@ -7,6 +7,7 @@ pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ITEMS: usize = 65_536;
 const MAX_DEPTH: usize = 64;
 
+#[derive(Clone)]
 pub(crate) struct FingerprintBudget {
     bytes: usize,
     items: usize,

@@ -596,6 +596,18 @@ impl GatewayPublicationV1 {
         for (plan_id, alias) in &active.alias_registry.active {
             match self.alias_registry.active.get(plan_id) {
                 Some(current) if current == alias => {}
+                Some(current)
+                    if self.alias_registry.tombstones.contains(alias)
+                        && ModelAlias::parse_custom(current.as_str()).is_ok()
+                        && self.plan_heads.iter().any(|head| {
+                            &head.reference.plan_id == plan_id
+                                && &head.model_alias == current
+                                && active.plans.iter().any(|previous| {
+                                    previous.agent_plan_id() == plan_id
+                                        && previous.body.agent_plan_revision
+                                            < head.reference.content_revision
+                                })
+                        }) => {}
                 Some(_) => return Err(PublicationError::AliasLifecycleConflict),
                 None if self.alias_registry.tombstones.contains(alias)
                     && self.alias_registry.retired_plan_ids.contains(plan_id) => {}
@@ -934,7 +946,7 @@ pub enum PublicationError {
     ImmutablePlanRevisionConflict,
     #[error("an immutable grant generation was reused for different verifier or scope")]
     ImmutableGrantGenerationConflict,
-    #[error("an active alias was renamed, removed without a tombstone, or lifecycle state rewound")]
+    #[error("an alias changed without a new plan revision or a required tombstone")]
     AliasLifecycleConflict,
 }
 

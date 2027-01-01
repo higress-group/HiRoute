@@ -43,14 +43,47 @@ pub struct PreparedRequestHead {
 #[derive(Debug)]
 pub struct PreparedAttemptHttpRequest {
     pub network_route: Option<NetworkDialRoute>,
+    /// Request-pinned authority checked after connection, immediately before the first write.
+    /// None preserves the ordinary immutable/file-mode request behavior.
+    pub send_guard: Option<Arc<dyn RequestSendGuard>>,
+    /// Optional durable admission after connecting and before the final authority check.
+    pub send_commit: Option<Arc<dyn RequestSendCommit>>,
     pub head: PreparedRequestHead,
     pub body: PreparedAttemptBody,
+}
+
+/// A bounded synchronous check of already captured request authority. Implementations perform
+/// no I/O and redact secrets in Debug. Once sending starts, expiry cannot interrupt that stream.
+pub trait RequestSendGuard: Send + Sync + std::fmt::Debug {
+    fn check(&self) -> Result<(), AttemptError>;
+}
+
+/// Asynchronous durable admission before exposing provider-visible request bytes. Debug must redact secrets.
+/// The exchange rechecks captured authority after preparation and before exposing bytes.
+#[async_trait::async_trait]
+pub trait RequestSendCommit: Send + Sync + std::fmt::Debug {
+    async fn prepare(&self) -> Result<(), AttemptError>;
+    /// Reconcile preparation when the exchange proves no request bytes were sent.
+    /// Implementations must tolerate repeated cancellation without duplicating effects.
+    fn cancel_unsent(&self);
+}
+
+/// Optional best-effort observer of raw upstream HTTP entity receipts. Implementations
+/// must be bounded, nonblocking and must never affect transport progress. Headers
+/// are deliberately excluded so authentication material cannot cross this boundary.
+pub trait AttemptResponseObserver: Send + Sync + std::fmt::Debug {
+    fn response_head(&self, status: u16);
+    fn response_body(&self, bytes: &[u8]);
+    fn response_end(&self);
 }
 
 /// One Attempt's independent sequential view of request wire bytes. The
 /// logical replay owner remains outside the Attempt; this reader may retain
 /// only bounded structural state and one charged output quantum.
 pub trait AttemptRequestBodyReader: Send + std::fmt::Debug {
+    fn response_observer(&self) -> Option<Arc<dyn AttemptResponseObserver>> {
+        None
+    }
     fn visible_bytes(&self) -> usize;
     fn max_chunk_bytes(&self) -> usize;
     fn high_water_bytes(&self) -> usize {
@@ -105,6 +138,13 @@ impl PreparedAttemptBody {
             sequential_quantum: Some(quantum),
             lease: Some(lease),
         })
+    }
+
+    pub(super) fn response_observer(&self) -> Option<Arc<dyn AttemptResponseObserver>> {
+        match self.source.as_ref() {
+            Some(PreparedAttemptSource::Sequential(reader)) => reader.response_observer(),
+            _ => None,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -377,6 +417,9 @@ pub enum PrecommitEvent {
 
 #[async_trait]
 pub trait AttemptTransport: Send {
+    fn configure_response_observer(&mut self, _observer: Option<Arc<dyn AttemptResponseObserver>>) {
+    }
+
     fn configure_network_route(
         &mut self,
         route: Option<&NetworkDialRoute>,

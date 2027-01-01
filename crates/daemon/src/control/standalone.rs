@@ -22,11 +22,49 @@ use zeroize::{Zeroize, Zeroizing};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub(super) trait ProtectedInputOwner {
+    fn register_input(
+        &self,
+        c: hiroute_application_api::ComputeCandidateRefV2,
+        s: ProtectedSecret,
+    ) -> Result<(), String>;
+    fn release_input(&self, id: &str) -> Result<(), String>;
+}
+impl ProtectedInputOwner for hiroute_daemon::RoleAllHandle {
+    fn register_input(
+        &self,
+        c: hiroute_application_api::ComputeCandidateRefV2,
+        s: ProtectedSecret,
+    ) -> Result<(), String> {
+        self.register_manual_protected_input(c, s)
+    }
+    fn release_input(&self, id: &str) -> Result<(), String> {
+        self.release_manual_protected_input(id)
+    }
+}
+impl ProtectedInputOwner for hiroute_daemon::management::ManagementHandle {
+    fn register_input(
+        &self,
+        c: hiroute_application_api::ComputeCandidateRefV2,
+        s: ProtectedSecret,
+    ) -> Result<(), String> {
+        self.register_manual_protected_input(c, s)
+    }
+    fn release_input(&self, id: &str) -> Result<(), String> {
+        self.release_manual_protected_input(id)
+    }
+}
+
 mod bootstrap;
 pub(super) use bootstrap::{apply_standalone_defaults, run_all_standalone};
 
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub(super) fn management_shutdown_signal() -> Result<std::sync::mpsc::Receiver<()>, String> {
+    windows::shutdown_signal()
+}
 
 /// Local credential input shared by standalone and Desktop-owned role-all processes.
 pub(super) struct ProtectedInputServer {
@@ -81,7 +119,7 @@ impl ProtectedInputServer {
         })
     }
 
-    pub(super) fn poll(&self, role: &hiroute_daemon::RoleAllHandle) -> Result<(), String> {
+    pub(super) fn poll(&self, role: &dyn ProtectedInputOwner) -> Result<(), String> {
         match self.listener.accept() {
             Ok((stream, _)) => {
                 // Reject one malformed/unauthorized request without stopping the service.
@@ -162,7 +200,7 @@ impl Drop for ProtectedInputServer {
 }
 
 fn handle_connection(
-    role: &hiroute_daemon::RoleAllHandle,
+    role: &dyn ProtectedInputOwner,
     mut stream: LocalStream,
 ) -> Result<(), String> {
     let mut request = read_request(&mut stream)?;
@@ -184,7 +222,7 @@ fn handle_connection(
             let protected = ProtectedSecret::new(secret.as_bytes().to_vec())
                 .map_err(|_| "protected input is invalid")?;
             secret.zeroize();
-            role.register_manual_protected_input(
+            role.register_input(
                 hiroute_application_api::ComputeCandidateRefV2 {
                     candidate_ref: candidate_ref.clone(),
                     candidate_revision: 1,
@@ -200,7 +238,7 @@ fn handle_connection(
                 },
             );
             if response.is_err() {
-                let _ = role.release_manual_protected_input(&candidate_ref);
+                let _ = role.release_input(&candidate_ref);
             }
             response?;
             response_acknowledgement(&mut stream)
@@ -214,7 +252,7 @@ fn handle_connection(
                 .take()
                 .filter(|value| valid_candidate_ref(value))
                 .ok_or("protected input candidate is invalid")?;
-            role.release_manual_protected_input(&candidate_ref)?;
+            role.release_input(&candidate_ref)?;
             write_response(
                 &mut stream,
                 &StandaloneProtectedInputResponseV1 {
@@ -356,7 +394,7 @@ fn remove_stale_socket(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn shutdown_signal() -> Result<Receiver<()>, String> {
+pub(super) fn shutdown_signal() -> Result<Receiver<()>, String> {
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("hiroute-standalone-signals".into())

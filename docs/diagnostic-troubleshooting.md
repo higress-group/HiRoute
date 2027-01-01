@@ -95,6 +95,36 @@ The black-box `RuntimeFixture` retains its private temporary root after an unexp
 
 Export the needed evidence into ignored task artifacts before owner cleanup removes the runner's temporary directory. The fixture contains raw test credentials and request data: keep it private, publish only sanitized conclusions, and retire the stopped fixture after evidence export. Successful fixtures keep their normal automatic cleanup.
 
+## Managed upstream raw capture admission
+
+Read `BundleInstaller::upstream_capture_resources()` for an in-process snapshot.
+A managed Gateway also samples it every 30 seconds and writes a
+`gateway upstream capture admission` line to stderr when either admission counter
+changes. The line contains aggregate counts and byte amounts only. On a quiet
+interval the snapshot is still available without a new log line.
+
+- `admission_slot_dropped` counts capture attempts refused at the 16-slot limit.
+  `admission_byte_dropped` counts attempts refused at the 8 MiB limit with a
+  slot available. When both limits would be exceeded, only the slot counter
+  increments. Add the two counters for total admission refusals. The original
+  model request continues through the upstream path. Each eligible attempt,
+  including a fallback, can contribute one refusal.
+- `active_slots` and `active_reserved_bytes` sample current reservations.
+  `active_peak_slots` and `active_peak_reserved_bytes` are independent
+  process-lifetime high-water marks. Bytes reserve both configured body limits
+  for each attempt. Four attempts at 1 MiB per direction or sixteen at the
+  256 KiB defaults fill the byte budget. These values measure reservations.
+- `queue_dropped` counts completed captures refused by the delivery queue.
+  It covers a later stage than active capture admission.
+
+Admission and queue counters belong to one Gateway instance's queue and span its
+bundle revisions. Each process has its own active budget shared by all Gateway
+instances within that process. When reading multiple instance snapshots from
+one process, use the process gauges once. Track counter deltas per queue across
+replicas and start a new series after queue or process replacement. Active gauges
+and peaks reset with the process. A request pinned to a disabled policy bypasses
+admission. An older in-flight request can still use its pinned enabled policy.
+
 ## Stream decoding failures and private replay
 
 `response_failure` uses closed `reason` and `field` enums. Unknown fields are recorded only as `unknown`, without provider text or tool names. `frame_index` is the SSE frame number visited by the decoder, including the failed frame. `received_bytes` is the cumulative byte count submitted to the decoder. When one read contains several frames, it is an upper bound rather than an exact error-character offset. Correlate the production terminal result by request token and attempt token/index.

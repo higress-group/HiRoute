@@ -39,7 +39,7 @@ impl AgentPlanId {
 pub struct ModelAlias(String);
 
 impl ModelAlias {
-    /// User-selected first-publication alias. Legacy automatic aliases remain read-compatible
+    /// User-selected alias for creation or an explicit rename. Legacy automatic aliases remain read-compatible
     /// through `parse`, but cannot be supplied as a custom allocator namespace.
     pub fn parse_custom(value: impl Into<String>) -> Result<Self, AgentPlanIdentityError> {
         let value = value.into();
@@ -230,6 +230,27 @@ impl AliasRegistryV1 {
         Ok(alias)
     }
 
+    /// Only an explicit content edit can move a live plan to a fresh alias.
+    /// Reserve the old name so a stale caller can never reach a different plan.
+    pub fn rename(
+        &mut self,
+        plan_id: &AgentPlanId,
+        expected: &ModelAlias,
+        next: ModelAlias,
+    ) -> Result<(), AgentPlanIdentityError> {
+        self.validate()?;
+        if self.alias_for(plan_id) != Some(expected) {
+            return Err(AgentPlanIdentityError::UnknownPlan);
+        }
+        ModelAlias::parse_custom(next.as_str())?;
+        if self.tombstones.contains(&next) || self.active.values().any(|alias| alias == &next) {
+            return Err(AgentPlanIdentityError::AliasReused);
+        }
+        self.active.insert(plan_id.clone(), next);
+        self.tombstones.insert(expected.clone());
+        Ok(())
+    }
+
     pub fn retire(&mut self, plan_id: &AgentPlanId) -> Result<ModelAlias, AgentPlanIdentityError> {
         self.validate()?;
         let alias = self
@@ -406,3 +427,6 @@ pub use draft::*;
 mod readable_alias;
 
 mod legacy;
+
+mod reads;
+pub use reads::PlanManagementReadPort;

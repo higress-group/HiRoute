@@ -89,3 +89,10 @@ The exact association-only schema35 layout is upgraded through the normal backed
 three-store pipeline to schema36, adding main's Native policy companion without
 recreating association rows or rewriting journals. Ambiguous/corrupt layouts fail
 closed. The compatibility register owns retirement of this retained input support.
+
+Management without workstation model tools exposes sign-in details, manual callback and
+removal confirmation through the existing bodies, with submission disabled and unknown
+session state. `Subscriptions.tsx` exports `SubscriptionCheckReview` for the sign-in and
+device-scan entries, showing saved model membership when supplied. Saved subscription API
+views expose association fields and model correspondence even when runtime sync status
+is unavailable. A matching model ID in both saved sources describes membership only.

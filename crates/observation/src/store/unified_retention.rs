@@ -110,6 +110,7 @@ impl LocalObservationStore {
         }
         let object_cleanup_pending = db.query_row("SELECT EXISTS(SELECT 1 FROM content_blobs_v2 b WHERE NOT EXISTS(SELECT 1 FROM content_instances_v2 c WHERE c.workspace_id=b.workspace_id AND c.content_blob_digest=b.blob_digest AND c.state='complete'))", [], |r| r.get(0)).map_err(|_|ObservationQueryError::Unavailable)?;
         Ok(SessionDeletionOutcomeV2 {
+            distributed_cleanup: None,
             session,
             managed_native_cleanup_pending: native,
             managed_object_cleanup_pending: objects,

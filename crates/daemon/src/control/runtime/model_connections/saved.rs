@@ -94,118 +94,16 @@ impl LocalControlAdapter {
         source: &ComputeManagementSourceV2,
         candidate: &ComputeCandidateRefV2,
     ) -> Result<NativeModelConnectionDraftV1, ComputeManagementControlError> {
-        let ComputeManagementProvenanceV2::Registered {
-            connection_option_id,
-            ..
-        } = &source.provenance
-        else {
-            return Err(ComputeManagementControlError::Corrupt);
-        };
         let catalog = self
             .current_catalog()
             .ok_or(ComputeManagementControlError::Unavailable)?;
-        let provenance = catalog
-            .compute_catalog_provenance()
-            .map_err(|_| ComputeManagementControlError::Corrupt)?;
-        let registered = RegisteredModelConnectionCheckRequestV1 {
-            inference_model_id: None,
-            models: Vec::new(),
-            connection_option_id: connection_option_id.clone(),
-            display_name: Some(source.display_name.clone()),
-            expected_catalog: ComputeCatalogProvenanceViewV1 {
-                product_release: provenance.product_release,
-                catalog_binding_id: provenance.catalog_binding_id,
-                release_sequence: provenance.release_sequence,
-                connector_registry_digest: provenance.connector_registry_digest,
-                model_data_digest: provenance.model_data_digest,
-                cross_reference_digest: provenance.cross_reference_digest,
-            },
-            candidate_ref: Some(candidate.candidate_ref.clone()),
-            lineage_ref: format!("saved-source/{}", source.source_id),
-            edit_revision: request.edit_revision,
-            check_id: request.check_id.clone(),
-            input_candidate: candidate.clone(),
-            existing_source_id: Some(source.source_id.clone()),
-            expected_source_revision: Some(source.revision),
-        };
-        let mut draft = self
-            .trusted_registered_draft_for_saved_source(&registered, source)
-            .map_err(|error| match error {
-                ComputeManagementControlError::RegisteredSourceMismatch => {
-                    ComputeManagementControlError::SavedSourceMismatch
-                }
-                other => other,
-            })?;
-        let NativeConnectionProvenanceInputV1::Registered {
-            connection_option_id: current_option,
-            ..
-        } = &draft.provenance
-        else {
-            return Err(ComputeManagementControlError::Corrupt);
-        };
-        if current_option != connection_option_id {
-            return Err(ComputeManagementControlError::SavedSourceMismatch);
-        }
-        self.validate_registered_source_identity(source, &draft)
-            .map_err(|error| match error {
-                ComputeManagementControlError::RegisteredSourceMismatch => {
-                    ComputeManagementControlError::SavedSourceMismatch
-                }
-                other => other,
-            })?;
         let preferences = self
             .stores_lock()
             .map_err(|_| ComputeManagementControlError::Unavailable)?
             .control()
             .source_default_preferences(&source.source_id)
             .map_err(map_port)?;
-        let effective = super::defaults::project_source(&catalog, source, &preferences);
-        for saved in &effective.models {
-            if let Some(declared) = draft.models.iter_mut().find(|declared| {
-                declared.upstream_model_id == saved.upstream_model_id
-                    && declared.catalog_configuration_id == saved.catalog_configuration_id
-            }) {
-                declared.capabilities = saved_model(saved)?.capabilities;
-            }
-        }
-        let base_url = draft.base_url.clone();
-        let request_path = draft.request_path_override.clone().unwrap_or_default();
-        for model in &source.models {
-            if model.catalog_configuration_id.is_none()
-                && !draft
-                    .models
-                    .iter()
-                    .any(|declared| declared.upstream_model_id == model.upstream_model_id)
-            {
-                let mut declaration = saved_model(model)?;
-                super::saved_prefill::fill_unknown_registered_model(
-                    &mut declaration,
-                    catalog.model_metadata(),
-                    &base_url,
-                    &request_path,
-                    draft.protocol,
-                );
-                draft.models.push(declaration);
-            }
-        }
-        // Offer current same-product declarations for explicit append. These are not
-        // account inventory or verified inference, and never replace saved members.
-        for declaration in super::saved_prefill::registered_product_candidates(
-            catalog.model_metadata(),
-            &base_url,
-            &request_path,
-            draft.protocol,
-        ) {
-            if !draft
-                .models
-                .iter()
-                .any(|model| model.upstream_model_id == declaration.upstream_model_id)
-            {
-                draft.models.push(declaration);
-            }
-        }
-        draft.trusted_lineage_digest = Some(source.lineage_digest.clone());
-        Ok(draft)
+        saved_registered_draft(request, source, candidate, &catalog, &preferences)
     }
 
     fn resolve_saved_model_credential(
@@ -262,7 +160,119 @@ impl LocalControlAdapter {
     }
 }
 
-fn saved_user_draft(
+pub(in crate::control::runtime) fn saved_registered_draft(
+    request: &SavedModelConnectionCheckRequestV1,
+    source: &ComputeManagementSourceV2,
+    candidate: &ComputeCandidateRefV2,
+    catalog: &hiroute_integrations::TrustedReleaseCatalog,
+    preferences: &hiroute_domain::SourceDefaultPreferencesV1,
+) -> Result<NativeModelConnectionDraftV1, ComputeManagementControlError> {
+    let ComputeManagementProvenanceV2::Registered {
+        connection_option_id,
+        ..
+    } = &source.provenance
+    else {
+        return Err(ComputeManagementControlError::Corrupt);
+    };
+    let provenance = catalog
+        .compute_catalog_provenance()
+        .map_err(|_| ComputeManagementControlError::Corrupt)?;
+    let registered = RegisteredModelConnectionCheckRequestV1 {
+        inference_model_id: None,
+        models: Vec::new(),
+        connection_option_id: connection_option_id.clone(),
+        display_name: Some(source.display_name.clone()),
+        expected_catalog: ComputeCatalogProvenanceViewV1 {
+            product_release: provenance.product_release,
+            catalog_binding_id: provenance.catalog_binding_id,
+            release_sequence: provenance.release_sequence,
+            connector_registry_digest: provenance.connector_registry_digest,
+            model_data_digest: provenance.model_data_digest,
+            cross_reference_digest: provenance.cross_reference_digest,
+        },
+        candidate_ref: Some(candidate.candidate_ref.clone()),
+        lineage_ref: format!("saved-source/{}", source.source_id),
+        edit_revision: request.edit_revision,
+        check_id: request.check_id.clone(),
+        input_candidate: candidate.clone(),
+        existing_source_id: Some(source.source_id.clone()),
+        expected_source_revision: Some(source.revision),
+    };
+    let mut draft = super::registered::registered_draft(catalog, &registered, Some(source))
+        .map_err(|error| match error {
+            ComputeManagementControlError::RegisteredSourceMismatch => {
+                ComputeManagementControlError::SavedSourceMismatch
+            }
+            other => other,
+        })?;
+    let NativeConnectionProvenanceInputV1::Registered {
+        connection_option_id: current_option,
+        ..
+    } = &draft.provenance
+    else {
+        return Err(ComputeManagementControlError::Corrupt);
+    };
+    if current_option != connection_option_id {
+        return Err(ComputeManagementControlError::SavedSourceMismatch);
+    }
+    LocalControlAdapter::validate_registered_source_identity(source, &draft).map_err(|error| {
+        match error {
+            ComputeManagementControlError::RegisteredSourceMismatch => {
+                ComputeManagementControlError::SavedSourceMismatch
+            }
+            other => other,
+        }
+    })?;
+    let effective = super::defaults::project_source(catalog, source, preferences);
+    for saved in &effective.models {
+        if let Some(declared) = draft.models.iter_mut().find(|declared| {
+            declared.upstream_model_id == saved.upstream_model_id
+                && declared.catalog_configuration_id == saved.catalog_configuration_id
+        }) {
+            declared.capabilities = saved_model(saved)?.capabilities;
+        }
+    }
+    let base_url = draft.base_url.clone();
+    let request_path = draft.request_path_override.clone().unwrap_or_default();
+    for model in &source.models {
+        if model.catalog_configuration_id.is_none()
+            && !draft
+                .models
+                .iter()
+                .any(|declared| declared.upstream_model_id == model.upstream_model_id)
+        {
+            let mut declaration = saved_model(model)?;
+            super::saved_prefill::fill_unknown_registered_model(
+                &mut declaration,
+                catalog.model_metadata(),
+                &base_url,
+                &request_path,
+                draft.protocol,
+            );
+            draft.models.push(declaration);
+        }
+    }
+    // Offer current same-product declarations for explicit append. These are not
+    // account inventory or verified inference, and never replace saved members.
+    for declaration in super::saved_prefill::registered_product_candidates(
+        catalog.model_metadata(),
+        &base_url,
+        &request_path,
+        draft.protocol,
+    ) {
+        if !draft
+            .models
+            .iter()
+            .any(|model| model.upstream_model_id == declaration.upstream_model_id)
+        {
+            draft.models.push(declaration);
+        }
+    }
+    draft.trusted_lineage_digest = Some(source.lineage_digest.clone());
+    Ok(draft)
+}
+
+pub(in crate::control::runtime) fn saved_user_draft(
     request: &SavedModelConnectionCheckRequestV1,
     source: &ComputeManagementSourceV2,
     catalog: Option<&hiroute_integrations::TrustedReleaseCatalog>,
@@ -398,6 +408,8 @@ mod tests {
         ModelDirectoryHttpResponseV1, ModelDirectoryTransportErrorV1, ModelDirectoryTransportV1,
         NormalizedModelConnectionTargetV1, normalize_model_connection_target,
     };
+
+    mod native_draft;
 
     const TEST_NAME: &str = "control::runtime::model_connections::saved::tests::registered_source_recheck_reconstructs_current_identity_after_restart";
 
@@ -1172,46 +1184,7 @@ mod tests {
         source.native_recheck.as_mut().unwrap().inventory_path = Some("/api/v2/models".into());
         source.validate().unwrap();
         let connection = rusqlite::Connection::open(storage.join("live/control.db")).unwrap();
-        let owner = "op_50505050505050505050505050505050";
-        let owner_digest = CanonicalDigest::of_bytes(b"descriptor-mismatch-owner");
-        // This synthetic terminal owner has no outstanding recovery/finalization work.
-        // It is deliberately not an executable operation journal.
-        connection
-            .execute(
-                "INSERT INTO operations(
-                    operation_id,workspace_id,principal,operation_kind,idempotency_key,
-                    request_digest,accepted_change_digest,state,generation,operation_json,
-                    created_at,updated_at,finalization_pending
-                 ) VALUES (?1,?2,'desktop','fixture.management','descriptor-mismatch',
-                           ?3,?3,'succeeded',0,'{}',0,0,0)",
-                rusqlite::params![
-                    owner,
-                    WorkspaceId::default().as_str(),
-                    owner_digest.as_str()
-                ],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO compute_management_sources(
-                    workspace_id,source_id,lineage_digest,revision,source_json,
-                    owner_operation_id,updated_at
-                 ) VALUES (?1,?2,?3,?4,?5,?6,unixepoch())",
-                rusqlite::params![
-                    WorkspaceId::default().as_str(),
-                    source.source_id,
-                    source.lineage_digest.as_str(),
-                    source.revision,
-                    serde_json::to_string(&source).unwrap(),
-                    owner,
-                ],
-            )
-            .unwrap();
-        let network = hiroute_domain::NativeSourceNetworkRecordV1::initial(&source).unwrap();
-        connection.execute(
-            "INSERT INTO native_source_network(workspace_id,source_id,record_json,owner_operation_id) VALUES (?1,?2,?3,?4)",
-            rusqlite::params![WorkspaceId::DEFAULT, source.source_id, serde_json::to_string(&network).unwrap(), owner],
-        ).unwrap();
+        persist_saved_source(&connection, &source);
 
         let request = SavedModelConnectionCheckRequestV1 {
             source_id: source.source_id.clone(),
@@ -1294,6 +1267,50 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
+
+    fn persist_saved_source(connection: &rusqlite::Connection, source: &ComputeManagementSourceV2) {
+        let owner = "op_50505050505050505050505050505050";
+        let owner_digest = CanonicalDigest::of_bytes(b"descriptor-mismatch-owner");
+        // This synthetic terminal owner has no outstanding recovery/finalization work.
+        // It is deliberately not an executable operation journal.
+        connection
+            .execute(
+                "INSERT INTO operations(
+                    operation_id,workspace_id,principal,operation_kind,idempotency_key,
+                    request_digest,accepted_change_digest,state,generation,operation_json,
+                    created_at,updated_at,finalization_pending
+                 ) VALUES (?1,?2,'desktop','fixture.management','descriptor-mismatch',
+                           ?3,?3,'succeeded',0,'{}',0,0,0)",
+                rusqlite::params![
+                    owner,
+                    WorkspaceId::default().as_str(),
+                    owner_digest.as_str()
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO compute_management_sources(
+                    workspace_id,source_id,lineage_digest,revision,source_json,
+                    owner_operation_id,updated_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,unixepoch())",
+                rusqlite::params![
+                    WorkspaceId::default().as_str(),
+                    source.source_id,
+                    source.lineage_digest.as_str(),
+                    source.revision,
+                    serde_json::to_string(source).unwrap(),
+                    owner,
+                ],
+            )
+            .unwrap();
+        let network = hiroute_domain::NativeSourceNetworkRecordV1::initial(source).unwrap();
+        connection.execute(
+            "INSERT INTO native_source_network(workspace_id,source_id,record_json,owner_operation_id) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![WorkspaceId::DEFAULT, source.source_id, serde_json::to_string(&network).unwrap(), owner],
+        ).unwrap();
+    }
+
     #[test]
     fn saved_embedded_fact_changes_do_not_block_rename_or_removing_another_member() {
         use hiroute_application_api::*;

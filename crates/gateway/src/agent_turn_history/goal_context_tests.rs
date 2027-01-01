@@ -125,6 +125,7 @@ fn goal_context_handoff_keeps_the_delivered_tool_turn_and_frozen_decision() {
                 AgentTurnStatus::Completed,
                 vec![execution("model", "profile", "regular", "first")],
                 RequestCompletion {
+                    downstream_delivered: true,
                     terminal: false,
                     tool_batch: handoff.delivered_batch(),
                 },

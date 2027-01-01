@@ -1,0 +1,222 @@
+[
+  {
+    "pricing": {
+      "usage_semantics": {
+        "frame_kind": "cumulative",
+        "input": "includes_exclusive_cache",
+        "output": "includes_reasoning",
+        "cache_buckets_exclusive": true
+      },
+      "schema_version": "hiroute.observation.execution-pricing/v1",
+      "request_generation": {
+        "id": "price/a9fbee1593933a99a4cd30c3a5e7b2107842a9174bb89ade086ab79cfd38c572",
+        "digest": "sha256:a9fbee1593933a99a4cd30c3a5e7b2107842a9174bb89ade086ab79cfd38c572",
+        "configuration_revision": 1,
+        "catalog_refs": [
+          {
+            "id": "price-fallback",
+            "revision": 1,
+            "digest": "sha256:edfb8c112809a3ae181b21da89ea21b7a240639167adb1e70baa5a126ff136f1"
+          },
+          {
+            "id": "price-primary",
+            "revision": 1,
+            "digest": "sha256:579190f423e1471978ba4494f408713689af99b239b4f3542f55688b6870f7bc"
+          }
+        ]
+      },
+      "captured_at_ms": 1796255089335,
+      "attempt_execution_at_ms": 1796255089343,
+      "quote": {
+        "generation_ref": {
+          "id": "price/a9fbee1593933a99a4cd30c3a5e7b2107842a9174bb89ade086ab79cfd38c572",
+          "digest": "sha256:a9fbee1593933a99a4cd30c3a5e7b2107842a9174bb89ade086ab79cfd38c572",
+          "configuration_revision": 1,
+          "catalog_refs": [
+            {
+              "id": "price-fallback",
+              "revision": 1,
+              "digest": "sha256:edfb8c112809a3ae181b21da89ea21b7a240639167adb1e70baa5a126ff136f1"
+            },
+            {
+              "id": "price-primary",
+              "revision": 1,
+              "digest": "sha256:579190f423e1471978ba4494f408713689af99b239b4f3542f55688b6870f7bc"
+            }
+          ]
+        },
+        "exact_target": {
+          "workspace_id": "personal/default",
+          "source_id": "source-primary",
+          "source_identity_digest": "sha256:9f1d84550ee39736983f4d1e7162dfbc42e5129be8903dc973624ba3db17fe80",
+          "model_identity": {
+            "kind": "catalog_model",
+            "id": "model-primary"
+          },
+          "currency": "USD",
+          "valuation_kind": "usage_estimate"
+        },
+        "actual_source_ref": "source-primary",
+        "actual_offer_ref": "offer-primary-v1",
+        "reference_model_offer_ref": null,
+        "valuation_kind": "usage_estimate",
+        "currency": "USD",
+        "unit": "micros_per_million_tokens",
+        "rates": {
+          "input_uncached": {
+            "state": "known",
+            "micros_per_million_tokens": 1000000
+          },
+          "output": {
+            "state": "known",
+            "micros_per_million_tokens": 2000000
+          },
+          "cache_read": {
+            "state": "unknown",
+            "reason": "cache_rate_not_collected"
+          },
+          "cache_write": {
+            "state": "unknown",
+            "reason": "cache_rate_not_collected"
+          }
+        },
+        "origin": "catalog",
+        "applied_override_refs": [],
+        "selected_rule_refs": [
+          {
+            "id": "price-primary",
+            "revision": 1,
+            "digest": "sha256:579190f423e1471978ba4494f408713689af99b239b4f3542f55688b6870f7bc"
+          }
+        ],
+        "attempt_execution_at": 1796255089,
+        "applied_schedule": null,
+        "billing_context": {
+          "kind": "standard_tokens"
+        },
+        "unknown_reasons": [
+          "cache_rate_not_collected"
+        ],
+        "quote_digest": "sha256:462bc2243002e118003259cd0521c3eb24672b4add5e852c8e403c40efc2f3ce"
+      },
+      "reference_quote": null,
+      "unknown_reason": "cache_rate_not_collected"
+    },
+    "schema_version": "hiroute.observation.execution-fact-envelope/v3",
+    "schema_digest": "sha256:7720d9b1e658f2f9fc27943695f8ed5210121d1bcdbc01b3746b466380f6fbd0",
+    "channel": "execution_fact",
+    "producer": {
+      "component": "gateway-execution",
+      "revision": "hiroute-gateway-observation/1",
+      "producer_id": "usage-producer",
+      "producer_epoch": "usage-producer-a",
+      "stream_id": "execution-stream"
+    },
+    "sequence": 1,
+    "event_id": "usage-event-1",
+    "correlation": {
+      "workspace_id": "personal/default",
+      "conversation_id": "observation-session-4861f69c01bbb6dbb87ae01962eb790de8cd2df17c8ba504458413cff04cfcfb",
+      "session_scope": "conversation",
+      "correlation_provenance": "gateway_generated",
+      "turn_id": "turn-d9191726edbae4474b31b23346db14b707ee52dc280ecc1dda2a699ea7a7b1a1",
+      "request_id": "usage-request"
+    },
+    "attempt_id": "attempt-346e5d105381b4621dd4b26b0c1852d4faf4c8e6a011ecbe3ee72e91a58cb40e",
+    "authority_id": "enterprise-test-authority",
+    "authority_epoch": 1,
+    "served_model_id": "enterprise-smoke",
+    "selector_source": "trusted_model_alias",
+    "agent_plan_id": "legacy/enterprise-smoke",
+    "route": {
+      "kind": "plan",
+      "revision": 1,
+      "semantic_digest": "sha256:00ada5513ef48bdeb6af38426f8cae1633f0794e9449c6a96c6271f31a79a8fd"
+    },
+    "gateway_publication_revision": "1",
+    "gateway_publication_digest": "sha256:30e497396dc2b67c437f95b2cce1b6ad8ed0fe1abe654ac78df637c2d92ba1db",
+    "grant_id": "enterprise-grant-v1",
+    "grant_generation": 1,
+    "ingress_protocol": "responses",
+    "occurred_at_unix_nanos": 1796255089344065000,
+    "fact": {
+      "kind": "attempt_started",
+      "ordinal": 1,
+      "candidate_id": "binding-primary",
+      "stable_binding_id": "binding-primary",
+      "profile_digest": "sha256:78725455e86a97b7fb23cd7fb96d19e4a3a7f2d1c8fe170add682eb2a877d6cb",
+      "credential_ref": "credential/primary-a",
+      "key_id": "key-primary-a",
+      "provider_name": "fixture-provider-fixture-responses-connector",
+      "request_model": "primary-v1",
+      "upstream_protocol": "responses",
+      "model_configuration_id": "model-primary",
+      "adapter_revision": "builtin-protocol-adapter/v1",
+      "start_reason": "initial_candidate",
+      "previous_attempt_id": null
+    },
+    "loss_watermark": null,
+    "completeness_delta": null
+  },
+  {
+    "schema_version": "hiroute.observation.execution-fact-envelope/v3",
+    "schema_digest": "sha256:7720d9b1e658f2f9fc27943695f8ed5210121d1bcdbc01b3746b466380f6fbd0",
+    "channel": "execution_fact",
+    "producer": {
+      "component": "gateway-execution",
+      "revision": "hiroute-gateway-observation/1",
+      "producer_id": "usage-producer",
+      "producer_epoch": "usage-producer-a",
+      "stream_id": "execution-stream"
+    },
+    "sequence": 2,
+    "event_id": "usage-event-2",
+    "correlation": {
+      "workspace_id": "personal/default",
+      "conversation_id": "observation-session-4861f69c01bbb6dbb87ae01962eb790de8cd2df17c8ba504458413cff04cfcfb",
+      "session_scope": "conversation",
+      "correlation_provenance": "gateway_generated",
+      "turn_id": "turn-d9191726edbae4474b31b23346db14b707ee52dc280ecc1dda2a699ea7a7b1a1",
+      "request_id": "usage-request"
+    },
+    "attempt_id": "attempt-346e5d105381b4621dd4b26b0c1852d4faf4c8e6a011ecbe3ee72e91a58cb40e",
+    "authority_id": "enterprise-test-authority",
+    "authority_epoch": 1,
+    "served_model_id": "enterprise-smoke",
+    "selector_source": "trusted_model_alias",
+    "agent_plan_id": "legacy/enterprise-smoke",
+    "route": {
+      "kind": "plan",
+      "revision": 1,
+      "semantic_digest": "sha256:00ada5513ef48bdeb6af38426f8cae1633f0794e9449c6a96c6271f31a79a8fd"
+    },
+    "gateway_publication_revision": "1",
+    "gateway_publication_digest": "sha256:30e497396dc2b67c437f95b2cce1b6ad8ed0fe1abe654ac78df637c2d92ba1db",
+    "grant_id": "enterprise-grant-v1",
+    "grant_generation": 1,
+    "ingress_protocol": "responses",
+    "occurred_at_unix_nanos": 1796255089482769000,
+    "fact": {
+      "kind": "usage_and_cache",
+      "ordinal": 1,
+      "source": "provider_completion",
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "billable_tokens": null,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "reasoning_tokens": 0,
+      "input_provenance": "reported",
+      "output_provenance": "reported",
+      "billable_provenance": "unknown",
+      "cache_read_provenance": "reported",
+      "cache_write_provenance": "reported",
+      "reasoning_provenance": "reported",
+      "effective_cost_micros": null,
+      "cost_class": "paid",
+      "cache_status": "confirmed_usage"
+    },
+    "loss_watermark": null,
+    "completeness_delta": null
+  }
+]

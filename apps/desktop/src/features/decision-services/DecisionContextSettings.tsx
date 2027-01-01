@@ -8,8 +8,9 @@ import { contextDraft, contextErrors, contextPolicy, contextSignature, typesafeD
 export type ContextPreview = { signature: string; state: 'loading' | 'invalid' | 'error' }
   | { signature: string; state: 'ready'; resolved: ResolvedDecisionContext };
 
-export function DecisionContextSettings({ bundle, view, language, refreshKey, onChange, onPreview }: {
+export function DecisionContextSettings({ bundle, view, language, refreshKey, onChange, onPreview, previewSupported = true, showUnknown = false }: {
   bundle: DecisionBundle; view: DecisionServiceView | null; language: 'zh' | 'en'; refreshKey: number;
+  previewSupported?: boolean; showUnknown?: boolean;
   onChange(context: DecisionContextDraft): void; onPreview(preview: ContextPreview): void;
 }) {
   const zh = language === 'zh', t = (cn: string, en: string) => zh ? cn : en;
@@ -25,7 +26,7 @@ export function DecisionContextSettings({ bundle, view, language, refreshKey, on
   useEffect(() => {
     let active = true;
     function update(value: ContextPreview) { if (active) { setPreview(value); callback.current(value); } }
-    if (!policy || !bundle.model.trim() || !bundle.endpoint.trim() || !bundle.wire_protocol) {
+    if (!previewSupported || !policy || !bundle.model.trim() || !bundle.endpoint.trim() || !bundle.wire_protocol) {
       update({ signature, state: 'invalid' }); return;
     }
     update({ signature, state: 'loading' });
@@ -36,7 +37,7 @@ export function DecisionContextSettings({ bundle, view, language, refreshKey, on
         .catch(() => update({ signature, state: 'error' }));
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [signature, retry, refreshKey]);
+  }, [signature, retry, refreshKey, previewSupported]);
   const current = preview.signature === signature && preview.state === 'ready' ? preview.resolved : null;
   const source = (value: ResolvedDecisionContext['request_source']) => value === 'user' ? t('自定义', 'Custom')
     : value === 'fallback' ? t('未知窗口 · 保守默认', 'Unknown window · conservative default') : t('模型元信息', 'Model metadata');
@@ -67,8 +68,9 @@ export function DecisionContextSettings({ bundle, view, language, refreshKey, on
           <div><dt>{t('每个问题上限', 'Per-question limit')}</dt><dd>{current.per_question_window_tokens.toLocaleString()} <small>{source(current.per_question_source)}</small></dd></div></dl>
         {(current.request_source === 'metadata' || current.per_question_source === 'metadata') && current.metadata?.basis === 'maintainer_policy' && <span className="field-help decision-context-basis">{t('自动窗口采用已维护的产品策略值。', 'Automatic limits use a maintained product policy value.')}</span>}
         {(current.request_source === 'metadata' || current.per_question_source === 'metadata') && current.metadata?.basis === 'inferred' && <span className="field-help decision-context-basis">{t('元信息窗口采用有来源记录的折算值。', 'Metadata limits use a source-backed normalization.')}</span>}
-      </> : <span className="field-help">{preview.state === 'error' ? t('窗口暂时无法解析，请重试后保存。', 'The window could not be resolved. Retry before saving.')
-        : preview.state === 'invalid' ? t('填写有效的模型、地址和窗口后显示解析结果。', 'Enter a valid model, URL and window to see the resolved limits.') : t('正在解析窗口…', 'Resolving window…')}</span>}
+      </> : <>{showUnknown && <dl className="decision-context-summary"><div><dt>{t('有效总窗口', 'Effective request window')}</dt><dd>{t('未知', 'Unknown')}</dd></div><div><dt>{t('每个问题上限', 'Per-question limit')}</dt><dd>{t('未知', 'Unknown')}</dd></div></dl>}<span className="field-help">{!previewSupported ? t('选择 API 接入后可解析窗口。', 'Select an API connection to resolve the limits.')
+        : preview.state === 'error' ? t('窗口暂时无法解析，请重试后保存。', 'The window could not be resolved. Retry before saving.')
+        : preview.state === 'invalid' ? t('填写有效的模型、地址和窗口后显示解析结果。', 'Enter a valid model, URL and window to see the resolved limits.') : t('正在解析窗口…', 'Resolving window…')}</span></>}
       <button className="btn btn-quiet" type="button" disabled={preview.state === 'loading' || preview.state === 'invalid'} onClick={() => setRetry(value => value + 1)}>{t('刷新窗口', 'Refresh window')}</button>
     </div>}
     <p className="field-help">{t('保留当前输入和决策问题，剩余空间用于历史。窗口按保守估算分配，不代表精确 token 用量。', 'Current input and decision questions take priority; history uses the remaining space. Limits use a conservative estimate, not an exact token count.')}</p>

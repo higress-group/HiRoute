@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useSyncExternalStore } from 'react';
 import { HiRouteMark, UiIcon, type Language } from '../../ui';
 import type { HomeNavigationItem } from './types';
@@ -23,8 +24,11 @@ export function HomeNavigation({
   onRetryService,
   onNavigate,
   onOpenSettings,
+  onSignOut,
   onOpenUpdates,
   routingAttention = false,
+  headerSlot,
+  afterNavSlot,
 }: {
   language: Language;
   items: HomeNavigationItem[];
@@ -35,14 +39,18 @@ export function HomeNavigation({
   serviceCheckFailed?: boolean;
   onRetryService?: () => void;
   routingAttention?: boolean;
+  headerSlot?: ReactNode;
+  afterNavSlot?: ReactNode;
   onNavigate: (id: string) => void;
   onOpenSettings?: () => void;
+  onSignOut?: () => void;
   onOpenUpdates?: () => void;
 }) {
   const serviceTitle = providedServiceTitle ?? (serviceReady
     ? language === 'zh' ? '服务正常' : 'Service ready'
     : language === 'zh' ? '服务状态' : 'Service status');
   const settings = language === 'zh' ? '设置' : 'Settings';
+  const signOut = language === 'zh' ? '退出控制台' : 'Sign out';
   const updateLabel = language === 'zh' ? '有新版本' : 'New version available';
   const compactSidebar = useSyncExternalStore(subscribeToSidebarLayout, isCompactSidebar);
   const compactUpdate = compactSidebar && Boolean(onOpenUpdates);
@@ -55,6 +63,7 @@ export function HomeNavigation({
         <HiRouteMark />
         <div className="brand-copy"><strong>HiRoute</strong><span>Agent routing</span></div>
       </div>
+      {headerSlot}
       <nav className="nav" aria-label={language === 'zh' ? '主导航' : 'Main navigation'}>
         {items.map(item => (
           <button
@@ -68,10 +77,12 @@ export function HomeNavigation({
           >
             <UiIcon name={item.icon} />
             <span>{item.label}</span>
+            {item.badge !== undefined && <span className="nav-item-badge">{item.badge}</span>}
             {item.id === 'routing' && routingAttention && <i className="status-dot warn trust-attention-dot" role="img" aria-label={language === 'zh' ? '有可选路由建议' : 'Optional routing suggestions'} />}
           </button>
         ))}
       </nav>
+      {afterNavSlot}
       <div className="sidebar-spacer" />
       <div className="sidebar-foot">
         {(serviceLabel || onOpenUpdates) && <div className="sidebar-health">
@@ -97,6 +108,16 @@ export function HomeNavigation({
           <UiIcon name="settings" />
           <span>{settings}</span>
           {compactUpdate && <i className="sidebar-update-dot" aria-hidden="true" />}
+        </button>}
+        {onSignOut && <button
+          className="nav-item sidebar-sign-out"
+          type="button"
+          aria-label={signOut}
+          title={signOut}
+          onClick={onSignOut}
+        >
+          <UiIcon name="signOut" />
+          <span>{signOut}</span>
         </button>}
       </div>
     </aside>

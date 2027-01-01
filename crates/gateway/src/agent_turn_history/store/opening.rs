@@ -27,6 +27,9 @@ pub(super) fn request_prefix(
     checkpoint: &TranscriptCheckpoint,
     analyzed: &AnalyzedRequest,
 ) -> RequestPrefix {
+    if checkpoint.fingerprint_stamp != analyzed.fingerprint_mode.stamp() {
+        return RequestPrefix::Unavailable;
+    }
     if analyzed.message_count < checkpoint.message_count {
         return RequestPrefix::Shortened;
     }

@@ -86,7 +86,7 @@
               "gateway_publication_revision": {"type": "string"},
               "gateway_publication_digest": {"type": "string"}, "grant_id": {"type": "string"},
               "grant_generation": {"type": "integer"}, "ingress_protocol": {"const": "responses"},
-              "occurred_at_unix_nanos": {"type": "integer", "minimum": 0}, "fact": {"type": "object", "minProperties": 2},
+              "occurred_at_unix_nanos": {"type": "integer", "minimum": 0}, "fact": {"type": "object", "minProperties": 2, "not": {"required": ["content_capture_enabled"]}},
               "loss_watermark": {"const": null}, "completeness_delta": {"anyOf": [{"type": "null"}, {"type": "string"}]}
             }
           }

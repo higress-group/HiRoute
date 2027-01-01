@@ -18,6 +18,7 @@ pub(super) fn ordered_facts(
     let mut route_seen = false;
     let mut input_selection_seen = false;
     let mut candidates: BTreeMap<String, &CandidateDecisionFactV1> = BTreeMap::new();
+    let mut candidate_groups = BTreeSet::new();
     let mut attempts = BTreeMap::new();
     let mut finished_attempts = BTreeMap::new();
     let mut value_seen = false;
@@ -56,12 +57,18 @@ pub(super) fn ordered_facts(
                 route_seen = true;
             }
             ExecutionFactV1::CandidateDecision(candidate) => {
-                if candidates
-                    .insert(candidate.candidate_id.clone(), candidate.as_ref())
-                    .is_some()
+                // A binding can be evaluated in several routing groups, including
+                // a later exclusion after the first group selected it.
+                if !candidate_groups.insert((&candidate.candidate_id, &candidate.group_id))
+                    || candidates
+                        .get(&candidate.candidate_id)
+                        .is_some_and(|previous| {
+                            !same_candidate_execution_target(previous, candidate)
+                        })
                 {
                     return Err(FactProjectionError::ImmutableConflict);
                 }
+                candidates.insert(candidate.candidate_id.clone(), candidate.as_ref());
             }
             ExecutionFactV1::CredentialLease { .. }
             | ExecutionFactV1::RuntimeState { .. }
@@ -209,6 +216,31 @@ pub(super) fn ordered_facts(
         }
     }
     Ok(())
+}
+
+// These fields identify the binding and the protocol_profile used by the
+// Gateway emitter; group eligibility, ranking and price evaluations may differ.
+fn same_candidate_execution_target(
+    previous: &CandidateDecisionFactV1,
+    candidate: &CandidateDecisionFactV1,
+) -> bool {
+    previous.stable_binding_id == candidate.stable_binding_id
+        && previous.profile_digest == candidate.profile_digest
+        && previous.ingress_protocol == candidate.ingress_protocol
+        && previous.upstream_protocol == candidate.upstream_protocol
+        && previous.path_id == candidate.path_id
+        && previous.provider_id == candidate.provider_id
+        && previous.endpoint_id == candidate.endpoint_id
+        && previous.entitlement_id == candidate.entitlement_id
+        && previous.connector_id == candidate.connector_id
+        && previous.connector_revision == candidate.connector_revision
+        && previous.capability_id == candidate.capability_id
+        && previous.capability_revision == candidate.capability_revision
+        && previous.model_configuration_id == candidate.model_configuration_id
+        && previous.native_model == candidate.native_model
+        && previous.adapter_revision == candidate.adapter_revision
+        && previous.serializer_revision == candidate.serializer_revision
+        && previous.decoder_revision == candidate.decoder_revision
 }
 
 fn was_transport_accepted(outcome: AttemptOutcomeV1) -> bool {

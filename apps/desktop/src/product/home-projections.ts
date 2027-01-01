@@ -91,17 +91,20 @@ export type ObservationValueSummary = {
 };
 
 export function projectHomeService(snapshot: DesktopSnapshot): HomeService {
+  const management = snapshot.service.daemon_role === 'management';
   const gateway = {
     ready: 'ready',
     empty: 'empty',
     no_new_calls: 'no_new_calls',
     unavailable: 'unavailable',
-    not_composed: 'unknown',
   }[snapshot.service.gateway] as HomeService['gateway'] | undefined;
   return {
+    ...(management ? { management: true as const } : {}),
     daemon: snapshot.trusted_authority ? 'running' : 'read_only',
     nativeConnectionLost: snapshot.native_connection === 'recovery_required' || snapshot.native_connection === 'restart_required',
-    gateway: gateway ?? 'unknown',
+    gateway: management
+      ? snapshot.service.gateway === 'not_composed' ? 'not_composed' : 'unknown'
+      : gateway ?? 'unknown',
     recoveryReady: snapshot.service.recovery_ready,
   };
 }

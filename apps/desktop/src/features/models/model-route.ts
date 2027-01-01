@@ -13,11 +13,11 @@ export function matchingModelRoutes(modelId: string, plans: Plan[]) {
     && (plan.model_alias === modelId || plan.desired.display_name === modelId));
 }
 
-export function matchingModelSources(snapshot: ManagementSnapshot, model: ManagedModel) {
+export function matchingModelSources(snapshot: ManagementSnapshot, model: ManagedModel, includeUnavailable = false) {
   const seen = new Set([model.binding_id]);
   return snapshot.sources.flatMap(source => source.models.flatMap(member => {
     if (member.upstream_model_id !== model.upstream_model_id || seen.has(member.binding_id)
-      || source.state !== 'ready' || member.presentation?.availability !== 'available') return [];
+      || (!includeUnavailable && (source.state !== 'ready' || member.presentation?.availability !== 'available'))) return [];
     seen.add(member.binding_id);
     return [{ source, model: member }];
   }));

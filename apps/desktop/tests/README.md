@@ -35,7 +35,11 @@ same required product scenarios through the browser host seam. `--console-only`
 checks the production login/session pages with synthetic HTTP, Bearer/context
 headers, plaintext warnings and host capabilities, and captures zh/en light/dark
 at 1200×813 and 755×600. These component scenarios do not establish real daemon,
-native authorization or installation acceptance.
+native authorization or installation acceptance. The Console session cases
+also hold server revocation open while signing out, check that background polls
+stop, and sign in again before releasing the old revocation response.
+`console-session.test.mjs` checks that delayed reads and credential exchanges from
+a previous session cannot return data or expire the current session.
 
 `--shell-host-only` adds the actual Windows startup HTML/styles and production
 shell settings/update states, host-only command routing and credential-free
@@ -124,6 +128,8 @@ The shared editor also serves subscription/API setup; IPC remains synthetic here
 | Reuse a connected model and complete trial setup | `readiness.binding-and-primary-reasoning`, `picker.exact-source-no-discovery`, `picker.append-to-exact-saved-api`, `picker.append-to-exact-saved-subscription`, `save.user-declared-binding`, `save.lost-reply-recovers-original-operation`, `trust.initial-presets-exact-review-back` and `trust.publish-and-reopen-exact-values` in [setup scenarios](v3/visual/trial-setup-followup-active.mjs), selected by `new-model-trial.mjs <evidence-directory> --setup-followup`; [readiness predicates](trial-readiness.test.mjs) and [name conformance](plan-display-name.test.mjs) | Production components and styles use synthetic save receipts and a combined source/options capture. `capture.retry-at-most-once` and `capture.descriptive-catalog-does-not-grant-binding` cover bounded retries and catalog admission independent of recommendations; review repair cases cover guarded replacement, retained recovery, read-only retained API selection, independent recommendation retry and exact name/editor values. Explicit saved-model selection, registered/custom check paths, changed or cancelled reads, retries, keyboard focus and preserved exact trust are exercised without provider calls; native authorization, ordinary Release acceptance and real inference remain separate. |
 | Explain built-in protection and custom extension trials | `protection.native-three-outcomes.*`, `protection.custom-observation-only.*`, `division.custom-no-eligible-group.*` in [trial scenarios](v3/visual/new-model-trial-active.mjs); [copy tests](protection-copy.test.mjs) | Both languages, themes and supported window sizes retain the three built-in applicability outcomes and distinguish release from the difficulty-based group. `desktop.routing.native-default` compares displayed and saved default instructions across locales. Custom quick start preserves parked judgment, shows no built-in level or rubric, and explains optional observational scores. A branchless custom trust report still permits manual division of eligible published groups; no eligible groups means no entry. Opening the derived draft does not save, publish or change mappings. Other trust/replay scenarios explicitly select a built-in fixture. Browser IPC remains synthetic. |
 | Keep selected sessions and delayed excerpts current | [Live session refresh scenarios](v3/visual/session-live-refresh-active.mjs) | Narrow summary refresh preserves list pages, selection and scroll. Visible unresolved excerpts retry independently of timeline digests; hidden/inactive views pause. Production-shaped empty catalogs after cleanup, late responses, externally deleted/expired summaries, reopening and new-request revival preserve current body visibility. |
+| Inspect the upstream capture for the highlighted request | [Session window scenarios](v3/browser/session-window-scenarios.mjs) | The owner view follows the latest visible turn and explicit selection across delayed and paged reads. A failed attempt page retries without losing earlier attempts. JSON preserves numeric literals and duplicate keys, SSE shows framed and unfinished events, and the binary download Blob preserves retained bytes. The fixture supplies synthetic IPC and leaves owner authorization and native download behavior to the integrated product check. |
+| Shorten capture retention while an upstream body is open | [Capture storage runner](v3/visual/capture-storage-active.mjs), [two-tab scenario](v3/visual/capture-retention-scenario.mjs) | A confirmed seven-to-one-day save withdraws a two-day-old preview, text selection, download action and old cursor. Returning to the tab rechecks the read and still-authorized recent bytes can be downloaded. The test uses real browser tabs and synthetic service replies. |
 | Read exact turn ranges and recover live timeline reads | [Timeline presentation scenarios](v3/visual/timeline-presentation-active.mjs) | Assessment Agent-turn IDs resolve to display coordinates across producer epochs; unavailable or ambiguous identities remain explicit. Transient reads preserve the last view and recover with bounded backoff; real capacity failures require Retry. An extension's selected group and reason survive timeout recovery and a full refresh when a late low score arrives, without a built-in floor or protection claim. Fixed labels occlude moving cards without hiding keyboard focus. |
 
 Decision editor captures also exercise the 840×975 intermediate window in both
@@ -396,3 +402,14 @@ failed saves, validation before submission and exactly one Save. These are
 production-style browser checks with controlled IPC; the daemon
 `api_reasoning_survives_normal_v3_save_reopen_and_preserves_manual_values` case
 owns actual source-default save/reopen and publication-option effects.
+
+
+The management cluster scenario `desktop.interactions.cluster-workspaces` covers
+creating a gateway, issuing join credentials that stay valid until disabled,
+copying the one-time secret and clearing it when the dialog closes. It checks
+that credential disablement leaves registered nodes active, node revocation is
+scoped to the selected gateway, failures can be retried, and archived gateways
+expose read-only registration history. It preserves gateway drill-down and
+return navigation, old and new node identifiers, and the wide overview geometry.
+The host boundary is synthetic. Actual registration, mTLS, revocation of existing
+connections and accounting isolation require backend and deployed scenarios.

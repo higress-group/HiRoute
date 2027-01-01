@@ -34,7 +34,7 @@ use hiroute_integrations::{
 use super::LocalControlAdapter;
 
 mod discovered;
-mod error;
+pub(in crate::control::runtime) mod error;
 mod feed_admission;
 mod hermes_points;
 mod key_budgets;
@@ -46,8 +46,8 @@ mod pi_discovered;
 pub(in crate::control::runtime) mod point_catalog;
 mod points;
 mod presentation;
-mod registered;
-mod saved;
+pub(in crate::control::runtime) mod registered;
+pub(in crate::control::runtime) mod saved;
 mod saved_prefill;
 
 #[cfg(test)]
@@ -721,7 +721,7 @@ fn current_unix_ms() -> Result<i64, ComputeManagementControlError> {
     i64::try_from(millis).map_err(|_| ComputeManagementControlError::Unavailable)
 }
 
-fn trusted_draft(
+pub(in crate::control::runtime) fn trusted_draft(
     draft: hiroute_application_api::NativeUserModelConnectionDraftV1,
     catalog: Option<&TrustedReleaseCatalog>,
 ) -> Result<NativeModelConnectionDraftV1, ComputeManagementControlError> {
@@ -874,7 +874,9 @@ fn fact<T>(
     }
 }
 
-fn map_planning(error: ComputeManagementPlanningErrorV2) -> ComputeManagementControlError {
+pub(in crate::control::runtime) fn map_planning(
+    error: ComputeManagementPlanningErrorV2,
+) -> ComputeManagementControlError {
     match error {
         ComputeManagementPlanningErrorV2::InvalidChange
         | ComputeManagementPlanningErrorV2::InvalidCandidate
@@ -915,7 +917,7 @@ fn map_subscription_preparation(
     }
 }
 
-fn map_port(error: PortError) -> ComputeManagementControlError {
+pub(in crate::control::runtime) fn map_port(error: PortError) -> ComputeManagementControlError {
     match error.code {
         PortErrorCode::NotFound => ComputeManagementControlError::NotFound,
         PortErrorCode::Conflict => ComputeManagementControlError::Conflict,

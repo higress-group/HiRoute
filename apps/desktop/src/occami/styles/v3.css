@@ -13,7 +13,8 @@
 
 .v3-welcome h2{font-size:calc(24px * var(--hr-text-scale));line-height:1.4;margin:0 0 12px;font-weight:650;}
 .v3-welcome>p{font-size:calc(14px * var(--hr-text-scale));color:var(--text-muted);line-height:1.9;max-width:620px;}
-.v3-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;}
+.v3-steps{display:grid;grid-template-columns:repeat(var(--home-setup-columns,3),minmax(0,1fr));gap:14px;}
+.v3-steps.management-steps{--home-setup-columns:2;}
 .v3-step{display:flex;gap:14px;text-align:left;padding:24px 20px;border:1px solid var(--border);border-radius:16px;background:var(--panel);cursor:pointer;transition:border-color .18s,background .18s,transform .18s;}
 .v3-step:hover{background:var(--bg-hover);border-color:var(--border-strong);transform:translateY(-2px);}
 .v3-step.next{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:var(--panel-solid);}

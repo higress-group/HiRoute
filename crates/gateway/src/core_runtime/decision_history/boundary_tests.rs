@@ -107,3 +107,37 @@ fn actual_stage_continuity_and_strict_candidate_affinity_have_separate_authority
         }
     }
 }
+
+#[test]
+fn disconnected_hold_proof_requires_the_immediate_delivered_answer() {
+    for (response, later_turn, expected) in [
+        ("answer", false, Some(1)),
+        ("different", false, None),
+        ("answer", true, None),
+    ] {
+        let fixture = Fixture::new();
+        let first = Fixture::request(json!([{"role":"user","content":"first"}]));
+        let mut admitted = fixture.begin(&first, fixture.prepare(&first));
+        fixture.finish(&mut admitted, &[text_event("answer")], true);
+        drop(admitted);
+        let mut messages = vec![
+            json!({"role":"user","content":"first"}),
+            json!({"role":"assistant","content":response}),
+            json!({"role":"user","content":"next"}),
+        ];
+        if later_turn {
+            messages.push(json!({"role":"assistant","content":"another instance answered"}));
+            messages.push(json!({"role":"user","content":"latest"}));
+        }
+        let next = Fixture::request(json!(messages));
+        let admitted = fixture.begin(&next, fixture.prepare(&next));
+        assert_eq!(
+            admitted
+                .guard
+                .unwrap()
+                .ticket()
+                .proven_predecessor_message_count,
+            expected
+        );
+    }
+}

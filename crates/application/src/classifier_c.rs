@@ -19,14 +19,14 @@ impl ApplicationService {
         let Ok(digest) = CanonicalDigest::of(&test) else {
             return failed(ErrorCode::InvalidArguments, request.request_id);
         };
-        let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+        let revisions = match ports.control.snapshot(&ports.workspace_id) {
             Ok(s) => s.revisions,
             Err(e) => return failed(map_control_error(e), request.request_id),
         };
         if let Some(grant) = request.protected_grant.as_ref()
             && let Err(e) = ports.control.validate_protected_capability(
                 &grant.capability,
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 grant.principal_kind,
                 "TestClassifierDecision",
                 &digest,
@@ -36,13 +36,9 @@ impl ApplicationService {
             return failed(map_control_error(e), request.request_id);
         }
         let service = ports.routing.as_ref().and_then(|p| {
-            p.decision_service(
-                &WorkspaceId::default(),
-                &test.service_id,
-                test.service_revision,
-            )
-            .ok()
-            .flatten()
+            p.decision_service(&ports.workspace_id, &test.service_id, test.service_revision)
+                .ok()
+                .flatten()
         });
         let Some(service) = service else {
             return failed(ErrorCode::InvalidArguments, request.request_id);

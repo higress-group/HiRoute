@@ -23,6 +23,8 @@ use hiroute_local_storage::ApplyCapabilityRegistrationV1;
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(any(unix, windows))]
+mod management_entry;
 mod protected_exchange;
 mod ready;
 #[cfg(any(unix, windows))]
@@ -41,6 +43,11 @@ const PROTECTED_FRAME_DEADLINE: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Arguments {
     role: Option<String>,
+    management_config: Option<PathBuf>,
+    management_workspace: Option<String>,
+    management_console_assets: Option<PathBuf>,
+    management_sync_config: Option<PathBuf>,
+    management_observation_key_file: Option<PathBuf>,
     standalone: bool,
     #[cfg(debug_assertions)]
     console_assets: Option<PathBuf>,
@@ -240,6 +247,8 @@ fn run_daemon(
     hiroute_diagnostics::panic::install_panic_hook(diagnostics.handle().clone());
     let recovery_root = arguments.storage_root.clone();
     let result = match arguments.role.as_deref() {
+        #[cfg(any(unix, windows))]
+        Some("management") => management_entry::run(arguments, &diagnostics),
         Some("control") => run_control(arguments, &diagnostics),
         Some("all") => run_all(
             arguments,
@@ -540,56 +549,114 @@ fn parse_arguments() -> Arguments {
             exit_usage();
         };
         match name {
-            "--role" => parsed.role = value(&mut arguments),
+            "--role" => parsed.role = Some(value(&mut arguments)),
+            "--management-sync-config" => {
+                parsed.management_sync_config = Some(PathBuf::from(value(&mut arguments)));
+            }
+            "--management-observation-key-file" => {
+                parsed.management_observation_key_file = Some(PathBuf::from(value(&mut arguments)));
+            }
+            "--management-config" => {
+                parsed.management_config = Some(PathBuf::from(value(&mut arguments)));
+            }
+            "--workspace" => {
+                parsed.management_workspace = Some(value(&mut arguments));
+            }
+            "--management-console-assets" => {
+                parsed.management_console_assets = Some(PathBuf::from(value(&mut arguments)));
+            }
             "--standalone" => parsed.standalone = true,
             #[cfg(debug_assertions)]
-            "--console-assets" => parsed.console_assets = value(&mut arguments).map(PathBuf::from),
-            #[cfg(windows)]
-            "--windows-service" => {
-                parsed.windows_service = Some(value(&mut arguments).unwrap_or_else(|| exit_usage()))
+            "--console-assets" => {
+                parsed.console_assets = Some(PathBuf::from(value(&mut arguments)))
             }
+            #[cfg(windows)]
+            "--windows-service" => parsed.windows_service = Some(value(&mut arguments)),
             #[cfg(windows)]
             "--foreground-parent-console" => parsed.foreground_parent_console = true,
             #[cfg(windows)]
             "--windows-task-runtime" => parsed.windows_task_runtime = true,
-            "--storage-root" => parsed.storage_root = value(&mut arguments).map(PathBuf::from),
-            "--runtime-root" => parsed.runtime_root = value(&mut arguments).map(PathBuf::from),
+            "--storage-root" => parsed.storage_root = Some(PathBuf::from(value(&mut arguments))),
+            "--runtime-root" => parsed.runtime_root = Some(PathBuf::from(value(&mut arguments))),
             "--listen" => {
-                parsed.listen = value(&mut arguments).and_then(|value| value.parse().ok())
+                parsed.listen = Some(
+                    value(&mut arguments)
+                        .parse()
+                        .unwrap_or_else(|_| exit_usage()),
+                )
             }
-            "--lkg" => parsed.lkg = value(&mut arguments).map(PathBuf::from),
+            "--lkg" => parsed.lkg = Some(PathBuf::from(value(&mut arguments))),
             "--shutdown-fd" => {
-                parsed.shutdown_fd = value(&mut arguments).and_then(|value| value.parse().ok())
+                parsed.shutdown_fd = Some(
+                    value(&mut arguments)
+                        .parse()
+                        .unwrap_or_else(|_| exit_usage()),
+                )
             }
             "--capability-fd" => {
-                parsed.capability_fd = value(&mut arguments).and_then(|value| value.parse().ok())
+                parsed.capability_fd = Some(
+                    value(&mut arguments)
+                        .parse()
+                        .unwrap_or_else(|_| exit_usage()),
+                )
             }
             "--capability-ack-fd" => {
-                parsed.capability_ack_fd =
-                    value(&mut arguments).and_then(|value| value.parse().ok())
+                parsed.capability_ack_fd = Some(
+                    value(&mut arguments)
+                        .parse()
+                        .unwrap_or_else(|_| exit_usage()),
+                )
             }
-            "--cpa-binary" => parsed.cpa_binary = value(&mut arguments).map(PathBuf::from),
-            "--cpa-sha256" => parsed.cpa_sha256 = value(&mut arguments),
+            "--cpa-binary" => parsed.cpa_binary = Some(PathBuf::from(value(&mut arguments))),
+            "--cpa-sha256" => parsed.cpa_sha256 = Some(value(&mut arguments)),
             "--codex-desktop-engine" => {
-                parsed.codex_desktop_engine = value(&mut arguments).map(PathBuf::from)
+                parsed.codex_desktop_engine = Some(PathBuf::from(value(&mut arguments)))
             }
             "--diagnostics-root" => {
-                parsed.diagnostics_root = value(&mut arguments).map(PathBuf::from)
+                parsed.diagnostics_root = Some(PathBuf::from(value(&mut arguments)))
             }
             "--diagnostics-parent-session" => {
-                parsed.diagnostics_parent_session = value(&mut arguments)
+                parsed.diagnostics_parent_session = Some(value(&mut arguments))
             }
             "--diagnostic-level-override" => {
-                parsed.diagnostic_level_override = value(&mut arguments)
+                parsed.diagnostic_level_override = Some(value(&mut arguments))
             }
             _ => exit_usage(),
         }
     }
+    if parsed.role.as_deref() != Some("management")
+        && (parsed.management_sync_config.is_some()
+            || parsed.management_observation_key_file.is_some()
+            || parsed.management_config.is_some()
+            || parsed.management_workspace.is_some()
+            || parsed.management_console_assets.is_some())
+    {
+        exit_usage();
+    }
+    if parsed.role.as_deref() == Some("management")
+        && (parsed.standalone
+            || parsed.listen.is_some()
+            || parsed.lkg.is_some()
+            || parsed.capability_fd.is_some()
+            || parsed.capability_ack_fd.is_some()
+            || parsed.cpa_binary.is_some()
+            || parsed.cpa_sha256.is_some()
+            || parsed.codex_desktop_engine.is_some())
+    {
+        exit_usage();
+    }
+    #[cfg(debug_assertions)]
+    if parsed.role.as_deref() == Some("management") && parsed.console_assets.is_some() {
+        exit_usage();
+    }
     parsed
 }
 
-fn value(arguments: &mut impl Iterator<Item = std::ffi::OsString>) -> Option<String> {
-    arguments.next()?.into_string().ok()
+fn value(arguments: &mut impl Iterator<Item = std::ffi::OsString>) -> String {
+    arguments
+        .next()
+        .and_then(|argument| argument.into_string().ok())
+        .unwrap_or_else(|| exit_usage())
 }
 
 #[cfg(unix)]
@@ -1007,7 +1074,7 @@ fn classify_ready_error(error: &std::io::Error) -> ReadyIoError {
 
 fn exit_usage() -> ! {
     eprintln!(
-        "usage: hirouted --role control --storage-root <DIR> --runtime-root <DIR>\n       hirouted --role all --standalone [--cpa-binary <PATH> --cpa-sha256 <HEX>] [--diagnostics-root <ABSOLUTE_DIR>] [--diagnostic-level-override error|warn|info|debug]\n       hirouted --role all --storage-root <DIR> --runtime-root <DIR> --listen <IPV4:PORT> --lkg <PATH> --shutdown-fd <INHERITED_FD> --capability-fd <INHERITED_FD> [--capability-ack-fd <INHERITED_FD>] [--cpa-binary <PATH> --cpa-sha256 <HEX>] [--codex-desktop-engine <PATH>] [--diagnostics-root <ABSOLUTE_DIR>] [--diagnostics-parent-session <HEX32>] [--diagnostic-level-override error|warn|info|debug]"
+        "usage: hirouted --role management --management-config <PG_JSON> --workspace <ID> --storage-root <DIR> --runtime-root <DIR> --management-console-assets <DIR> [--management-sync-config <JSON>] [--management-observation-key-file <PATH>] [--shutdown-fd <INHERITED_FD>]\n       hirouted --role control --storage-root <DIR> --runtime-root <DIR>\n       hirouted --role all --standalone [--cpa-binary <PATH> --cpa-sha256 <HEX>] [--diagnostics-root <ABSOLUTE_DIR>] [--diagnostic-level-override error|warn|info|debug]\n       hirouted --role all --storage-root <DIR> --runtime-root <DIR> --listen <IPV4:PORT> --lkg <PATH> --shutdown-fd <INHERITED_FD> --capability-fd <INHERITED_FD> [--capability-ack-fd <INHERITED_FD>] [--cpa-binary <PATH> --cpa-sha256 <HEX>] [--codex-desktop-engine <PATH>] [--diagnostics-root <ABSOLUTE_DIR>] [--diagnostics-parent-session <HEX32>] [--diagnostic-level-override error|warn|info|debug]"
     );
     std::process::exit(2)
 }

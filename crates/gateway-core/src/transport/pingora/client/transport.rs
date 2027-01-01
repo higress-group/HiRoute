@@ -2,6 +2,13 @@ use super::*;
 
 #[async_trait]
 impl AttemptTransport for PingoraClientSession {
+    fn configure_response_observer(
+        &mut self,
+        observer: Option<Arc<dyn crate::runtime::attempt::AttemptResponseObserver>>,
+    ) {
+        self.response_observer = observer;
+    }
+
     fn configure_network_route(
         &mut self,
         route: Option<&NetworkDialRoute>,

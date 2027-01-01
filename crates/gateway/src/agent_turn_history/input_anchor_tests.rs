@@ -33,6 +33,7 @@ fn exact_carried_input_retains_archive_source_across_response_association_loss()
     let scope = store.scope_key("workspace", "archive-source").unwrap();
     let mut messages = vec![text(MessageRole::User, "Original input")];
     let (first, history) = new_turn(admit(&store, &scope, &request(messages.clone()), &replay));
+    assert_eq!(first.capture_inherited_input, None);
     drop(history);
     accepted_output::text_output(&store, &first, "Accepted output");
     close_turn(
@@ -54,6 +55,7 @@ fn exact_carried_input_retains_archive_source_across_response_association_loss()
         assert_ne!(next.agent_turn_id, first.agent_turn_id);
         assert_eq!(next.capture_input_start, None);
         assert_eq!(next.capture_turn_anchor, first.capture_turn_anchor);
+        assert_eq!(next.capture_inherited_input, Some(0));
         assert!(history.previous_decision.is_none());
         drop(history);
         accepted_output::text_output(&store, &next, "Accepted output");
@@ -155,6 +157,7 @@ fn rewritten_shortened_and_new_inputs_never_alias_the_old_source() {
             next.capture_turn_anchor, first.capture_turn_anchor,
             "{case}"
         );
+        assert_eq!(next.capture_inherited_input, None, "{case}");
         drop(history);
         store.abort(&next);
     }
@@ -188,6 +191,7 @@ fn ambiguous_prefix_sources_never_choose_an_arbitrary_input_occurrence() {
     assert_ne!(next.capture_turn_anchor, first.capture_turn_anchor);
     assert_ne!(next.capture_turn_anchor, second.capture_turn_anchor);
     assert_eq!(next.capture_turn_anchor, next.agent_turn_id);
+    assert_eq!(next.capture_inherited_input, None);
     drop(history);
     store.abort(&next);
 }

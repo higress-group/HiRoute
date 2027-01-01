@@ -67,6 +67,7 @@ export function planErrorMessage(error: unknown, language: 'zh' | 'en'): string 
     NATIVE_PROTOCOL_DIGEST_MISMATCH: ['发布内容校验未通过，请重新读取配置。当前已发布路由仍然有效。', 'Publication validation failed. Reload the configuration. The published route remains active.'],
     NATIVE_PROTOCOL_CONTENT_MISMATCH: ['评分设置与发布内容不一致，请重新预览发布。', 'Assessment settings differ from publication content. Preview the publication again.'],
 
+    ALIAS_UNAVAILABLE: ['该对外模型名称已被使用，请更换名称。', 'This model name is already in use. Choose another name.'],
     PLAN_UNCHANGED: ['没有待发布更改。', 'No changes to publish.'],
     EDITOR_INVALID: ['请检查名称、使用场景及模型设置，当前输入已保留。', 'Check the name, purpose and model settings. Your input is retained.'],
     INVALID_ARGUMENTS: ['部分路由设置未通过校验，请检查输入后重试。', 'Some routing settings failed validation. Check your input and retry.'],

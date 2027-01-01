@@ -115,7 +115,8 @@ where
                     provider_state.as_mut(),
                     None,
                     &completion,
-                );
+                )
+                .await;
             }
             driver.complete();
             return result.map(PreexchangeFailureOutcome::Completed);
@@ -286,7 +287,8 @@ where
                 provider_state.as_mut(),
                 failure.provider.as_ref(),
                 &completion,
-            );
+            )
+            .await;
             record_completed_attempt(
                 decision_session,
                 completed_attempts,
@@ -402,7 +404,8 @@ where
             provider_state.as_mut(),
             failure.provider.as_ref(),
             &completion,
-        );
+        )
+        .await;
         record_completed_attempt(
             decision_session,
             completed_attempts,

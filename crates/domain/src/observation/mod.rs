@@ -61,5 +61,8 @@ pub use retention_v2::*;
 mod value_summary;
 pub use value_summary::*;
 
+mod tier2_coverage;
+pub use tier2_coverage::*;
+
 mod trust;
 pub use trust::*;

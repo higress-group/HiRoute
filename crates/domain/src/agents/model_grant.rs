@@ -160,6 +160,35 @@ impl AgentModelGrantV2 {
         )
     }
 
+    /// Employee tokens are issued by management for exact Plans, independently
+    /// of native Agent installation. Chat must never imply a Hermes identity.
+    pub fn from_employee_plans(
+        grant_id: &str,
+        protocol: AgentIngressProtocolV1,
+        plan_ids: std::collections::BTreeSet<AgentPlanId>,
+        publication: &GatewayPublicationV1,
+    ) -> Result<Self, AgentConnectionError> {
+        if !Self::valid_employee_id(grant_id) || !(1..=32).contains(&plan_ids.len()) {
+            return Err(AgentConnectionError::InvalidGrant);
+        }
+        Self::seal_for_access(
+            grant_id,
+            protocol,
+            Self::plan_routes(protocol, plan_ids, publication)?,
+            BTreeMap::new(),
+            None,
+        )
+    }
+
+    pub fn valid_employee_id(grant_id: &str) -> bool {
+        grant_id.strip_prefix("employee/").is_some_and(|id| {
+            (1..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+    }
+
     pub fn from_plan_ids(
         protocol: AgentIngressProtocolV1,
         plan_ids: std::collections::BTreeSet<AgentPlanId>,
@@ -270,6 +299,39 @@ impl AgentModelGrantV2 {
         Ok(grant)
     }
 
+    // Called only with the enclosing grant ID, including when a publication
+    // rebinds a Plan or projects the enabled subset. Preserve all legacy digests.
+    pub(crate) fn seal_for_access(
+        grant_id: &str,
+        protocol: AgentIngressProtocolV1,
+        routes: BTreeMap<String, AgentModelRouteV2>,
+        route_protocols: BTreeMap<String, AgentIngressProtocolV1>,
+        consumer: Option<AgentModelConsumerV1>,
+    ) -> Result<Self, AgentConnectionError> {
+        if protocol != AgentIngressProtocolV1::ChatCompletions || !Self::valid_employee_id(grant_id)
+        {
+            return Self::seal_routes_with_consumer(protocol, routes, route_protocols, consumer);
+        }
+        let digest = Self::employee_chat_digest(grant_id, &routes)?;
+        let grant = Self {
+            consumer,
+            protocol,
+            routes,
+            route_protocols,
+            digest,
+        };
+        grant.validate_for_access(grant_id)?;
+        Ok(grant)
+    }
+
+    fn employee_chat_digest(
+        grant_id: &str,
+        routes: &BTreeMap<String, AgentModelRouteV2>,
+    ) -> Result<CanonicalDigest, AgentConnectionError> {
+        CanonicalDigest::of(&("hiroute.employee-chat-grant/v1", grant_id, routes))
+            .map_err(|_| AgentConnectionError::Encoding)
+    }
+
     pub fn protocol_for(&self, name: &str) -> AgentIngressProtocolV1 {
         self.route_protocols
             .get(name)
@@ -301,8 +363,27 @@ impl AgentModelGrantV2 {
     }
 
     pub fn validate(&self) -> Result<(), AgentConnectionError> {
+        self.validate_scope(None)
+    }
+
+    pub(crate) fn validate_for_access(&self, grant_id: &str) -> Result<(), AgentConnectionError> {
+        let employee_chat = self.protocol == AgentIngressProtocolV1::ChatCompletions
+            && Self::valid_employee_id(grant_id);
+        self.validate_scope(employee_chat.then_some(grant_id))
+    }
+
+    fn validate_scope(&self, employee_chat: Option<&str>) -> Result<(), AgentConnectionError> {
         if self.routes.is_empty()
-            || (self.consumer != Some(AgentModelConsumerV1::Hermes)
+            || (employee_chat.is_some()
+                && (self.consumer.is_some()
+                    || self.routes.len() > 32
+                    || !self.route_protocols.is_empty()
+                    || self
+                        .routes
+                        .values()
+                        .any(|r| !matches!(r, AgentModelRouteV2::Plan { .. }))))
+            || (employee_chat.is_none()
+                && self.consumer != Some(AgentModelConsumerV1::Hermes)
                 && (self.protocol == AgentIngressProtocolV1::ChatCompletions
                     || self
                         .route_protocols
@@ -364,13 +445,16 @@ impl AgentModelGrantV2 {
                 }
             }
         }
-        if Self::route_digest(
-            self.protocol,
-            &self.routes,
-            &self.route_protocols,
-            self.consumer,
-        )? != self.digest
-        {
+        let expected = match employee_chat {
+            Some(id) => Self::employee_chat_digest(id, &self.routes)?,
+            None => Self::route_digest(
+                self.protocol,
+                &self.routes,
+                &self.route_protocols,
+                self.consumer,
+            )?,
+        };
+        if expected != self.digest {
             return Err(AgentConnectionError::DigestMismatch);
         }
         Ok(())
@@ -548,6 +632,49 @@ mod tests {
         let mut unbound = hermes;
         unbound.consumer = None;
         assert!(unbound.validate().is_err());
+    }
+
+    #[test]
+    fn employee_chat_requires_its_exact_owner_and_cannot_become_a_native_grant() {
+        let routes = grant().routes;
+        let protocol = AgentIngressProtocolV1::ChatCompletions;
+        let id = "employee/test";
+        let chat =
+            AgentModelGrantV2::seal_for_access(id, protocol, routes.clone(), BTreeMap::new(), None)
+                .unwrap();
+        assert!(chat.validate_for_access(id).is_ok());
+        assert!(chat.consumer.is_none());
+        assert!(chat.validate().is_err());
+        for other in [
+            "employee/other",
+            "employee/",
+            "employee/foo/bar",
+            "agent-connection/test",
+        ] {
+            assert!(chat.validate_for_access(other).is_err());
+        }
+        let mut changed = chat.clone();
+        changed.protocol = AgentIngressProtocolV1::Responses;
+        assert!(changed.validate_for_access(id).is_err());
+        let mut changed = chat.clone();
+        changed.consumer = Some(AgentModelConsumerV1::Hermes);
+        assert!(changed.validate_for_access(id).is_err());
+        let mut changed = chat.clone();
+        changed.route_protocols.insert(
+            "hiroute-example".to_owned(),
+            AgentIngressProtocolV1::Responses,
+        );
+        assert!(changed.validate_for_access(id).is_err());
+        assert!(
+            AgentModelGrantV2::seal_for_access(
+                id,
+                protocol,
+                routes,
+                BTreeMap::new(),
+                Some(AgentModelConsumerV1::Hermes)
+            )
+            .is_err()
+        );
     }
 
     #[test]

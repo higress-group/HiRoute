@@ -6,13 +6,15 @@ import './trust.css';
 const rollingStability = ['rolling-alias', 'dynamic-route', 'unknown'];
 const percent = (part: number, whole: number) => whole ? `${Math.round(part / whole * 100)}%` : '—';
 
-export function TrustAttention({ read, language, names, onOpen, onAct }: { read: TrustSuggestionsRead; language: 'zh' | 'en'; names: Record<string, string>; onOpen(planId: string): void; onAct?(planId: string, branchId: string): void }) {
+export function TrustAttention({ read, language, names, onOpen, onAct, hideEmpty = false }: { hideEmpty?: boolean; read: TrustSuggestionsRead; language: 'zh' | 'en'; names: Record<string, string>; onOpen(planId: string): void; onAct?(planId: string, branchId: string): void }) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   const items = read.plans.flatMap(plan => plan.branches.filter(branch => branch.suggestion.kind !== 'keep').map(branch => ({ plan, branch })));
   const pending = read.pending?.length ?? 0;
+  const empty = read.status === 'ready' && !items.length && !read.unavailable.length && !pending;
+  if (hideEmpty && empty) return null;
   return <section className="surface trust-attention" aria-label={text('可选的路由调整', 'Optional routing adjustments')}>
     <header className="surface-header"><h2>{text('需要你处理的事', 'Needs your attention')}</h2><span className="home-section-note">{text('根据你自己会话里的记录给出，只是建议', 'Based on your own sessions. Suggestions only')}</span></header>
-    {read.status === 'ready' && !items.length && !read.unavailable.length && !pending && <p className="trust-attention-empty">{text('当前没有路由调整建议。保持当前档位即可。', 'No routing adjustments are suggested. Keeping the current level is a valid choice.')}</p>}
+    {empty && <p className="trust-attention-empty">{text('当前没有路由调整建议。保持当前档位即可。', 'No routing adjustments are suggested. Keeping the current level is a valid choice.')}</p>}
     {read.status === 'ready' && pending > 0 && <p className="trust-attention-empty" role="status">{text(`正在继续读取其余 ${pending} 个路由的建议…`, `Continuing to read suggestions for ${pending} more ${pending === 1 ? 'route' : 'routes'}…`)}</p>}
     {read.status === 'loading' && !items.length && <p className="trust-attention-empty" role="status">{text('正在读取路由证据…', 'Reading routing evidence…')}</p>}
     {read.status === 'error' && <div className="callout warn" role="alert" data-error-code={read.error}><span>{text('建议暂时无法刷新。已有建议可能过时，请重试后再决定。', 'Suggestions could not refresh. Loaded suggestions may be outdated; retry before deciding.')}</span><button className="btn" onClick={read.refresh}>{text('重试', 'Retry')}</button></div>}

@@ -16,6 +16,20 @@ A Fixed route binds the chosen source/account/raw model without inventing plan
 identity. Duplicate/conflicting names inside one grant fail publication. Directory
 visibility alone grants no access.
 
+A trusted enterprise management operator MAY issue an employee grant for an exact
+set of already-published, protocol-compatible Plans. Issuance SHALL bind the
+observed publication and current grant generation, preserve other grants, and
+commit immutable publication insertion and activation atomically under the
+workspace writer boundary. Pending operations/publications, inconsistent Control
+heads and stale or conflicting input MUST refuse the change. Exact committed
+retries SHALL NOT advance the publication or grant generation again. Bearer material SHALL
+remain in protected input/output storage and SHALL NOT enter publication records,
+ordinary output or logs; records contain its irreversible verifier. Employee model
+access does not imply Agent identity, Worker execution or management authority.
+An issuance receipt SHALL distinguish its immutable publication record hash from
+the executable Gateway payload identity and SHALL NOT claim that all Gateways have
+already installed the new publication.
+
 Ordinary Responses, Chat Completions, Messages and model-catalog requests SHALL
 accept a single standard `Authorization: Bearer <HiRoute connection token>` for
 an issued current model grant. This carrier does not authorize native provider
@@ -44,6 +58,14 @@ account/model or an otherwise allowed Plan. Plan relay remains in published scop
 
 - **WHEN** a client sends a current HiRoute connection token through a single Authorization Bearer header
 - **THEN** the issued grant authorizes only its published protocol and aliases, including ordinary Responses, without requiring a HiRoute-specific header.
+
+#### Scenario: New-cluster employee issuance survives an uncertain reply
+
+- **WHEN** an operator publishes selected Plan access with an exact publication
+  baseline, generation and protected bearer file, then retries the same request
+- **THEN** the grant retains the same scoped verifier and generation, other grants
+  remain intact, and the retry reads back the committed publication without
+  duplicating activation or widening the allowed protocol/Plan set.
 
 #### Scenario: Retained explicit carrier has precedence
 
@@ -138,6 +160,16 @@ it in native forwarding and exclude it from normalized conversation history;
 it MUST NOT establish session identity, turn identity or provider-state authority.
 Other roles, invalid shapes and unrecognized semantic fields retain the
 conservative native-only history boundary.
+
+Top-level Chat sampling controls alone SHALL NOT downgrade an otherwise exact
+accepted-response match. This applies to numeric `temperature` in [0, 2] and
+`top_p` in [0, 1]. Preserve both fields on native forwarding. When these
+controls are the only native extension, Chat to Responses projection SHALL
+copy the supplied numbers unchanged and leave absent controls absent, both
+during candidate sizing and on delivery. This mapping does not authorize
+Messages conversion, provider affinity or prefix cleanup. Invalid values,
+unknown fields and incomplete response evidence retain their existing
+conservative treatment.
 
 #### Scenario: Platform message annotations do not reset a complete conversation
 
@@ -677,6 +709,14 @@ is actual new input, not part of the previously accepted assistant-output proof.
 Coverage metadata is request-local and bounded; serialization, capacity failure
 or missing Replay backing cannot manufacture it. Losing optional evidence SHALL
 leave routing and actual capture available under their existing fallback rules.
+During shared takeover, one fully modeled Chat assistant message immediately
+before a new user input MAY identify a unique, delivered, finalized main turn
+when its single plaintext reasoning field and ordered visible output both match
+the accepted response. Chat does not retain their relative arrival order.
+This association stays contextual and SHALL NOT authorize provider affinity,
+prefix cleanup or recovery from a prepared candidate. Missing or changed
+reasoning, unknown semantics and ambiguous predecessors do not qualify.
+
 When a native client omits the entire actually accepted plaintext reasoning from
 its latest response replay, one uniquely matching old request prefix and nonempty
 accepted visible text or typed tool boundary MAY continue that captured stage.

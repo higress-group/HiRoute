@@ -1,5 +1,6 @@
 mod agent_attribution;
 mod blob_gc;
+mod candidate_groups;
 mod content_v2;
 mod fact_regression;
 mod failure_isolation;

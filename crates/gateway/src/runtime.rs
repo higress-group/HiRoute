@@ -9,6 +9,7 @@ pub(crate) use driver::network::resolve_source as resolve_native_source_network;
 mod state;
 #[cfg(all(unix, debug_assertions))]
 pub mod stream_capture;
+pub(crate) mod wire_capture;
 
 pub(crate) use driver::ProductionStateAdapter;
 pub(crate) use driver::response_diagnostics::category as response_failure_category;

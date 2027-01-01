@@ -76,10 +76,10 @@ export function deriveHomeServiceStatus(read: HomeRead<HomeService>): {
   }
   const service = read.data;
   const running = service.daemon === 'running'
-    && ['ready', 'empty', 'no_new_calls'].includes(service.gateway);
+    && (service.management || ['ready', 'empty', 'no_new_calls'].includes(service.gateway));
   return {
     state: service.nativeConnectionLost ? 'connection_lost' : service.daemon === 'read_only' ? 'read_only'
-      : service.daemon === 'unavailable' || service.gateway === 'unavailable' ? 'unavailable'
+      : service.daemon === 'unavailable' || (!service.management && service.gateway === 'unavailable') ? 'unavailable'
         : running ? 'ready' : 'unknown',
     operational: running && Boolean(service.recoveryReady) && !service.nativeConnectionLost,
   };
@@ -118,21 +118,21 @@ function hasAnyConfiguration(compute?: HomeCompute, plans?: HomePlans, agents?: 
   );
 }
 
-function hasCompleteRoute(compute?: HomeCompute, plans?: HomePlans, agents?: HomeAgents): boolean {
+function hasCompleteRoute(management: boolean, compute?: HomeCompute, plans?: HomePlans, agents?: HomeAgents): boolean {
   const hasSavedSource = Boolean(compute?.sources.length);
   const hasPublishedPlan = Boolean(plans?.plans.some(plan => plan.publication === 'published'));
   const hasConfiguredAgent = Boolean(agents?.agents.some(agent =>
     ['configured', 'verified'].includes(agent.model) || ['configured', 'verified'].includes(agent.collaboration),
   ));
-  return hasSavedSource && hasPublishedPlan && hasConfiguredAgent;
+  return hasSavedSource && hasPublishedPlan && (management || hasConfiguredAgent);
 }
 
-export function deriveHomePrimaryMode(reads: HomeReads): HomePrimaryMode {
+export function deriveHomePrimaryMode(reads: HomeReads, management = false): HomePrimaryMode {
   const compute = visibleData(reads.compute);
   const plans = visibleData(reads.plans);
-  const agents = visibleData(reads.agents);
+  const agents = management ? undefined : visibleData(reads.agents);
   const activity = visibleData(reads.activity);
-  const requiredUnresolved = [reads.compute, reads.plans, reads.agents].some(read =>
+  const requiredUnresolved = [reads.compute, reads.plans, ...(management ? [] : [reads.agents])].some(read =>
     read.status !== 'ready' && read.previous === undefined,
   );
 
@@ -145,7 +145,7 @@ export function deriveHomePrimaryMode(reads: HomeReads): HomePrimaryMode {
     return incompleteAgentCoverage ? 'unavailable' : 'first-use';
   }
   if (activity && (activity.sessions.length > 0 || activity.tasks.length > 0)) return 'daily';
-  if (!hasCompleteRoute(compute, plans, agents)) return 'partial';
+  if (!hasCompleteRoute(management, compute, plans, agents)) return 'partial';
   return 'configured-empty';
 }
 

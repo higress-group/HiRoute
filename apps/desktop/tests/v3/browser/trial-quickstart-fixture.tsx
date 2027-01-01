@@ -139,7 +139,7 @@ const agentControl = {
  },
 };
 Object.assign(window,{trialAgentControl:agentControl});
-export async function quickStartInvoke(command:string,payload:any,params:URLSearchParams) {
+export async function quickStartInvoke(command:string,payload:any,params:URLSearchParams): Promise<unknown> {
  // The V2 host envelopes still carry the same check result and request identity.
  if (['check_model_connection_v2', 'check_registered_model_connection_v2', 'check_saved_model_connection_v2'].includes(command)) {
   const check = await quickStartInvoke(command.slice(0, -3), { request: payload.request.request }, params);
@@ -410,5 +410,5 @@ export function TrialFixture({language}:{language:'zh'|'en'}) {
  const [reopened,setReopened]=useState(false);
  Object.assign(window,{reopenPublishedTrial:()=>setReopened(true),setTrialLanguage:setCurrentLanguage,setTrialMutable:setMutable});
  if (reopened && desktop.catalog.plans[0]) return <div className="trial-page-host" style={{height:'100vh'}}><PlanEditor plan={desktop.catalog.plans[0]} language={currentLanguage} onDone={async()=>{}} onClose={()=>setReopened(false)} /></div>;
- return open ? <div className="trial-page-host" style={{height:'100vh'}}><TrialQuickStart initialModelId={trialModel.model_configuration_id} initialBindingId="binding/bailian/qwen-coder" language={currentLanguage} mutable={mutable} snapshot={snapshot} operation={operation} onOperation={setOperation} onRefresh={async()=>{setSnapshot(structuredClone(desktop));setOperation(observed);}} onClose={()=>setOpen(false)} onOpenAgent={id=>agentControl.openedAgents.push(id)} /></div> : <NewModels language={currentLanguage} active plans={snapshot.catalog.plans} refreshVersion={0} onTry={()=>setOpen(true)} />;
+ return open ? <div className="trial-page-host" style={{height:'100vh'}}><TrialQuickStart initialModelId={trialModel.model_configuration_id} initialBindingId="binding/bailian/qwen-coder" language={currentLanguage} mutable={mutable} snapshot={snapshot} operation={operation} onOperation={setOperation} onRefresh={async()=>{setSnapshot(structuredClone(desktop));setOperation(observed);}} onClose={()=>setOpen(false)} onOpenAgent={id=>agentControl.openedAgents.push(id)} /></div> : <NewModels language={currentLanguage} active plans={snapshot.catalog.plans} refreshVersion={0} onTry={async()=>{setOpen(true);return true;}} onSaveReplacement={async()=>false} onOperation={reference=>setOperation({...reference,safe_error_code:null})} onConnectionsChanged={()=>setSnapshot(structuredClone(desktop))} />;
 }

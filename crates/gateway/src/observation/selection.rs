@@ -16,6 +16,10 @@ use crate::runtime::{ProductionDecisionSession, ProductionRouteContext, Producti
 
 use super::{RequestObservation, active_request};
 
+#[cfg(test)]
+#[path = "selection_tests.rs"]
+mod tests;
+
 /// Decorates the request-owned decision session at core's authoritative
 /// publication/completion seam. Delegation always happens first and its exact
 /// result is returned unchanged; observation remains best effort.
@@ -83,7 +87,7 @@ impl DecisionSessionPort for ObservedProductionDecisionSession {
         failure: &AttemptFailureFacts,
     ) -> Result<Disposition, Arc<str>> {
         let result = self.inner.decide_failure(selected, failure);
-        if selected.attempt_id.0 == 0
+        if (selected.attempt_id.0 == 0 || failure.is_unsent_admission_rejection())
             && let (Some(observation), Ok(disposition)) = (&self.observation, &result)
         {
             observation.provisional_candidate_decided(failure, *disposition);

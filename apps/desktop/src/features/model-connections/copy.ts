@@ -1,4 +1,18 @@
 import type { ModelConnectionCheckView } from './types';
+import type { NativeNetworkEdit } from './native-network';
+
+export function savedDirectCheckError(check: ModelConnectionCheckView, sourceId: string, edit: NativeNetworkEdit): string | null {
+  if (check.candidate.existing_source_id !== sourceId
+    || check.network?.expected_network_revision !== edit.expected_network_revision
+    || check.network?.policy.mode !== 'direct') return 'SOURCE_CHANGED';
+  const failure = checkFailureCode(check);
+  if (failure) return failure;
+  if (check.reachability === 'transport_failed') return 'MODEL_CONNECTION_TRANSPORT_FAILED';
+  if (check.directory === 'empty') return 'MODEL_DIRECTORY_EMPTY';
+  if (check.directory === 'unavailable' || check.directory === 'invalid' || check.failure?.phase === 'directory') return 'MODEL_DIRECTORY_UNAVAILABLE';
+  if (check.candidate.fact_state === 'pending_credential') return 'MODEL_CONNECTION_KEY_REQUIRED';
+  return null;
+}
 
 export function checkFailureCode(check: Pick<ModelConnectionCheckView, 'authentication' | 'inference' | 'issues'>): string | null {
   if (check.authentication === 'rejected') return 'MODEL_CONNECTION_AUTHENTICATION_REJECTED';

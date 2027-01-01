@@ -18,6 +18,9 @@ pub struct ObservationCatalogPageV2 {
     pub next_cursor: Option<String>,
     pub transcript_roots: Vec<String>,
     pub roots_partial: bool,
+    /// Request-scoped status when the store can classify retained capture evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_completeness: Option<super::ContentCompleteness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_selection: Option<super::RequestInputSelectionV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

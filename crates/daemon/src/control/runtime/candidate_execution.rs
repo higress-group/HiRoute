@@ -22,6 +22,9 @@ use hiroute_integrations::{CpaRegisteredSourceV1, TrustedReleaseCatalog, compute
 mod registered_management;
 pub(super) use registered_management::materialize_registered_management_candidate;
 
+mod saved;
+pub(super) use saved::{SavedCandidateError, materialize_saved_candidate};
+
 #[path = "candidate_protocol_profiles.rs"]
 mod protocol_profile;
 #[cfg(test)]

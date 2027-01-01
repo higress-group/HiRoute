@@ -1,7 +1,7 @@
 /// UTF-8 lowercase can expand a character (for example U+0130). Keep one mapping
 /// for each resulting character so a normalized hit always points to original
 /// bytes rather than a byte offset in a fabricated normalized string.
-pub(crate) fn fold(text: &str) -> (String, Vec<u8>) {
+pub fn fold(text: &str) -> (String, Vec<u8>) {
     let mut folded = String::new();
     let mut offsets = Vec::new();
     for (original, character) in text.char_indices() {
@@ -16,7 +16,7 @@ pub(crate) fn fold(text: &str) -> (String, Vec<u8>) {
     (folded, offsets)
 }
 
-pub(crate) fn original_offset(offsets: &[u8], normalized: usize) -> Option<u64> {
+pub fn original_offset(offsets: &[u8], normalized: usize) -> Option<u64> {
     if !offsets.len().is_multiple_of(8) {
         return None;
     }

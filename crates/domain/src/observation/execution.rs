@@ -27,11 +27,17 @@ pub fn is_pre_applicability_execution_digest(value: &str) -> bool {
     )
 }
 
-/// Sole live Product execution-fact contract. Existing v1 rows are authenticated and read only
-/// through `validate_persisted_contract`; they are never accepted by live ingestion.
+/// Live Product envelope version for facts with or without capture policy evidence.
 pub const EXECUTION_FACT_SCHEMA_V2: &str = "hiroute.observation.product-execution-envelope/v2";
+/// Descriptor for facts without capture policy evidence, including released rows.
 pub const EXECUTION_FACT_PORT_DIGEST_V2: &str =
     "sha256:9be1cee8087e34febfb89e735fd2c7ab972f54f3db38adfb1dbb9c1d1cb2cee1";
+
+pub const EXECUTION_FACT_PORT_DIGEST_WITH_CONTENT_CAPTURE: &str =
+    "sha256:eb9c7e0296397efd34340ffdceb1b036fb9df0a14266d2ee3e2094ead4cad445";
+
+pub const EXECUTION_FACT_PORT_DIGEST_WITH_FAILURE_REASON: &str =
+    "sha256:40fa598b886a49449da4bc94d05e1406a5363a1f9eeb0fbabaa0321c3ceb244d";
 
 /// Maximum encoded bytes for the exact request ID list in a current membership fact.
 pub const MAX_HISTORY_MEMBERSHIP_BYTES: usize = 5_000_000;
@@ -809,6 +815,12 @@ pub enum ExecutionFactV1 {
         attempts_finished: u32,
         accepted_attempt_ordinal: Option<u32>,
         facts_completeness: FactsCompleteness,
+        /// Closed-code terminal failure before any upstream attempt started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure_reason: Option<String>,
+        /// Effective enterprise Content policy frozen at request admission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_capture_enabled: Option<bool>,
     },
     AgentTurnFinished {
         #[serde(default, skip_serializing_if = "Option::is_none")]

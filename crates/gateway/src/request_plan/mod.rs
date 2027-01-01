@@ -150,6 +150,7 @@ pub(crate) struct VerifiedRunObservationContext {
 /// unrelated aliases or grants.
 #[derive(Debug)]
 pub struct AuthorizedRequestPlan {
+    request_snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
     native_consumer: Option<hiroute_domain::AgentModelConsumerV1>,
     web_search_allowed: bool,
     codex_parallel_tools_allowed: bool,
@@ -183,6 +184,7 @@ impl AuthorizedRequestPlan {
         core: RequestExecutionBinding,
     ) -> Self {
         Self {
+            request_snapshot: None,
             web_search_allowed: false,
             codex_parallel_tools_allowed: true,
             native_consumer: None,
@@ -197,6 +199,20 @@ impl AuthorizedRequestPlan {
             pricing_bindings,
             core,
         }
+    }
+
+    pub(crate) fn with_request_snapshot(
+        mut self,
+        snapshot: Option<Arc<crate::server::remote::bundle::RequestSnapshot>>,
+    ) -> Self {
+        self.request_snapshot = snapshot;
+        self
+    }
+
+    pub(crate) fn request_snapshot(
+        &self,
+    ) -> Option<&Arc<crate::server::remote::bundle::RequestSnapshot>> {
+        self.request_snapshot.as_ref()
     }
 
     pub fn receipt(&self) -> &RequestAuthorityReceipt {

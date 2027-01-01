@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 use zeroize::Zeroizing;
@@ -97,6 +98,20 @@ pub struct ConsoleAuth {
     sessions: BTreeMap<String, Session>,
     failures: VecDeque<(u64, IpAddr)>,
 }
+
+pub(super) async fn with_auth<T: Send + 'static>(
+    auth: &Arc<Mutex<ConsoleAuth>>,
+    action: impl FnOnce(&mut ConsoleAuth) -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    let auth = Arc::clone(auth);
+    tokio::task::spawn_blocking(move || {
+        let mut auth = auth.lock().map_err(|_| AuthError::Unavailable)?;
+        action(&mut auth)
+    })
+    .await
+    .map_err(|_| AuthError::Unavailable)?
+}
+
 impl ConsoleAuth {
     pub fn open(data_root: &Path) -> Result<Self, AuthError> {
         let root = data_root.join("console");
@@ -397,7 +412,7 @@ impl ConsoleAuth {
             },
         )
     }
-    /// Fields are supplied from the admitted catalog and validated context, never a body.
+    /// Fields are supplied by an admitted route and validated context, never a body.
     pub fn audit_command(
         &self,
         session: &SessionIdentity,

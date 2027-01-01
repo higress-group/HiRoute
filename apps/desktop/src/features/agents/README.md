@@ -24,6 +24,15 @@ model associations separately; a failed or incomplete read remains unknown rathe
 than claiming that no Agent uses a route. Full Agent details continue to own their
 verified settings and actions.
 
+In the enterprise management console, select Agent → Supported Agents and open
+an Agent to review its configuration. Discovery, executable diagnostics,
+configuration drift and recovery, connection details and supported routing
+recovery are visible before a workstation configuration is available. Codex
+exposes its access modes and command area, and Hermes exposes its directory
+selection form. Workspace routes can populate the ordinary editors for review.
+Workstation reads, launch and settings changes still require the corresponding
+workstation. Task history remains a separate tab.
+
 | Entry | Responsibility |
 | --- | --- |
 | [types.ts](types.ts) | WebView projections and current serialized model choices. These describe the existing native/API contract, not a second capability authority. |

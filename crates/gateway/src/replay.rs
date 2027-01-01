@@ -27,7 +27,8 @@ mod stream;
 mod windows_acl;
 
 pub(crate) use overflow::{
-    OverflowFactory, OverflowQuota, OverflowRange, OverflowStats, OverflowWriter,
+    MAX_CONTENT_SEGMENTS, OverflowFactory, OverflowQuota, OverflowRange, OverflowStats,
+    OverflowWriter,
 };
 pub use stream::ReplayReader;
 use stream::{ReplayStream, ReplayStreamBuilder};

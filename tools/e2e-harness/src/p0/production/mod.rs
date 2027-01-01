@@ -36,13 +36,18 @@ mod tests {
         CURRENT_EXECUTION_SCHEMA_DIGEST,
     };
     use hiroute_gateway::server::core_runtime::observation::{
-        CONVERSATION_CONTENT_PORT_DIGEST, EXECUTION_FACT_PORT_DIGEST, GATEWAY_PORT_SET_DIGEST,
+        CONVERSATION_CONTENT_PORT_DIGEST, GATEWAY_PORT_SET_DIGEST,
+        PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST,
     };
     use serde_json::Value;
 
     #[test]
     fn current_oracle_pins_match_producer_and_json_schemas() {
-        assert_eq!(CURRENT_EXECUTION_SCHEMA_DIGEST, EXECUTION_FACT_PORT_DIGEST);
+        // This candidate smoke uses file-backed configuration and the local collector.
+        assert_eq!(
+            CURRENT_EXECUTION_SCHEMA_DIGEST,
+            PRE_CONTENT_CAPTURE_EXECUTION_FACT_PORT_DIGEST
+        );
         assert_eq!(CURRENT_AGGREGATE_PORT_DIGEST, GATEWAY_PORT_SET_DIGEST);
         assert_eq!(
             CURRENT_CONTENT_SCHEMA_DIGEST,

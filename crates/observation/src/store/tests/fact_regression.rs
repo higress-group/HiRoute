@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use hiroute_domain::{
     AttemptDispositionV1, AttemptDownstreamOutcomeV1, AttemptId, AttemptOutcomeV1,
-    AttemptStreamOutcomeV1, AttemptTerminationReasonV1, CommitFenceV1, ContentMode, EventId,
-    ExecutionFactV1, ExecutionRequestOutcomeV1, FactsCompleteness, ObservationFactsQueryV2,
-    ObservationNackDetailV1, ObservationQueryPort, ObservationReaderContext,
-    ObservationValueQueryV2, ReceiptId, RequestOutcome,
+    AttemptStreamOutcomeV1, AttemptTerminationReasonV1, AttemptTimeoutKindV1, CanonicalDigest,
+    CommitFenceV1, ContentMode, EventId, ExecutionFactV1, ExecutionRequestOutcomeV1,
+    FactsCompleteness, ObservationFactsQueryV2, ObservationNackDetailV1, ObservationQueryPort,
+    ObservationReaderContext, ObservationValueQueryV2, ReceiptId, RequestOutcome,
 };
 use tempfile::tempdir;
 
@@ -69,6 +69,10 @@ fn assert_postcommit_receipt(
                     attempt.termination_reason = AttemptTerminationReasonV1::StreamStartedNoRetry;
                     attempt.error_class = Some("stream_started_no_retry".into());
                     attempt.retryable = Some(false);
+                    if attempt_outcome == AttemptOutcomeV1::PostcommitTransportFailed {
+                        attempt.transport.timeout_kind =
+                            Some(AttemptTimeoutKindV1::AttemptDeadline);
+                    }
                 }
                 ExecutionFactV1::RequestFinished {
                     outcome,
@@ -100,6 +104,48 @@ fn assert_postcommit_receipt(
         assert!(receipt.ordered_facts.iter().any(|event| matches!(
             &event.fact, ExecutionFactV1::AttemptFinished(attempt) if attempt.outcome == attempt_outcome
         )));
+        let reader = ObservationReaderContext::local_user(
+            fixture.workspace.clone(),
+            "reader".into(),
+            1,
+            10_000,
+            false,
+            false,
+        )
+        .unwrap();
+        let page = store
+            .observed_facts(
+                &reader,
+                &ObservationFactsQueryV2 {
+                    request_id: fixture.request.clone(),
+                    limit: 20,
+                    cursor: None,
+                    include_routing_observations: false,
+                    include_failure_evidence: true,
+                },
+                1_000,
+            )
+            .unwrap();
+        assert!(page.facts.iter().all(|fact| fact.failure_reason.is_none()));
+        let attempt = page
+            .facts
+            .iter()
+            .find(|fact| fact.event_kind == "attempt_finished")
+            .unwrap();
+        if attempt_outcome == AttemptOutcomeV1::PostcommitTransportFailed {
+            let evidence = attempt.attempt_failure.unwrap();
+            assert!(evidence.interrupted_after_send);
+            assert_eq!(
+                evidence.timeout,
+                Some(AttemptTimeoutKindV1::AttemptDeadline)
+            );
+            assert_eq!(
+                evidence.upstream_http_status, None,
+                "HTTP 200 is not an HTTP error"
+            );
+        } else {
+            assert!(attempt.attempt_failure.is_none());
+        }
         assert!(
             !receipt
                 .ordered_facts
@@ -138,6 +184,30 @@ fn assert_postcommit_receipt(
             receipt
         );
     }
+}
+
+#[test]
+fn safe_attempt_projection_reports_http_error_without_claiming_an_uncertain_send() {
+    let fixture = Fixture::new("http-error-evidence");
+    let mut event = fixture.fact(1, attempt_finished(), 100);
+    let ExecutionFactV1::AttemptFinished(attempt) = &mut event.fact else {
+        unreachable!();
+    };
+    attempt.outcome = AttemptOutcomeV1::Rejected;
+    attempt.provider_http_status = Some(404);
+    attempt.provider_code = Some("private-provider-code".into());
+    attempt.commits.upstream_request = CommitFenceV1::WriteStartedMayHaveCommitted;
+    let fact =
+        crate::store::project_safe_fact(&event, &CanonicalDigest::of(&event).unwrap()).unwrap();
+    assert_eq!(fact.attempt_ordinal, Some(1));
+    assert_eq!(fact.failure_reason, None);
+    let evidence = fact.attempt_failure.unwrap();
+    assert_eq!(evidence.upstream_http_status, Some(404));
+    assert!(!evidence.interrupted_after_send);
+    assert!(evidence.timeout.is_none());
+    let json = serde_json::to_string(&fact).unwrap();
+    assert!(!json.contains("private-provider-code"));
+    assert!(!json.contains("provider-request-1"));
 }
 
 #[test]
@@ -317,6 +387,7 @@ fn late_usage_after_request_finish_is_queryable_and_does_not_poison_the_fact_str
             &reader,
             &ObservationFactsQueryV2 {
                 include_routing_observations: false,
+                include_failure_evidence: false,
                 request_id: fixture.request.clone(),
                 limit: 20,
                 cursor: None,

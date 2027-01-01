@@ -124,6 +124,7 @@ fn exact_response_edge_skips_a_siblings_pending_tool_handoff() {
             AgentTurnStatus::Completed,
             vec![execution("model", "profile", "regular", "b")],
             RequestCompletion {
+                downstream_delivered: true,
                 terminal: false,
                 tool_batch: Some(batch),
             },

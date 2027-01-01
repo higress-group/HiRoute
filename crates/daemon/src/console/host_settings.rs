@@ -5,6 +5,27 @@ use hiroute_product_session::{failure::DesktopFailure, session::query};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+const GATEWAY_CONFIG_UNAVAILABLE: &str = "GATEWAY_LISTENER_CONFIG_UNAVAILABLE";
+const PROXY_CONFIG_ERROR: &str = "SUBSCRIPTION_PROXY_INVALID_OR_UNAVAILABLE";
+
+fn gateway_error(error: GatewayListenerError) -> &'static str {
+    match error {
+        GatewayListenerError::InvalidConfiguration => "GATEWAY_LISTENER_CONFIG_INVALID",
+        GatewayListenerError::Unavailable => GATEWAY_CONFIG_UNAVAILABLE,
+        GatewayListenerError::AddressUnavailable => "GATEWAY_LISTENER_ADDRESS_UNAVAILABLE",
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    unavailable: &'static str,
+    action: impl FnOnce() -> Result<T, DesktopFailure> + Send + 'static,
+) -> Result<T, DesktopFailure> {
+    tokio::task::spawn_blocking(action)
+        .await
+        .map_err(|_| unavailable)?
+}
+
 pub(super) fn is_host_product(name: &str) -> bool {
     matches!(
         name,
@@ -27,17 +48,25 @@ pub(super) async fn command(
     name: &str,
     args: Value,
 ) -> Result<Value, DesktopFailure> {
+    if !server.local_service_controls
+        && !matches!(name, "diagnostic_status" | "set_diagnostic_level")
+    {
+        return Err("SERVICE_UNAVAILABLE".into());
+    }
     match name {
         "gateway_listener_status" => {
             empty(args)?;
-            let config = GatewayListenerStore::new(server.layout.gateway_config_root())
-                .load_or_default()
-                .map_err(|e| e.to_string())?;
-            let address = config
-                .applied_address()
-                .map_err(|e| e.to_string())?
-                .and_then(|a| connect_address(a).ok())
-                .map(|a| a.to_string());
+            let store = GatewayListenerStore::new(server.layout.gateway_config_root());
+            let (config, address) = blocking(GATEWAY_CONFIG_UNAVAILABLE, move || {
+                let config = store.load_or_default().map_err(gateway_error)?;
+                let address = config
+                    .applied_address()
+                    .map_err(gateway_error)?
+                    .and_then(|a| connect_address(a).ok())
+                    .map(|a| a.to_string());
+                Ok((config, address))
+            })
+            .await?;
             let agents: Value = query(
                 &server.client,
                 "ListAgents",
@@ -76,40 +105,43 @@ pub(super) async fn command(
             if matches!(input.input.scope, Scope::External) && !input.input.accept_remote_risk {
                 return Err("REMOTE_LISTENER_CONFIRMATION_REQUIRED".into());
             }
-            let store = GatewayListenerStore::new(server.layout.gateway_config_root());
-            let mut desired = store.load_or_default().map_err(|e| e.to_string())?.desired;
-            desired.address = if matches!(input.input.scope, Scope::External) {
+            let address = if matches!(input.input.scope, Scope::External) {
                 "0.0.0.0"
             } else {
                 "127.0.0.1"
-            }
-            .into();
-            store.configure(desired).map_err(|e| e.to_string())?;
-            restart(server)?;
-            Ok(Value::Null)
+            };
+            let server = Arc::clone(server);
+            blocking(GATEWAY_CONFIG_UNAVAILABLE, move || {
+                let store = GatewayListenerStore::new(server.layout.gateway_config_root());
+                let mut desired = store.load_or_default().map_err(gateway_error)?.desired;
+                desired.address = address.into();
+                store.configure(desired).map_err(gateway_error)?;
+                restart(&server)?;
+                Ok(Value::Null)
+            })
+            .await
         }
         "gateway_listener_recover" => {
             empty(args)?;
-            GatewayListenerStore::new(server.layout.gateway_config_root())
-                .recover()
-                .map_err(|e| e.to_string())?;
-            restart(server)?;
-            Ok(Value::Null)
+            let server = Arc::clone(server);
+            blocking(GATEWAY_CONFIG_UNAVAILABLE, move || {
+                GatewayListenerStore::new(server.layout.gateway_config_root())
+                    .recover()
+                    .map_err(gateway_error)?;
+                restart(&server)?;
+                Ok(Value::Null)
+            })
+            .await
         }
         "subscription_proxy_status" => {
             empty(args)?;
-            serde_json::to_value(
-                SubscriptionProxyStore::new(
-                    server
-                        .layout
-                        .storage_root()
-                        .parent()
-                        .ok_or("APP_DATA_UNAVAILABLE")?,
-                )
-                .view()
-                .map_err(|e| e.to_string())?,
-            )
-            .map_err(|_| "RESPONSE_DATA_INVALID".into())
+            let root = server.layout.storage_root();
+            let store = SubscriptionProxyStore::new(root.parent().ok_or("APP_DATA_UNAVAILABLE")?);
+            let view = blocking(PROXY_CONFIG_ERROR, move || {
+                store.view().map_err(|_| PROXY_CONFIG_ERROR.into())
+            })
+            .await?;
+            serde_json::to_value(view).map_err(|_| "RESPONSE_DATA_INVALID".into())
         }
         "subscription_proxy_apply" => {
             #[derive(Deserialize)]
@@ -118,17 +150,16 @@ pub(super) async fn command(
                 policy: SubscriptionProxyPolicy,
             }
             let input: Arguments = serde_json::from_value(args).map_err(|_| "REQUEST_INVALID")?;
-            SubscriptionProxyStore::new(
-                server
-                    .layout
-                    .storage_root()
-                    .parent()
-                    .ok_or("APP_DATA_UNAVAILABLE")?,
-            )
-            .configure(input.policy)
-            .map_err(|e| e.to_string())?;
-            restart(server)?;
-            Ok(Value::Null)
+            let server = Arc::clone(server);
+            blocking(PROXY_CONFIG_ERROR, move || {
+                let root = server.layout.storage_root();
+                SubscriptionProxyStore::new(root.parent().ok_or("APP_DATA_UNAVAILABLE")?)
+                    .configure(input.policy)
+                    .map_err(|_| PROXY_CONFIG_ERROR)?;
+                restart(&server)?;
+                Ok(Value::Null)
+            })
+            .await
         }
         "diagnostic_status" => {
             empty(args)?;
@@ -151,7 +182,7 @@ pub(super) async fn command(
                 .diagnostic_runtime
                 .clone()
                 .ok_or("DIAGNOSTICS_UNAVAILABLE")?;
-            tokio::task::spawn_blocking(move || {
+            blocking("DIAGNOSTICS_UNAVAILABLE", move || {
                 if runtime.override_active() {
                     return Err(DesktopFailure::from("DIAGNOSTIC_OVERRIDE_ACTIVE"));
                 }
@@ -171,8 +202,7 @@ pub(super) async fn command(
                 runtime.apply_saved_level(saved.level, saved.revision);
                 Ok(())
             })
-            .await
-            .map_err(|_| "DIAGNOSTICS_UNAVAILABLE")??;
+            .await?;
             diagnostics(server)
         }
         _ => Err("COMMAND_UNKNOWN".into()),
@@ -205,4 +235,25 @@ fn restart(server: &Server) -> Result<(), DesktopFailure> {
         })
         .map_err(|_| "SERVICE_UNAVAILABLE")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_gateway_config_returns_only_its_stable_code() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GatewayListenerStore::new(root.path());
+        std::fs::write(store.path(), b"invalid config").unwrap();
+        let failure = blocking(GATEWAY_CONFIG_UNAVAILABLE, move || {
+            Ok(store.load_or_default().map_err(gateway_error)?)
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(failure).unwrap(),
+            json!({"source": "native", "code": "GATEWAY_LISTENER_CONFIG_INVALID"})
+        );
+    }
 }

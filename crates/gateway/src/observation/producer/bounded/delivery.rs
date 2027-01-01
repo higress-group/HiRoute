@@ -1,7 +1,6 @@
 //! Bounded group delivery preserves original per-record ACK/NACK and gap ordering.
 use super::*;
 
-const RECORDS: usize = 32;
 const BYTES: usize = 256 * 1024;
 
 pub(super) fn drain_ready(
@@ -10,29 +9,39 @@ pub(super) fn drain_ready(
     expected: u64,
     records: &mut BTreeMap<u64, QueuedRecord>,
     flushes: &mut Vec<(u64, SyncSender<()>)>,
+    limit: usize,
 ) {
-    for message in receiver.try_iter().take(RECORDS - 1) {
-        match *message {
-            ProducerMessage::Record(record) => {
-                if record.sequence() < expected {
-                    drop(record);
-                    shared.dropped.fetch_add(1, Ordering::Relaxed);
-                } else if let Some(replaced) = records.insert(record.sequence(), record) {
-                    drop(replaced);
-                    shared.dropped.fetch_add(1, Ordering::Relaxed);
-                }
+    for message in receiver.try_iter().take(limit) {
+        collect_message(*message, shared, expected, records, flushes);
+    }
+}
+
+pub(super) fn collect_message(
+    message: ProducerMessage,
+    shared: &ProducerShared,
+    expected: u64,
+    records: &mut BTreeMap<u64, QueuedRecord>,
+    flushes: &mut Vec<(u64, SyncSender<()>)>,
+) {
+    match message {
+        ProducerMessage::Record(record) => {
+            if record.sequence() < expected {
+                // Legacy compaction may have settled an intervening record.
+                drop(record);
+                shared.dropped.fetch_add(1, Ordering::Relaxed);
+            } else if let Some(replaced) = records.insert(record.sequence(), record) {
+                drop(replaced);
+                shared.dropped.fetch_add(1, Ordering::Relaxed);
             }
-            ProducerMessage::GapHeartbeat => {
-                if let Some(content) = &shared.content {
-                    content.loss_wake_queued.store(false, Ordering::Release);
-                }
-            }
-            #[cfg(test)]
-            ProducerMessage::Flush {
-                through_sequence,
-                acknowledge,
-            } => flushes.push((through_sequence, acknowledge)),
         }
+        ProducerMessage::GapHeartbeat => {
+            shared.loss_wake_queued.store(false, Ordering::Release);
+        }
+        #[cfg(test)]
+        ProducerMessage::Flush {
+            through_sequence,
+            acknowledge,
+        } => flushes.push((through_sequence, acknowledge)),
     }
     #[cfg(not(test))]
     let _ = flushes;
@@ -44,16 +53,21 @@ pub(super) fn deliver_ready(
     pending: &mut BTreeMap<u64, QueuedRecord>,
     expected: &mut u64,
     contiguous_ceiling: Option<u64>,
+    batch_records: usize,
 ) {
-    let mut batch = Vec::with_capacity(RECORDS);
-    let mut owners = Vec::with_capacity(RECORDS);
-    let mut scratch = Vec::with_capacity(RECORDS);
+    let capacity = pending.len().min(batch_records);
+    let mut batch = Vec::with_capacity(capacity);
+    let mut owners = Vec::with_capacity(capacity);
+    let mut scratch = Vec::with_capacity(capacity);
     let mut bytes = 0usize;
-    for offset in 0..RECORDS {
+    let exact_gaps = shared.bound_lifecycle().is_some();
+    for offset in 0..batch_records {
         let sequence = expected.saturating_add(offset as u64);
-        if lock(&shared.pending_loss)
-            .iter()
-            .any(|loss| loss.first_sequence <= sequence && sequence <= loss.last_sequence)
+        if !exact_gaps
+            && lock(&shared.pending_loss).iter().any(|loss| {
+                loss.watermark.first_sequence <= sequence
+                    && sequence <= loss.watermark.last_sequence
+            })
         {
             break;
         }
@@ -83,7 +97,12 @@ pub(super) fn deliver_ready(
                     }
                 }
                 shared.sink_failures.fetch_add(1, Ordering::Relaxed);
-                restore_worker_loss(shared, sequence, ObservationLossReason::SinkFailed);
+                restore_worker_loss(
+                    shared,
+                    sequence,
+                    ObservationLossReason::SinkFailed,
+                    queued.bundle_version(),
+                );
                 drop(queued);
                 break;
             }
@@ -147,7 +166,12 @@ pub(super) fn deliver_ready(
                 _ => ObservationLossReason::SinkFailed,
             };
             shared.sink_failures.fetch_add(1, Ordering::Relaxed);
-            restore_worker_loss(shared, record.stamp.sequence, reason);
+            restore_worker_loss(
+                shared,
+                record.stamp.sequence,
+                reason,
+                record.stamp.bundle_version.clone(),
+            );
             stopped = true;
         }
         // Drop the temporary materialization before returning its queue credit.

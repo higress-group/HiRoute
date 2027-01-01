@@ -195,6 +195,7 @@ pub(crate) fn apply(
     };
     if let Some(replay) = super::replay_apply(
         ports.control.as_ref(),
+        &ports.workspace_id,
         hiroute_application_api::PrincipalKind::InteractiveUser,
         operation_kind,
         &payload.idempotency_key,

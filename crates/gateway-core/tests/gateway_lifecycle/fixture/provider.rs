@@ -62,6 +62,8 @@ pub(crate) struct PassthroughDecodedSse {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PassthroughProvider {
+    pub(crate) send_commit: Option<Arc<dyn RequestSendCommit>>,
+    pub(crate) send_guard: Option<Arc<dyn RequestSendGuard>>,
     pub(crate) local_reply_normalizations: Arc<AtomicUsize>,
     pub(crate) terminal_head_encodes: Arc<AtomicUsize>,
     pub(crate) terminal_body_encodes: Arc<AtomicUsize>,
@@ -70,6 +72,9 @@ pub(crate) struct PassthroughProvider {
     pub(crate) terminal_request_releases: Arc<AtomicUsize>,
     pub(crate) materialized_attempts: Arc<AtomicUsize>,
     pub(crate) materialize_delay: Option<Duration>,
+    pub(crate) failure_confirmation_error: Option<Arc<str>>,
+    pub(crate) failure_confirmation_delay: Option<Duration>,
+    pub(crate) failure_confirmation_provider: Option<ProviderClassificationFacts>,
     pub(crate) materialization_failure: Option<AttemptMaterializationFailure>,
     pub(crate) materialization_failures_remaining: Arc<AtomicUsize>,
     pub(crate) materialization_raw_error: Option<Arc<str>>,
@@ -240,6 +245,8 @@ impl ProviderRuntimePort for PassthroughProvider {
         }
         Ok((
             PreparedAttemptHttpRequest {
+                send_commit: self.send_commit.clone(),
+                send_guard: self.send_guard.clone(),
                 network_route: None,
                 head: PreparedRequestHead {
                     method: logical.head.method.clone(),
@@ -374,6 +381,25 @@ impl ProviderRuntimePort for PassthroughProvider {
         ))
     }
 
+    async fn confirm_attempt_failure(
+        &self,
+        _state: &mut Self::AttemptState,
+        failure: &hiroute_gateway_core::runtime::driver::AttemptFailureFacts,
+        _deadline: Instant,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<ProviderClassificationFacts>, Arc<str>> {
+        if let Some(delay) = self.failure_confirmation_delay {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(error) = &self.failure_confirmation_error {
+            return Err(Arc::clone(error));
+        }
+        Ok(self
+            .failure_confirmation_provider
+            .clone()
+            .or_else(|| failure.provider.clone()))
+    }
+
     fn normalize_attempt_local_reply(
         &self,
         _state: &mut Self::AttemptState,
@@ -412,7 +438,7 @@ impl ProviderRuntimePort for PassthroughProvider {
         })
     }
 
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         _state: &mut Self::AttemptState,
         readiness: Option<&mut Self::Readiness>,

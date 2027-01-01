@@ -12,3 +12,9 @@ mod gate_and_cleanup;
 mod logical_driver;
 #[path = "attempt_exchange/timeouts_and_idle.rs"]
 mod timeouts_and_idle;
+
+#[path = "attempt_exchange/send_guard.rs"]
+mod send_guard;
+
+#[path = "attempt_exchange/send_commit.rs"]
+mod send_commit;

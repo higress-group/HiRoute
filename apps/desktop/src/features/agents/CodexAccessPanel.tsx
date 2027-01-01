@@ -28,25 +28,35 @@ export function CodexHistoryNotice({ language, mode, compact = false }: { langua
 }
 
 export function CodexAccessSettings({ access, mode, language, disabled, onMode }: {
-  access: CodexAccess; mode: 'profile' | 'root'; language: 'zh' | 'en'; disabled: boolean;
+  access?: CodexAccess | null; mode: 'profile' | 'root'; language: 'zh' | 'en'; disabled: boolean;
   onMode: (mode: 'profile' | 'root') => void;
 }) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
   return <div data-codex-access-mode={mode}>
     <label className="field"><span className="field-label">{text('接入方式', 'Connection mode')}</span>
-      <select className="select" aria-label={text('Codex 接入方式', 'Codex connection mode')} value={mode} disabled={disabled || access.slot_occupied} onChange={e => onMode(e.target.value as 'profile' | 'root')}>
+      <select className="select" aria-label={text('Codex 接入方式', 'Codex connection mode')} value={mode} disabled={disabled || access?.slot_occupied} onChange={e => onMode(e.target.value as 'profile' | 'root')}>
         <option value="profile">{text('按需使用 · 仅 CLI（推荐）', 'On demand · CLI only (recommended)')}</option>
         <option value="root">{text('设为默认 · CLI 和 Desktop（高级）', 'Use by default · CLI and Desktop (advanced)')}</option>
       </select>
     </label>
-    {access.slot_occupied && <p className="field-help">{text('切换接入方式前，请先停用并完成配置恢复。', 'Disable and finish restoring the configuration before switching modes.')}</p>}
+    {access?.slot_occupied && <p className="field-help">{text('切换接入方式前，请先停用并完成配置恢复。', 'Disable and finish restoring the configuration before switching modes.')}</p>}
     <Disclosure label={text('配置位置与会话历史', 'Configuration location and history')} language={language}>
-      <dl><div><dt>CODEX_HOME</dt><dd><code className="configuration-path">{access.codex_home}</code></dd></div>
+      {access ? <dl><div><dt>CODEX_HOME</dt><dd><code className="configuration-path">{access.codex_home}</code></dd></div>
         {access.slot_occupied && <div><dt>{text('目标文件', 'Target file')}</dt><dd><code className="configuration-path">{access.target_file}</code></dd></div>}
-      </dl>
+      </dl> : <p className="field-help">{text('工作站的 CODEX_HOME 和目标文件尚未核实。', 'The workstation CODEX_HOME and target file are unverified.')}</p>}
       <p className="field-help">{text('使用原有会话时需选择相同的 CODEX_HOME 和原 profile。独立 profile 不支持启动 Desktop。', 'Use the same CODEX_HOME and original profile for earlier sessions. The separate profile cannot launch Desktop.')}</p>
     </Disclosure>
   </div>;
+}
+
+export function CodexLaunchUnavailable({ language, desktop = false }: { language: 'zh' | 'en'; desktop?: boolean }) {
+  const text = (zh: string, en: string) => language === 'zh' ? zh : en;
+  return <div className="agent-launch-row"><div>
+    <strong>{text('启动命令', 'Launch command')}</strong>
+    <p>{desktop
+      ? text('工作站上的独立窗口尚无已核实的启动命令。', 'A launch command for the separate window is unverified.')
+      : text('工作站上的 CLI profile 尚无已核实的启动命令。', 'A launch command for the workstation CLI profile is unverified.')}</p>
+  </div><button className="btn" type="button" disabled>{text('复制启动命令', 'Copy launch command')}</button></div>;
 }
 
 export function CodexLaunchInstructions({ access, language, primary = false, compact = false }: {
@@ -77,27 +87,35 @@ export function CodexLaunchInstructions({ access, language, primary = false, com
     </div>;
 }
 
-export function CodexAccessPanel({ access, language, retryDisabled, onRetry }: {
-  access: CodexAccess; language: 'zh' | 'en'; retryDisabled: boolean; onRetry: () => Promise<void>;
+export function CodexAccessPanel({ access, language, retryDisabled, workstationReview = false, onRetry }: {
+  access?: CodexAccess | null; language: 'zh' | 'en'; retryDisabled: boolean; onRetry: () => Promise<void>;
+  workstationReview?: boolean;
 }) {
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
-  if (!access.slot_occupied && !access.pending_operation) return null;
-  const mode = access.selected_mode;
-  return <section className="fact-section" data-codex-access-mode={mode}>
-    <p className="field-help">{mode === 'profile'
+  if (!workstationReview && !access?.slot_occupied && !access?.pending_operation) return null;
+  const mode = access && (access.slot_occupied || access.pending_operation) ? access.selected_mode : undefined;
+  return <section className="fact-section" data-codex-access data-codex-access-mode={mode}>
+    {workstationReview && <div className="detail-section-head"><h3>{text('Codex 接入', 'Codex access')}</h3></div>}
+    <p className="field-help">{!mode
+      ? text('工作站接入方式未核实。CLI 可按需使用独立 profile，CLI 和 Desktop 也可共享默认接入。', 'The workstation connection mode is unverified. The CLI can use a separate profile on demand, or CLI and Desktop can share a default connection.')
+      : mode === 'profile' && workstationReview
+        ? text('按需使用 · Codex CLI 独立 profile。普通 Codex 与 Desktop 使用原配置。', 'On demand · separate Codex CLI profile. Ordinary Codex and Desktop use their original settings.')
+        : mode === 'profile'
       ? text('按需使用 · Codex CLI：复制命令到终端启动。普通 Codex 与 Desktop 保持原配置。', 'On demand · Codex CLI: copy the command to start in a terminal. Ordinary Codex and Desktop keep their settings.')
       : text('默认接入 · Codex CLI 和 Desktop：共享此配置目录的入口使用 HiRoute。', 'Default connection · Codex CLI and Desktop: entry points sharing this directory use HiRoute.')}</p>
-    <CodexHistoryNotice language={language} mode={mode} compact />
-    <CodexLaunchInstructions access={access} language={language} compact />
-    {!access.pending_operation && !access.access_revoked && access.conflict_fields.length > 0 && <div className="callout warn" role="alert" data-codex-restore-conflict>
+    {mode && <CodexHistoryNotice language={language} mode={mode} compact />}
+    {workstationReview ? <div data-codex-launch-instructions><CodexLaunchUnavailable language={language} /></div>
+      : access && <CodexLaunchInstructions access={access} language={language} compact />}
+    {access && !access.pending_operation && !access.access_revoked && access.conflict_fields.length > 0 && <div className="callout warn" role="alert" data-codex-restore-conflict>
       <UiIcon name="warning" /><div>
       <strong>{text('HiRoute 管理的配置已被修改', 'HiRoute-managed settings changed')}</strong>
-      <p>{text('原连接仍有效。点击“停用”可检查当前配置并确认还原。', 'The connection is still active. Click Disable to review and confirm restoration.')}</p>
+      <p>{workstationReview ? text('请在工作站上检查冲突并审阅恢复。', 'Check the conflicts and review restoration on the workstation.')
+        : text('原连接仍有效。点击“停用”可检查当前配置并确认还原。', 'The connection is still active. Click Disable to review and confirm restoration.')}</p>
       <p><code className="configuration-path">{access.target_file}</code></p>
       <ul>{access.conflict_fields.map(field => <li key={field}><code>{field}</code></li>)}</ul>
       </div>
     </div>}
-    {access.pending_operation && <div className="callout warn" role="alert">
+    {access?.pending_operation && <div className="callout warn" role="alert">
       <UiIcon name="warning" /><div>
       <p>{access.access_revoked
         ? text('已停用，配置文件待清理。旧令牌已失效。', 'Disabled; configuration cleanup is pending. The old token is invalid.')
@@ -107,7 +125,7 @@ export function CodexAccessPanel({ access, language, retryDisabled, onRetry }: {
       <p>{access.access_revoked
         ? text('请修复所列冲突，或自行清理 HiRoute 受管字段后重新检查。无关设置和注释可以保留。清理完成前，新的配置保存会暂停。', 'Resolve the listed conflicts, or remove the HiRoute-managed fields and recheck. Unrelated settings and comments can remain. New configuration saves wait until cleanup finishes.')
         : text('请先保存自己的编辑，恢复操作开始后发生的文件改动，再重新检查。完成前新的配置保存会暂停。HiRoute 不会强制覆盖文件。', 'Save your edits, undo file changes made since this operation started, then recheck. New configuration saves wait until it finishes. HiRoute will not force an overwrite.')}</p>
-      <button className="btn" disabled={retryDisabled} onClick={() => void onRetry()}>{text('重新检查并继续原操作', 'Recheck and resume operation')}</button>
+      <button className="btn" disabled={workstationReview || retryDisabled} onClick={() => { if (!workstationReview && !retryDisabled) void onRetry(); }}>{text('重新检查并继续原操作', 'Recheck and resume operation')}</button>
       </div>
     </div>}
   </section>;

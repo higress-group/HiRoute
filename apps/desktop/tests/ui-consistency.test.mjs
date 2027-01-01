@@ -65,10 +65,12 @@ test('product collapsibles use the shared accessible Disclosure', () => {
   assert.deepEqual(offenders, []);
 });
 
-test('the routing connection name is direct and documents its stable Agent identity', () => {
+test('the connection name explains client usage and warns about renaming', () => {
   const editor = read('src/plan-editor.tsx');
-  assert.match(editor, /接入模型名/);
-  assert.match(editor, /在 Agent 中使用此名称调用这条智能路由。创建后保持稳定。/);
+  assert.match(editor, /对外模型名称（model）/);
+  assert.match(editor, /客户端调用此路由时，将 model 参数设为这个名称。/);
+  assert.match(editor, /发布生效后，旧名称.*将失效/);
+  assert.match(editor, /After publication, .*will stop working/);
   assert.doesNotMatch(editor, /Agent 调用名称|稳定模型名/);
 });
 

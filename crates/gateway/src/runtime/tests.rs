@@ -79,12 +79,14 @@ async fn runtime_state_independent_adapter_allows_only_one_same_generation_write
     let store = Arc::new(IndependentCasStore::default());
     let key = RuntimeStateKey::binding("binding-a");
     let disabled = RuntimeStateEntry {
+        fallback: None,
         generation: 1,
         health: RuntimeHealth::Disabled,
         probe_lease_until: None,
         transient_backoff_step: 0,
     };
     let cooling = RuntimeStateEntry {
+        fallback: None,
         generation: 1,
         health: RuntimeHealth::CoolingDown {
             until: Instant::now() + Duration::from_secs(30),
@@ -131,6 +133,7 @@ async fn runtime_state_in_memory_adapter_rejects_non_incrementing_next_generatio
             &key,
             0,
             RuntimeStateEntry {
+                fallback: None,
                 generation: 0,
                 health: RuntimeHealth::Disabled,
                 probe_lease_until: None,
@@ -145,12 +148,53 @@ async fn runtime_state_in_memory_adapter_rejects_non_incrementing_next_generatio
 }
 
 #[tokio::test]
+async fn expired_local_probe_cannot_complete_after_its_lease() {
+    let store = InMemoryRuntimeStateStore::default();
+    let key = RuntimeStateKey::binding("expired-probe");
+    let expired = Instant::now() - Duration::from_secs(1);
+    store.insert(
+        key.clone(),
+        RuntimeStateEntry {
+            fallback: None,
+            generation: 8,
+            health: RuntimeHealth::CoolingDown { until: expired },
+            probe_lease_until: Some(expired),
+            transient_backoff_step: 1,
+        },
+    );
+    assert_eq!(
+        store.read(&key, &scope()).await.unwrap().probe_lease_until,
+        None
+    );
+    let next = RuntimeStateEntry {
+        generation: 9,
+        ..Default::default()
+    };
+    assert_eq!(
+        store
+            .compare_and_swap(&key, 8, next, &scope())
+            .await
+            .unwrap(),
+        CasOutcome::Conflict
+    );
+    let permit = acquire_target_permit(&store, &key, &scope())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.entry(&key).generation, 9);
+    validate_permit(&store, &key, permit, &scope())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn expired_cooldown_probe_lease_covers_the_bounded_attempt() {
     let store = InMemoryRuntimeStateStore::default();
     let key = RuntimeStateKey::binding("slow-model-binding");
     store.insert(
         key.clone(),
         RuntimeStateEntry {
+            fallback: None,
             generation: 7,
             health: RuntimeHealth::CoolingDown {
                 until: Instant::now() - Duration::from_secs(1),
@@ -339,6 +383,7 @@ async fn overload_uses_default_and_successful_probe_resets_transient_step() {
     store.insert(
         key.clone(),
         RuntimeStateEntry {
+            fallback: None,
             generation: 4,
             health: RuntimeHealth::CoolingDown {
                 until: Instant::now() - Duration::from_millis(1),
@@ -459,6 +504,7 @@ async fn agent_grant_failed_probe_releases_lease_without_changing_prior_health_o
         store.insert(
             key.clone(),
             RuntimeStateEntry {
+                fallback: None,
                 generation: 7,
                 health: RuntimeHealth::CoolingDown {
                     until: expired_until,
@@ -470,6 +516,7 @@ async fn agent_grant_failed_probe_releases_lease_without_changing_prior_health_o
         store.insert(
             credential.clone(),
             RuntimeStateEntry {
+                fallback: None,
                 generation: 11,
                 health: RuntimeHealth::CoolingDown {
                     until: expired_until,
@@ -512,6 +559,7 @@ async fn agent_grant_failed_probe_releases_lease_without_changing_prior_health_o
         assert_eq!(
             store.entry(&key),
             RuntimeStateEntry {
+                fallback: None,
                 generation: 9,
                 health: RuntimeHealth::CoolingDown {
                     until: expired_until,
@@ -523,6 +571,7 @@ async fn agent_grant_failed_probe_releases_lease_without_changing_prior_health_o
         assert_eq!(
             store.entry(&credential),
             RuntimeStateEntry {
+                fallback: None,
                 generation: 13,
                 health: RuntimeHealth::CoolingDown {
                     until: expired_until,
@@ -555,6 +604,7 @@ async fn agent_grant_stale_failed_probe_cannot_release_another_generation() {
     store.insert(
         key.clone(),
         RuntimeStateEntry {
+            fallback: None,
             generation: 7,
             health: RuntimeHealth::CoolingDown {
                 until: Instant::now() - Duration::from_secs(1),
@@ -664,4 +714,59 @@ async fn agent_grant_credential_and_quota_failures_still_update_shared_authority
             }
         }
     }
+}
+
+#[tokio::test]
+async fn fallback_copy_never_authorizes_a_send_or_probe_completion() {
+    use super::state::validate_attempt_permits;
+    use crate::ports::RuntimeStateFallback;
+    let store = InMemoryRuntimeStateStore::default();
+    let key = RuntimeStateKey::binding("strict");
+    let request = scope();
+    let active = acquire_target_permit(&store, &key, &request)
+        .await
+        .unwrap()
+        .unwrap();
+    let local = (1 << 63) + 1;
+    store.insert(
+        key.clone(),
+        RuntimeStateEntry {
+            generation: local,
+            fallback: Some(RuntimeStateFallback { shared: 0, local }),
+            ..Default::default()
+        },
+    );
+    let permits = OwnedAttemptStatePermits::without_credential(key.clone(), active);
+    assert_eq!(
+        validate_attempt_permits(&store, permits.borrowed(), &request).await,
+        Err(super::StateAccessError::Conflict)
+    );
+    store.insert(
+        key.clone(),
+        RuntimeStateEntry {
+            health: RuntimeHealth::CoolingDown {
+                until: Instant::now() - Duration::from_secs(1),
+            },
+            ..Default::default()
+        },
+    );
+    let probe = acquire_target_permit(&store, &key, &request)
+        .await
+        .unwrap()
+        .unwrap();
+    store.insert(
+        key.clone(),
+        RuntimeStateEntry {
+            generation: local,
+            fallback: Some(RuntimeStateFallback { shared: 1, local }),
+            probe_lease_until: Some(request.deadline()),
+            ..Default::default()
+        },
+    );
+    let permits = OwnedAttemptStatePermits::without_credential(key.clone(), probe);
+    assert_eq!(
+        confirm_success(&store, permits.borrowed(), &request).await,
+        Err(super::StateAccessError::Conflict)
+    );
+    assert_eq!(store.entry(&key).generation, local);
 }

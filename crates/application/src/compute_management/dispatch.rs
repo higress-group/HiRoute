@@ -17,7 +17,6 @@ use hiroute_application_api::{
     PrincipalKind, RELEASE_SUBSCRIPTION_CHECK_OPERATION_V2,
     RegisteredModelConnectionCheckRequestV1, SavedModelConnectionCheckRequestV1,
 };
-use hiroute_domain::WorkspaceId;
 use serde_json::Value;
 
 use crate::ApplicationService;
@@ -122,7 +121,7 @@ pub(crate) fn dispatch_compute_management(
                 return failed(ErrorCode::InvalidArguments, request_id);
             }
             if let Ok(Some(operation)) = ports.control.operation_for_idempotency(
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 grant.principal_kind,
                 APPLY_SUBSCRIPTION_CHECK_OPERATION_V2,
                 &apply.idempotency_key,
@@ -177,7 +176,7 @@ pub(crate) fn dispatch_compute_management(
                 Ok(value) => value,
                 Err(_) => return failed(ErrorCode::InvalidArguments, request_id),
             };
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(value) => value.revisions,
                 Err(_) => return failed(ErrorCode::DaemonUnavailable, request_id),
             };
@@ -185,7 +184,7 @@ pub(crate) fn dispatch_compute_management(
                 .control
                 .validate_protected_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     RELEASE_SUBSCRIPTION_CHECK_OPERATION_V2,
                     &digest,
@@ -319,7 +318,7 @@ pub(crate) fn dispatch_compute_management(
                 return failed(ErrorCode::InvalidArguments, request_id);
             }
             if let Ok(Some(operation)) = ports.control.operation_for_idempotency(
-                &WorkspaceId::default(),
+                &ports.workspace_id,
                 PrincipalKind::InteractiveUser,
                 APPLY_COMPUTE_SAVE_OPERATION_V2,
                 &apply.idempotency_key,
@@ -367,7 +366,7 @@ pub(crate) fn dispatch_compute_management(
                 Ok(value) => value,
                 Err(_) => return failed(ErrorCode::InvalidArguments, request_id),
             };
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(value) => value.revisions,
                 Err(_) => return failed(ErrorCode::DaemonUnavailable, request_id),
             };
@@ -375,7 +374,7 @@ pub(crate) fn dispatch_compute_management(
                 .control
                 .validate_protected_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     CHECK_NATIVE_MODEL_CONNECTION_OPERATION_V1,
                     &digest,
@@ -406,7 +405,7 @@ pub(crate) fn dispatch_compute_management(
                 Ok(value) => value,
                 Err(_) => return failed(ErrorCode::InvalidArguments, request_id),
             };
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(value) => value.revisions,
                 Err(_) => return failed(ErrorCode::DaemonUnavailable, request_id),
             };
@@ -414,7 +413,7 @@ pub(crate) fn dispatch_compute_management(
                 .control
                 .validate_protected_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     CHECK_REGISTERED_MODEL_CONNECTION_OPERATION_V1,
                     &digest,
@@ -446,7 +445,7 @@ pub(crate) fn dispatch_compute_management(
                 Ok(value) => value,
                 Err(_) => return failed(ErrorCode::InvalidArguments, request_id),
             };
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(value) => value.revisions,
                 Err(_) => return failed(ErrorCode::DaemonUnavailable, request_id),
             };
@@ -455,7 +454,7 @@ pub(crate) fn dispatch_compute_management(
                     .control
                     .validate_protected_capability(
                         &grant.capability,
-                        &WorkspaceId::default(),
+                        &ports.workspace_id,
                         grant.principal_kind,
                         PREPARE_DISCOVERED_MODEL_CONNECTION_OPERATION_V1,
                         &digest,
@@ -489,7 +488,7 @@ pub(crate) fn dispatch_compute_management(
                 Ok(value) => value,
                 Err(_) => return failed(ErrorCode::InvalidArguments, request_id),
             };
-            let revisions = match ports.control.snapshot(&WorkspaceId::default()) {
+            let revisions = match ports.control.snapshot(&ports.workspace_id) {
                 Ok(value) => value.revisions,
                 Err(_) => return failed(ErrorCode::DaemonUnavailable, request_id),
             };
@@ -497,7 +496,7 @@ pub(crate) fn dispatch_compute_management(
                 .control
                 .validate_protected_capability(
                     &grant.capability,
-                    &WorkspaceId::default(),
+                    &ports.workspace_id,
                     grant.principal_kind,
                     CHECK_SAVED_MODEL_CONNECTION_OPERATION_V1,
                     &digest,

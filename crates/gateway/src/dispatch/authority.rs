@@ -258,12 +258,19 @@ impl AuthenticatedRequest {
             core,
         )
         .with_native_consumer(self.grant.consumer)
+        .with_request_snapshot(self.publication.request_snapshot.as_ref().map(Arc::clone))
         .with_codex_parallel_tools_allowed(parallel_tools_allowed)
         .with_web_search_allowed(self.run.as_ref().is_none_or(|run| run.network_allowed())))
     }
 
     pub fn request_started_at(&self) -> Instant {
         self.request_started_at
+    }
+
+    pub(crate) fn request_snapshot(
+        &self,
+    ) -> Option<&Arc<crate::server::remote::bundle::RequestSnapshot>> {
+        self.publication.request_snapshot.as_ref()
     }
 
     pub fn selector_deadline(&self) -> Instant {

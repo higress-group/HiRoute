@@ -337,7 +337,7 @@ try {
     await setLabel('Base URL','https://synthetic.invalid/v1');
     await setLabel('API Key','synthetic-fixture-key');
     await click('#mc-connection-form button','Edit models manually');
-    await setLabel('Model ID','fixture-unlinked-model');
+    await setLabel('Upstream model name (model)','fixture-unlinked-model');
     await click('.modal-foot button','Check and save');
     await waitFor(client, `document.querySelector('.trial-recovery')?.textContent.includes('Use this saved model')`);
     assert.equal(await evaluate(client, `trialTrace.filter(x=>x.command==='check_model_connection_v2').length`),1);

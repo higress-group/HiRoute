@@ -45,6 +45,32 @@ function seedUserText(control, request, textValue) {
   control.texts[contentId] = textValue;
 }
 
+const terminalFact = (outcome, fields = {}) => ({
+  event_id: 'terminal', sequence: 3, event_kind: 'request_finished', outcome,
+  occurred_at_ms: 1, attempt_ordinal: null, native_model: null, input_tokens: null,
+  output_tokens: null, cache_read_tokens: null, cache_write_tokens: null,
+  reasoning_tokens: null, sensitive_fields_deleted: false, ...fields,
+});
+const attemptFact = (ordinal, evidence) => terminalFact(null, {
+  event_id: `attempt-${ordinal}`, sequence: ordinal, event_kind: 'attempt_finished',
+  attempt_ordinal: ordinal, attempt_failure: evidence,
+});
+async function openFailureRecord(language, outcome, facts) {
+  await fresh(control => {
+    control.language = language;
+    seedSimple(control, Date.now() - 60_000, { outcome, attempted_model_count: outcome === 'postcommit_transport_failed' ? 2 : 0 });
+    seedUserText(control, control.requests['observation-session/simple'][0], 'View request results');
+    control.views.facts = facts;
+  });
+  const label = language === 'zh' ? '运行记录' : 'Run record';
+  await until(() => button(label) && !button(label).disabled, 'available run record');
+  button(label).click();
+  await until(() => reads('facts').length > 0 && document.querySelector('.run-inspector'), 'facts request');
+  assert(queryOf(reads('facts')[0]).include_failure_evidence === true, 'Run record did not opt into failure evidence');
+}
+const factValue = label => [...document.querySelectorAll('.run-inspector .fact-kv dt')]
+  .find(element => element.textContent === label)?.nextElementSibling?.textContent;
+
 const emptySummary = { models: [], scored_stage_count: 0, unrated_stage_count: 0, session_count: 0, available_revisions: [] };
 const openQuality = () => { const disclosure = document.querySelector('.session-model-performance summary'); if (disclosure && !disclosure.parentElement.open) disclosure.click(); };
 
@@ -276,9 +302,9 @@ const scenarios = [
       };
     });
     await until(() => rows()[0]?.textContent.includes('The first prompt was saved'), 'completed first-title preview');
-    assert(rows()[0].textContent.includes('记录不完整'), 'A complete first preview erased a later request gap');
+    assert(rows()[0].textContent.includes('已采集正文不完整'), 'A complete first preview erased a later request gap');
     completeness = 'complete'; c().bumpRefresh();
-    await until(() => rows()[0] && !rows()[0].textContent.includes('记录不完整'), 'recovered authoritative summary');
+    await until(() => rows()[0] && !rows()[0].textContent.includes('已采集正文不完整'), 'recovered authoritative summary');
   }],
   ['pending indexes and complete empty searches have distinct outcomes', async () => {
     await fresh(control => {
@@ -916,7 +942,7 @@ const scenarios = [
       control.requests['observation-session/complex'] = Array.from({ length: 30 }, (_, index) => control.makeRequest('observation-session/complex', index, at + index * 1000, { outcome: 'failed', attempted_model_count: 0, content_completeness: 'partial' }));
     });
     await until(() => rows().length === 1, 'complex session row');
-    await until(() => rows()[0].querySelector('.badge')?.textContent.includes('记录不完整'), 'incomplete-content badge');
+    await until(() => rows()[0].querySelector('.badge')?.textContent.includes('已采集正文不完整'), 'incomplete-content badge');
     rows()[0].click();
     await until(() => document.querySelector('.request-timeline summary')?.textContent.includes('30'), 'full request list');
     assert(document.querySelectorAll('.request-timeline .list-row').length === 30, 'Failed requests were filtered out');
@@ -1228,6 +1254,238 @@ const scenarios = [
     c().bumpRefresh();
     await until(() => document.querySelector('.v3-recent')?.textContent.includes('Home 后续真实输入'), 'Home title refreshed with activity');
   }],
+  ['upstream bodies follow the displayed routing request across delayed and paged reads', async () => {
+    const session = 'observation-session/upstream';
+    const earlier = 'request/earlier', latest = 'request/latest';
+    const timeline = deferred(), delayedAttempt = deferred();
+    const json = '{"large":9007199254740993,"large":1,"literal":"<script>"}';
+    const sse = ': heartbeat\r\nevent: delta\r\nid: 7\r\ndata: {"delta":\r\ndata: "hi"}\r\n\r\nid:\r\ndata: [DONE]\r\n\r\ndata: pending';
+    const binary = [239, 187, 191, 255, 0, 128, 13, 10];
+    const bytes = source => [...new TextEncoder().encode(source)];
+    const body = (value, truncated = false) => ({
+      bytes: value, observed_bytes: value.length + (truncated ? 10 : 0), truncated, complete: !truncated,
+    });
+    const attempt = (id, ordinal) => ({
+      capture_id: `${id}/${ordinal}`, attempt_ordinal: ordinal,
+      payload: {
+        request_id: id, attempt_ordinal: ordinal, upstream_protocol: 'responses',
+        ...(ordinal === 0 ? {} : { response_status: 200 }),
+        streaming: true, request: body(id === latest ? bytes(json) : binary),
+        response: body(id === latest ? bytes(sse) : [], id === latest),
+      },
+    });
+    const attempts = [], facts = [];
+    let failFirstContinuation = true;
+    const capture = () => document.querySelector('.upstream-capture-records');
+    let releaseTimeline = false, blockRouting = false;
+    await fresh(control => {
+      control.management = true;
+      control.language = 'en';
+      const at = Date.now() - 10_000;
+      const rows = Array.from({ length: 52 }, (_, i) => control.makeRequest(session, i, at + i, {
+        ...(i === 0 ? { request_id: earlier } : i === 51 ? { request_id: latest } : {}), outcome: 'accepted',
+      }));
+      control.requests[session] = rows;
+      control.views.timeline = async query => {
+        if (!releaseTimeline) await timeline.promise;
+        return control.defaultRead('timeline', query);
+      };
+      control.views.facts = query => {
+        facts.push(query.request_id);
+        return control.defaultRead('facts', query);
+      };
+      control.views.routing_timeline = query => {
+        if (blockRouting) throw { code: 'SCOPE_TOO_LARGE' };
+        return {
+          complete: true, watermark: 'upstream', turns: query.after_watermark ? [] : [rows[0], rows[51]].map(row => ({
+            turn_id: row.request_id, agent_turn_id: null, plan_id: null, segment_id: null,
+            started_at_ms: row.started_at_ms, boundary: 'unknown', status: 'completed',
+            relays: [], transitions: [], protected_turn_ids: [], cost_by_model: [], content_digest: row.request_id,
+            requests: (row.request_id === earlier ? [row, rows[1]] : [row]).map(request => ({
+              ...request, duration_ms: 1, native_model: 'fixture', input_tokens: 1, output_tokens: 1,
+              cache_read_tokens: null, cache_read_share: null, costs: [],
+            })),
+          })),
+        };
+      };
+      control.handlers.workspace_upstream_capture_attempts = query => {
+        attempts.push([query.request_id, query.after_attempt]);
+        if (query.request_id === latest && query.after_attempt === 0) {
+          if (failFirstContinuation) {
+            failFirstContinuation = false;
+            throw { code: 'OBSERVATION_QUERY_BUSY' };
+          }
+          return { attempts: [attempt(latest, 1)], next_after_attempt: 1 };
+        }
+        if (query.request_id === latest && query.after_attempt === 1) return delayedAttempt.promise;
+        return { attempts: [attempt(query.request_id, 0)], next_after_attempt: query.request_id === latest ? 0 : null };
+      };
+    });
+    try {
+      await until(() => document.querySelector('.routing-turn-detail strong')?.textContent === 'T2', 'latest routing detail');
+      const run = button('Run record');
+      assert(run && !run.disabled, 'Displayed routing request could not open its run record while history was loading');
+      run.click();
+      await until(() => capture()?.querySelector('.upstream-capture-attempt'), 'retained bodies');
+      assert(JSON.stringify(attempts) === JSON.stringify([[latest, null]]),
+        'Run record queried raw bodies for a request other than the displayed latest request');
+      assert(capture().querySelector('h5')?.textContent.includes('No HTTP status received'),
+        'An attempt with omitted response_status did not show the missing status label');
+      const [request, response] = capture().querySelectorAll('details');
+      request.querySelector('summary').click();
+      response.querySelector('summary').click();
+      await until(() => response.querySelectorAll('li').length === 3 && request.querySelector('pre'), 'formatted JSON and SSE');
+      assert(request.querySelector('pre').textContent.includes('\n  "large": 9007199254740993,\n  "large": 1'),
+        'Formatted JSON changed the value or dropped a duplicate key');
+      assert(response.innerText.includes('delta · ID 7') && response.innerText.includes('Unterminated event')
+        && response.innerText.includes('Body truncated.') && response.innerText.includes('Body capture incomplete.')
+        && response.innerText.includes(`${bytes(sse).length + 10} observed bytes`),
+      'SSE framing or completeness evidence was lost');
+      assert(request.innerText.includes('Body capture complete.'), 'Complete request body status was lost');
+      const terminalEvent = response.querySelectorAll('li')[1];
+      assert(terminalEvent.querySelector('pre').textContent === '[DONE]', 'SSE terminal marker was lost');
+      assert(!terminalEvent.innerText.includes('· ID'), 'An empty SSE ID was rendered');
+      for (const [disclosure, source] of [[request, json], [response, sse]]) {
+        [...disclosure.querySelectorAll('button')].find(node => node.textContent === 'Raw text').click();
+        await until(() => disclosure.querySelector('pre')?.textContent === source, 'untouched raw text');
+      }
+
+      releaseTimeline = true;
+      timeline.resolve();
+      // Facts share the two bounded observation reader slots with history/title reads.
+      await until(() => facts.length > 0, 'selected request facts after history releases its reader slots');
+      assert(facts.every(id => id === latest), 'Run record facts did not follow the displayed request');
+      assert(attempts.length === 1, 'Late conversation history changed the capture request');
+      button('Conversation').click();
+      await until(() => capture()?.dataset.requestId === earlier, 'default conversation request');
+      button('Routing timeline').click();
+      await until(() => capture()?.dataset.requestId === latest && document.querySelector('.routing-turn-detail strong')?.textContent === 'T2',
+        'latest routing turn and run record after viewing conversation');
+      await until(() => button('More upstream attempts'), 'latest upstream attempts reloaded');
+      button('More upstream attempts').click();
+      await until(() => capture().querySelector('[role="alert"]'), 'attempt page read failed');
+      assert(capture().querySelectorAll('.upstream-capture-attempt').length === 1, 'Retryable page failure discarded loaded attempts');
+      capture().querySelector('[role="alert"] button').click();
+      await until(() => capture().querySelectorAll('.upstream-capture-attempt').length === 2, 'retry appended next attempt');
+      button('More upstream attempts').click();
+      await until(() => attempts.some(([id, cursor]) => id === latest && cursor === 1), 'attempt page in flight');
+      document.querySelector('.routing-turn[data-turn-id="request/earlier"]').click();
+      await until(() => capture()?.dataset.requestId === earlier && capture().querySelector('details'), 'earlier selection');
+      delayedAttempt.resolve({ attempts: [attempt(latest, 2)], next_after_attempt: null });
+      await tick();
+      assert(capture().querySelectorAll('.upstream-capture-attempt').length === 1 && attempts.at(-1)[1] === null,
+        'A late page or cursor crossed into a different request');
+      const binaryView = capture().querySelector('details');
+      binaryView.querySelector('summary').click();
+      await until(() => binaryView.querySelector('pre')?.textContent === 'ef bb bf ff 00 80 0d 0a', 'binary hex preview');
+
+      // Exercise the download action and read its actual object URL before revocation.
+      const originalClick = HTMLAnchorElement.prototype.click;
+      let download;
+      HTMLAnchorElement.prototype.click = function () {
+        download = { filename: this.download, bytes: fetch(this.href).then(result => result.arrayBuffer()) };
+      };
+      try {
+        button('Download retained bytes').click();
+        assert(download?.filename === 'upstream-attempt-0-request.bin', 'Binary download was missing');
+        assert(JSON.stringify([...new Uint8Array(await download.bytes)]) === JSON.stringify(binary),
+          'Binary download did not preserve retained bytes');
+      } finally {
+        HTMLAnchorElement.prototype.click = originalClick;
+      }
+
+      button('View conversation').click();
+      await until(() => document.querySelector('.request-timeline'), 'conversation request list');
+      document.querySelector('.request-timeline summary').click();
+      await until(() => button('Load more requests'), 'conversation history pager');
+      button('Load more requests').click();
+      await until(() => document.querySelectorAll('.request-timeline .list-row').length === 52, 'second history page');
+      button('Routing timeline').click();
+      await until(() => capture()?.dataset.requestId === earlier, 'pinned routing request after paginating conversation');
+      document.querySelectorAll('.routing-turn-detail .routing-request')[1].click();
+      await until(() => capture()?.dataset.requestId === 'request/upstream/1' && capture().querySelector('details'), 'second request in the same turn');
+      assert(attempts.every(([id, cursor]) => cursor === null || id === latest), 'Capture paging escaped its request');
+
+      blockRouting = true;
+      window.dispatchEvent(new Event('hiroute-content-invalidated'));
+      await until(() => document.querySelector('[data-error-code="SCOPE_TOO_LARGE"]')
+        && button('Routing timeline')?.getAttribute('aria-pressed') === 'true', 'blocked routing timeline');
+      assert(!document.querySelector('.run-inspector'), 'Inspector remained open without a run request');
+      assert(!document.querySelector('.session-layout.with-inspector'), 'A missing run request left an empty inspector column');
+      assert(button('Run record')?.disabled && !button('Hide run record'), 'Run record toggle offered an unavailable inspector');
+      assert(visible(document.querySelector('[aria-label="Clear this session"]')), 'Clear session was hidden without an inspector');
+    } finally {
+      timeline.resolve();
+      delayedAttempt.resolve({ attempts: [], next_after_attempt: null });
+    }
+  }],
+  ['raw evidence stays readable after conversation expiry and follows its own expiry and deletion', async () => {
+    const raw = 'a'.repeat(500 * 1024 - 1) + 'b';
+    const expires = Date.now() + 60_000;
+    let deleted = false;
+    let reads = 0;
+    await fresh(control => {
+      control.management = true;
+      control.language = 'en';
+      seedSimple(control, Date.now() - 60_000, { outcome: 'accepted' });
+      control.views.sessions = query => {
+        const result = control.defaultRead('sessions', query);
+        return { ...result, sessions: result.sessions.map(session => ({ ...session, content_completeness: 'expired' })) };
+      };
+      control.handlers.workspace_upstream_capture_attempts = ({ request_id }) => {
+        reads++;
+        return { next_after_attempt: null, attempts: deleted ? [] : [{
+          capture_id: 'independent-raw', attempt_ordinal: 1, expires_at_ms: expires, payload: {
+            request_id, attempt_ordinal: 1, upstream_protocol: 'responses', streaming: false,
+            request: { bytes_base64: btoa(raw), observed_bytes: '9007199254740993', complete: true, truncated: true },
+            response: { bytes_base64: '', observed_bytes: '0', complete: true, truncated: false },
+          },
+        }] };
+      };
+      control.handlers.observation_delete = ({ input }) => {
+        assert(input.data_class === 'content_only', 'Wrong deletion scope');
+        deleted = true;
+        return { cancelled: false };
+      };
+    });
+    await until(() => button('Run record') && !button('Run record').disabled, 'run record for expired conversation');
+    button('Run record').click();
+    const panel = () => document.querySelector('.upstream-capture-records');
+    const attempt = () => panel()?.querySelector('.upstream-capture-attempt');
+    await until(attempt, 'independently retained raw attempt');
+    assert(document.querySelector('.run-inspector').textContent.includes('Content cleared'), 'Conversation fixture did not exercise expiry');
+    attempt().querySelector('summary').click();
+    await until(() => attempt()?.querySelector('pre')?.textContent.length === 256 * 1024, 'bounded preview');
+    assert(attempt().textContent.includes('9007199254740993 observed bytes'), 'Observed byte count lost precision');
+    const click = HTMLAnchorElement.prototype.click;
+    let downloaded;
+    HTMLAnchorElement.prototype.click = function () { downloaded = fetch(this.href).then(response => response.text()); };
+    try {
+      button('Download retained bytes').click();
+      assert(await downloaded === raw, 'Download did not include all retained bytes');
+    } finally {
+      HTMLAnchorElement.prototype.click = click;
+    }
+
+    const now = Date.now;
+    try {
+      Date.now = () => expires + 1;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await until(() => panel() && !attempt(), 'raw attempt retired at its own deadline');
+    } finally {
+      Date.now = now;
+    }
+    window.dispatchEvent(new Event('hiroute-content-invalidated'));
+    await until(attempt, 'fixture raw evidence after invalidation');
+    button('Clear this session').click();
+    await until(() => button('Continue'), 'explicit cleanup dialogue');
+    button('Continue').click();
+    await until(() => deleted && !panel() && button('Run record') && !button('Run record').disabled, 'cleanup invalidated raw evidence');
+    const priorReads = reads;
+    button('Run record').click();
+    await until(() => reads > priorReads && panel()?.textContent.includes('No retained upstream raw bodies.'), 'cleared request re-read');
+    assert(!attempt(), 'Explicitly deleted attempt remained downloadable');
+  }],
   ['run record shows tokens and weighted cache hit even when cost is unpriced', async () => {
     await fresh(control => {
       seedSimple(control, Date.now() - 60_000, { outcome: 'accepted' });
@@ -1241,6 +1499,50 @@ const scenarios = [
     assert(text().includes('2 / 2 个 Attempt 可计算'), 'Cache-hit sample coverage was not disclosed');
     assert(text().includes('已排除 1 个连接探针'), 'Excluded probe count was not disclosed');
     assert(text().includes('响应已交付') && !text().includes('已受理'), 'Terminal accepted response was presented as still pending');
+  }],
+  ['run record localizes recorded failure codes after pagination', async () => {
+    await openFailureRecord('zh', 'failed', query => ({
+      facts: query.cursor ? [terminalFact('failed', { failure_reason: 'proxy_dns_failed' })] : [],
+      projection_partial: false, next_cursor: query.cursor ? null : 'failure-page-2',
+    }));
+    await until(() => button('下一页记录'), 'failure details continuation');
+    assert(!factValue('请求失败原因'), 'A pending facts page was shown as unrecorded');
+    button('下一页记录').click();
+    await until(() => factValue('失败原因（已记录尝试数为 0）') === '代理 DNS 解析失败', 'localized proxy DNS evidence');
+    c().language = 'en'; c().bumpRefresh();
+    await until(() => button('Next records'), 'refreshed English failure details continuation');
+    assert(!factValue('Request failure reason'), 'A refreshed pending facts page was shown as unrecorded');
+    button('Next records').click();
+    await until(() => factValue('Failure reason (0 recorded attempts)') === 'Proxy DNS lookup failed', 'English proxy DNS evidence');
+    assert(!text().includes('proxy_dns_failed'), 'Raw failure code was shown');
+  }],
+  ['run record keeps missing and unknown failure evidence neutral', async () => {
+    for (const [fields, label] of [
+      [{}, 'Not recorded'],
+      [{ failure_reason: 'fixture-private-provider-diagnostic' }, 'Unknown failure reason'],
+    ]) {
+      await openFailureRecord('en', 'failed', () => ({
+        facts: [terminalFact('failed', fields)], projection_partial: false, next_cursor: null,
+      }));
+      await until(() => factValue('Request failure reason') === label, 'neutral failure detail');
+      assert(!text().includes('fixture-private-provider-diagnostic'), 'Unrecognized diagnostic text was shown');
+      assert(!factValue('Failure reason (0 recorded attempts)'), 'A summary count was treated as failure evidence');
+    }
+  }],
+  ['run record distinguishes upstream HTTP errors from interrupted delivery', async () => {
+    await openFailureRecord('en', 'postcommit_transport_failed', () => ({
+      facts: [
+        attemptFact(1, { upstream_http_status: 404, interrupted_after_send: false, timeout: null }),
+        attemptFact(2, { upstream_http_status: null, interrupted_after_send: true, timeout: 'attempt_deadline' }),
+        terminalFact('postcommit_transport_failed'),
+      ],
+      projection_partial: false, next_cursor: null,
+    }));
+    await until(() => factValue('Attempt 2'), 'attempt failure details');
+    assert(factValue('Result') === 'Response delivery interrupted', 'Interrupted delivery lost the request outcome');
+    assert(factValue('Attempt 1') === 'Upstream returned HTTP 404', 'HTTP error lost its attempt identity');
+    assert(factValue('Attempt 2') === 'Interrupted after sending · Attempt timed out', 'Interruption lost the recorded timeout');
+    assert(!factValue('Failure reason (0 recorded attempts)'), 'An attempt failure was shown as a zero-attempt failure');
   }],
   ['returning to the mounted Sessions page reads a newly arrived request-scoped session', async () => {
     await fresh(control => { seedSimple(control); });
@@ -1441,21 +1743,79 @@ const scenarios = [
       seedSimple(control);
       source = control.requests['observation-session/simple'][0].request_id;
       seedUserText(control, control.requests['observation-session/simple'][0], 'The retained opening question');
-      control.views.catalog = query => query.request_id !== continuation ? control.defaultRead('catalog', query) : {
-        contents: [], roots_partial: false, next_cursor: null,
-        input_selection: { version: 1, evidence: 'native_matched', message_ordinal: 8, source_unverified: true },
-        input_anchor: { source_request_id: source, message_occurrence_id: '1' },
+      const anchor = { source_request_id: source, message_occurrence_id: '1' };
+      const [original] = control.catalog[source];
+      control.views.catalog = query => {
+        if (query.request_id === continuation) return {
+          contents: query.cursor ? [] : [{ ...original, content_id: 'carried-user', message_ordinal: 8,
+            capture: { context_only: true, boundary_verified: false, input_anchor_id: '1' } }],
+          roots_partial: false, next_cursor: query.cursor ? null : 'continuation-page-2', input_anchor: anchor,
+          input_selection: { version: 1, evidence: 'unavailable', message_ordinal: null, source_unverified: true },
+        };
+        if (query.request_id === source) return {
+          contents: query.cursor ? [original] : [{ ...original, content_id: 'same-source-ordinal', message_occurrence_id: 'other' }],
+          roots_partial: false, next_cursor: query.cursor ? null : 'source-page-2',
+          input_anchor: { source_request_id: 'request/second-hop', message_occurrence_id: '1' },
+        };
+        return control.defaultRead('catalog', query);
       };
     });
+    const beforeExcerpt = c().commands.length;
     c().showRequestExcerpt(continuation);
     await until(() => document.querySelector('.routing-quote')?.textContent.includes('The retained opening question'), 'one-hop retained opening excerpt');
-    const calls = reads('catalog').map(queryOf);
+    const excerptReads = view => c().commands.slice(beforeExcerpt).filter(call => call.command === 'observation_read' && call.payload.request?.intent?.view === view);
+    const calls = excerptReads('catalog').map(queryOf);
     assert(calls.some(query => query.request_id === continuation && query.include_semantic_metadata), 'Continuation lookup omitted semantic metadata');
-    assert(calls.some(query => query.request_id === source && query.include_semantic_metadata), 'Source lookup did not follow the retained input owner');
+    assert(calls.some(query => query.request_id === source && query.include_semantic_metadata && query.cursor === 'source-page-2'), 'Source lookup did not page to the retained input');
+    assert(!calls.some(query => query.request_id === 'request/second-hop'), 'Excerpt followed a second hop');
+    assert(!excerptReads('content').some(call => ['carried-user', 'same-source-ordinal'].includes(queryOf(call).content_id)), 'Excerpt loaded a context copy or ordinal decoy');
+  }],
+
+  ['continuation excerpts reject conflicting forks and discard delayed source pages at request switch', async () => {
+    const continuation = 'request/anchored-navigation';
+    const replacement = 'request/replacement-input';
+    const old = deferred();
+    let source, sourcePart, conflicting = true;
+    await fresh(control => {
+      seedSimple(control);
+      const original = control.requests['observation-session/simple'][0];
+      source = original.request_id;
+      seedUserText(control, original, 'Delayed original question');
+      [sourcePart] = control.catalog[source];
+      seedUserText(control, { ...original, request_id: replacement }, 'Replacement question');
+      control.views.catalog = query => {
+        if (query.request_id === continuation) return {
+          contents: [], roots_partial: false, next_cursor: null,
+          input_anchor: { source_request_id: source, message_occurrence_id: '1' },
+        };
+        if (query.request_id === source && conflicting) return {
+          contents: [{ ...sourcePart, fork_id: 'original' }, { ...sourcePart, content_id: 'forked', fork_id: 'forked' }],
+          roots_partial: false, next_cursor: null,
+        };
+        return control.defaultRead('catalog', query);
+      };
+      // Let the mounted session's title finish before delaying the direct
+      // excerpt read. A never-settling background read would block mock IPC.
+      control.views.content = query => query.request_id === source && !conflicting ? old.promise : control.defaultRead('content', query);
+    });
+    const beforeExcerpt = c().commands.length;
+    c().showRequestExcerpt(continuation);
+    await until(() => document.querySelector('.routing-quote [data-content-state]')?.dataset.contentState === 'pending', 'conflicting source remains unavailable');
+    const excerptReads = view => c().commands.slice(beforeExcerpt).filter(call => call.command === 'observation_read' && call.payload.request?.intent?.view === view);
+    assert(!excerptReads('content').some(call => queryOf(call).request_id === source), 'An ambiguous source fork was read');
+    conflicting = false;
+    window.dispatchEvent(new Event('hiroute-content-invalidated'));
+    await until(() => excerptReads('content').some(call => queryOf(call).request_id === source), 'pending one-hop body');
+    c().showRequestExcerpt(replacement);
+    await until(() => document.querySelector('.routing-quote')?.textContent.includes('Replacement question'), 'replacement request excerpt');
+    old.resolve(c().defaultRead('content', { request_id: source, content_id: sourcePart.content_id }));
+    await tick();
+    assert(document.querySelector('.routing-quote')?.textContent.includes('Replacement question'), 'Old request overwrote the replacement');
+    assert(!document.querySelector('.routing-quote')?.textContent.includes('Delayed original question'), 'Delayed source appeared under another request');
   }],
 
   ['referenced partial input stays pending and refreshes until its source is complete', async () => {
-    for (const partial of ['root', 'part', 'missing', 'source-race']) {
+    for (const partial of ['root', 'part', 'missing', 'source-race', 'wrong-body', 'deleted-body']) {
       let source, complete = false;
       const continuation = `request/partial-input-${partial}`;
       await fresh(control => {
@@ -1474,13 +1834,22 @@ const scenarios = [
           return { ...page, roots_partial: !complete && partial === 'root',
             contents: !complete && partial === 'source-race' ? [] : page.contents.map(item => ({ ...item, state: !complete && partial === 'part' ? 'partial' : item.state })) };
         };
+        control.views.content = query => {
+          const page = control.defaultRead('content', query);
+          if (complete || query.request_id !== source) return page;
+          if (partial === 'wrong-body') return { ...page, message_occurrence_id: 'another-message' };
+          if (partial === 'deleted-body') return { ...page, state: 'deleted' };
+          return page;
+        };
       });
       const sourceReads = reads('catalog').filter(call => queryOf(call).request_id === source).length;
       c().showRequestExcerpt(continuation);
       if (partial === 'missing') await until(() => document.querySelector('.routing-quote [data-content-state]')?.dataset.contentState === 'pending', 'unavailable source remains incomplete');
       else await until(() => reads('catalog').filter(call => queryOf(call).request_id === source).length > sourceReads, `${partial} source lookup`);
-      if (!['missing', 'source-race'].includes(partial)) await until(() => document.querySelector('.routing-quote')?.textContent.includes('Retained input prefix'), `${partial} source prefix`);
+      if (['root', 'part'].includes(partial)) await until(() => document.querySelector('.routing-quote')?.textContent.includes('Retained input prefix'), `${partial} source prefix`);
+      else await until(() => document.querySelector('.routing-quote [data-content-state]')?.dataset.contentState === 'pending', `${partial} source unavailable`);
       assert(document.querySelector('.routing-quote [data-content-state]')?.dataset.contentState === 'pending', `${partial} source was falsely complete`);
+      if (['wrong-body', 'deleted-body'].includes(partial)) assert(!document.querySelector('.routing-quote')?.textContent.includes('Retained input prefix'), `${partial} source leaked through a later read`);
       const before = reads('catalog').filter(call => queryOf(call).request_id === continuation).length;
       complete = true;
       await until(() => reads('catalog').filter(call => queryOf(call).request_id === continuation).length > before, `${partial} source refresh`);

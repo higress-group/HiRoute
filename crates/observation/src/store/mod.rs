@@ -65,6 +65,21 @@ pub struct LocalObservationStore {
 }
 
 impl LocalObservationStore {
+    /// Admit an isolated offline snapshot without running startup migrations or retention.
+    pub fn validate_import_snapshot(connection: &Connection) -> Result<(), ObservationStoreError> {
+        schema::validate_current(connection)?;
+        let current: bool = connection.query_row(
+            "SELECT (SELECT value FROM observation_meta WHERE key='observation_extension_version')='4'
+             AND (SELECT version FROM managed_text_meta)=3",
+            [],
+            |row| row.get(0),
+        ).map_err(|_| ObservationStoreError::Corrupt)?;
+        if !current {
+            return Err(ObservationStoreError::Corrupt);
+        }
+        Ok(())
+    }
+
     /// Format admission remains read-only during installer preflight. A known
     /// old observation format is disposable and requires no sealed copy.
     pub fn validate_startup_format(root: impl AsRef<Path>) -> Result<(), ObservationStoreError> {
@@ -280,3 +295,6 @@ pub(crate) fn increment_store_revision(
         .map_err(|_| ObservationStoreError::ActivityUnavailable)?;
     Ok(next)
 }
+
+/// Shared safe-field projection; it performs no database or filesystem work.
+pub use safe_facts::projection as project_safe_fact;

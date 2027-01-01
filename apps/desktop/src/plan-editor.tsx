@@ -1,3 +1,6 @@
+import { MappingReview } from './features/models/RouteMappings';
+import { activePlanSelections, modelLinks, type ModelLink, type OpenModel } from './features/models/route-mapping';
+import type { ManagementSnapshot } from './features/models/types';
 import { modelRouteAuthoring, modelRouteEditor, modelRouteHasAdditions, type ModelRouteRequest } from './features/models/model-route';
 import { DivisionDraftDialog } from './features/trust/DivisionDraftDialog';
 import { divisionSource } from './features/trust/division-draft';
@@ -27,7 +30,7 @@ import { BrandIcon, Disclosure, TabList, UiIcon, type BrandKind } from './ui';
 import { WorkerDependencies } from './features/WorkerDependencies';
 import { PlanQuality, type PlanQualityModel } from './features/PlanQuality';
 import { PlanRuntimeSettings } from './features/PlanRuntimeSettings';
-import { agentEcosystem } from './features/agents/ecosystems';
+import { agentBrand, agentDisplayName, agentEcosystem, agentPageEntries, agentSupportsModelRouting } from './features/agents/ecosystems';
 import { trialSelection } from './features/trial/model';
 import { confirmDiscard, confirmSaveDraftOrDiscard, useDiscardGuard, type DraftSaveAvailability } from './ui/discard-guard';
 import { resolvePersistedEditor, type PersistedEditor, type PersistenceIdentity, type PlanOperation } from './plan-editor-persistence';
@@ -76,13 +79,6 @@ function workerProtocolAdvice(editor: Editor, options: Options | null): Protocol
     native: protocols.filter(p => candidates.every(c => c!.native_ingress_protocols?.includes(p))) };
 }
 
-function activePlanSelections(plan: Plan): Selection[] {
-  const strategy = plan.desired.strategy;
-  if (strategy.routing) return branchSelections(strategy.routing);
-  if (plan.desired.mode === 'smart_saving') return [...(strategy.economy ?? []), ...(strategy.primary ?? [])];
-  if (plan.desired.mode === 'free_first') return [...(strategy.candidates ?? []), ...(strategy.primary_fallback ? strategy.primary ?? [] : [])];
-  return strategy.candidates ?? [];
-}
 function activePlanQualityModels(plan: Plan, candidates: Candidate[]): PlanQualityModel[] {
   const byBinding = new Map(candidates.map(candidate => [candidate.binding_id, candidate]));
   const strategy = plan.desired.strategy;
@@ -109,7 +105,7 @@ function activePlanQualityModels(plan: Plan, candidates: Candidate[]): PlanQuali
   }
   return models;
 }
-export type PlanEditorProps = { mutable?: boolean; plan?: Plan; draft?: Draft; creating?: boolean; trialOnly?: boolean; trialBusy?: boolean; previewAgentId?: string; initialBindingId?: string; initialModelRoute?: ModelRouteRequest; initialContent?: Editor; saveInitialDraft?: boolean; onCreateDraft?: (editor: Editor) => Promise<boolean>; initialView?: 'configuration' | 'performance'; initialDivisionBranch?: string; editingMemory?: PlanEditorMemory; language: 'zh' | 'en'; active?: boolean; refreshVersion?: number; usedBy?: { id: string; name: string; brand: BrandKind; isDefault: boolean }[]; usedByState?: 'loading' | 'complete' | 'partial' | 'unavailable'; onOpenAgent?: (agentId: string) => void; onOpenSession?: (sessionId: string, requestId: string) => void; onOpenServices?: OpenDecisionConnection; onDone: () => Promise<void>; onClose: () => void; onDirty?: (dirty: boolean) => void; onEdit?: () => void; onBusyChange?: (busy: boolean) => void; onOperation?: (operation: PlanOperation | null) => void; onPublicationReady?: (ready: boolean) => void; onPersistenceStarted?: (action: 'save_draft' | 'publish', identity: PersistenceIdentity) => void; onPersistenceCancelled?: () => void; onPersisted?: (editor: PersistedEditor<Plan, Draft> | null, action: 'save_draft' | 'publish', identity: PersistenceIdentity, operation: PlanOperation | null) => void };
+export type PlanEditorProps = { onOpenModel?: OpenModel; focusAlias?: boolean; mutable?: boolean; plan?: Plan; draft?: Draft; creating?: boolean; trialOnly?: boolean; trialBusy?: boolean; previewAgentId?: string; initialBindingId?: string; initialModelRoute?: ModelRouteRequest; initialContent?: Editor; saveInitialDraft?: boolean; onCreateDraft?: (editor: Editor) => Promise<boolean>; initialView?: 'configuration' | 'performance'; initialDivisionBranch?: string; allowLocalWorkers?: boolean; editingMemory?: PlanEditorMemory; language: 'zh' | 'en'; active?: boolean; refreshVersion?: number; usedBy?: { id: string; name: string; brand: BrandKind; isDefault: boolean }[]; usedByState?: 'loading' | 'complete' | 'partial' | 'unavailable' | 'workstation'; onOpenAgent?: (agentId: string) => void; onOpenSession?: (sessionId: string, requestId: string) => void; onOpenServices?: OpenDecisionConnection; onDone: () => Promise<void>; onClose: () => void; onDirty?: (dirty: boolean) => void; onEdit?: () => void; onBusyChange?: (busy: boolean) => void; onOperation?: (operation: PlanOperation | null) => void; onPublicationReady?: (ready: boolean) => void; onPersistenceStarted?: (action: 'save_draft' | 'publish', identity: PersistenceIdentity) => void; onPersistenceCancelled?: () => void; onPersisted?: (editor: PersistedEditor<Plan, Draft> | null, action: 'save_draft' | 'publish', identity: PersistenceIdentity, operation: PlanOperation | null) => void };
 
 export const PlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps>(function PlanEditor(props, ref) {
   const [seed, setSeed] = useState<{ editor: Editor; head: number | null } | null>(() => props.draft
@@ -140,7 +136,7 @@ export const PlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps>(function
   </section>;
 });
 
-const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initialEditor: Editor; initialHead: number | null }>(function LoadedPlanEditor({ initialEditor, initialHead, mutable = true, plan, draft, creating = false, trialOnly = false, trialBusy = false, previewAgentId, initialBindingId, initialModelRoute, initialContent, saveInitialDraft, onCreateDraft, initialView = 'configuration', initialDivisionBranch, editingMemory, language, active = true, refreshVersion = 0, usedBy = [], usedByState = 'complete', onOpenAgent, onOpenSession, onOpenServices, onDone, onClose, onDirty, onEdit, onBusyChange, onOperation, onPersisted, onPersistenceStarted, onPersistenceCancelled, onPublicationReady }, ref) {
+const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initialEditor: Editor; initialHead: number | null }>(function LoadedPlanEditor({ initialEditor, initialHead, onOpenModel, focusAlias, mutable = true, plan, draft, creating = false, trialOnly = false, trialBusy = false, previewAgentId, initialBindingId, initialModelRoute, initialContent, saveInitialDraft, onCreateDraft, initialView = 'configuration', initialDivisionBranch, allowLocalWorkers = true, editingMemory, language, active = true, refreshVersion = 0, usedBy = [], usedByState = 'complete', onOpenAgent, onOpenSession, onOpenServices, onDone, onClose, onDirty, onEdit, onBusyChange, onOperation, onPersisted, onPersistenceStarted, onPersistenceCancelled, onPublicationReady }, ref) {
   const en = language === 'en', text = (zh: string, eng: string) => en ? eng : zh;
   const [editor, setEditor] = useState<Editor>(() => structuredClone(initialEditor));
   const nameError = planDisplayNameError(editor.display_name, language);
@@ -165,9 +161,19 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
   const memory = useRef(editingMemory ?? {}).current;
   if (plan || draft || initialContent) memory.reasoningPolicyChosen = true;
   else memory.reasoningPolicyChosen ??= false;
-  const [moreSettingsOpen, setMoreSettingsOpen] = useState(editor.delegation_enabled);
+  const [moreSettingsOpen, setMoreSettingsOpen] = useState(usedByState !== 'workstation' && editor.delegation_enabled);
+  const [inspectedWorker, setInspectedWorker] = useState<Work['harness'] | null>(null);
+  const [inspectedProtocol, setInspectedProtocol] = useState<Work['protocol']>(editor.work?.protocol ?? 'responses');
+  const workerHarness = allowLocalWorkers ? editor.work?.harness : inspectedWorker ?? editor.work?.harness;
+  const workerUnavailableReason = allowLocalWorkers ? undefined : text(
+    '请在运行 Worker 的工作站上检测并保存本机安装。',
+    'Detect and save local installations on the workstation running the Worker.',
+  );
   const [optionsError, setOptionsError] = useState('');
   const [optionsLoading, setOptionsLoading] = useState(true);
+  const [links, setLinks] = useState(new Map<string, ModelLink>());
+  const aliasField = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (focusAlias) aliasField.current?.focus(); }, [focusAlias]);
   const [sourcesState, setSourcesState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [optionsErrorCode, setOptionsErrorCode] = useState('');
   const [optionsRetry, setOptionsRetry] = useState(0);
@@ -237,9 +243,10 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
     if (!active) return;
     let current = true;
     setSourcesState('loading');
-    void invoke<{ sources: { source_id: string; display_name: string; display_template_id?: string | null; connection_identity?: { connection_option_id: string | null }; models: { binding_id: string }[] }[] }>('compute_management_snapshot').then(v => {
+    void invoke<ManagementSnapshot>('compute_management_snapshot').then(v => {
       if (!current) return;
       setSourcesState('ready');
+      if (onOpenModel) setLinks(modelLinks(v.sources));
       setSources(Object.fromEntries(v.sources.flatMap(source => source.models.map(m => [m.binding_id, v.sources.filter(other => other.display_name === source.display_name).length > 1 ? `${source.display_name} · ${source.source_id.slice(-8)}` : source.display_name]))));
       setSourceOptions(Object.fromEntries(v.sources.flatMap(source => source.models.map(m => [m.binding_id, source.display_template_id ?? source.connection_identity?.connection_option_id ?? null]))));
     }).catch(() => { if (current) setSourcesState('error'); });
@@ -289,8 +296,8 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
   function reportError(cause: unknown) { setError(planErrorMessage(cause, language)); setDiagnostic(planErrorCode(cause)); }
   function update(patch: Partial<Editor>) { if (!saveAvailability.allowed) return; onEdit?.(); setEditor(e => ({ ...e, ...patch })); setError(''); setNotice(''); setDiagnostic(''); setValidationIssue(null); }
   function validateRoute(): ValidationIssue | null {
-    if (editor.custom_alias !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(editor.custom_alias)) {
-      return { field: 'alias', message: text('接入模型名最多 64 个字符，可使用小写字母、数字、点、下划线和连字符。', 'Use up to 64 lowercase letters, numbers, dots, underscores, or hyphens for the connection model name.') };
+    if (editor.custom_alias !== undefined && editor.custom_alias !== plan?.model_alias && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(editor.custom_alias)) {
+      return { field: 'alias', message: text('对外模型名称最多 64 个字符，可使用小写字母、数字、点、下划线和连字符。', 'Use up to 64 lowercase letters, numbers, dots, underscores, or hyphens for the client-facing model name.') };
     }
     if (timeoutValidationError) return { field: 'request_timeout', message: timeoutValidationError };
     if (optionsError) return { message: optionsError };
@@ -363,7 +370,7 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
     }
     const identity: PersistenceIdentity = {
       draftId, planId: plan?.agent_plan_id ?? draft?.plan_id,
-      modelAlias: editor.custom_alias ?? options?.suggested_alias ?? undefined,
+      modelAlias: editor.custom_alias ?? plan?.model_alias ?? options?.suggested_alias ?? undefined,
       ...(action === 'publish' ? { targetHeadRevision: (base.expected_head_revision ?? 0) + 1 }
         : { targetDraftRevision: (base.expected_draft_revision ?? 0) + 1 }),
     };
@@ -405,7 +412,7 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
       }
     } catch (e) {
       const code = planErrorCode(e);
-      if (['PLAN_UNCHANGED', 'CHANGE_PREVIEW_STALE', 'REVISION_CONFLICT', 'INVALID_ARGUMENTS', 'MODEL_BUDGET_CONFLICT', 'PLAN_INVALID', 'PLAN_HEAD_STALE', 'DRAFT_REVISION_STALE'].includes(code)) onPersistenceCancelled?.();
+      if (['PLAN_UNCHANGED', 'ALIAS_UNAVAILABLE', 'CHANGE_PREVIEW_STALE', 'REVISION_CONFLICT', 'INVALID_ARGUMENTS', 'MODEL_BUDGET_CONFLICT', 'PLAN_INVALID', 'PLAN_HEAD_STALE', 'DRAFT_REVISION_STALE'].includes(code)) onPersistenceCancelled?.();
       else if (trialOnly && (action === 'save_draft' || action === 'publish')) onPersisted?.(null, action, identity, null);
       if (['REVISION_CONFLICT', 'PLAN_HEAD_STALE', 'DRAFT_REVISION_STALE'].includes(code)) await onDone();
       if (code === 'PLAN_UNCHANGED') setNotice(planErrorMessage(e, language)); else reportError(e);
@@ -503,7 +510,20 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
     {plan && <TabList<'configuration' | 'performance'> className="quality-view-tabs" label={text('智能路由视图', 'Smart routing views')} value={view} onChange={setView}
       items={[{ value: 'configuration', label: text('路由配置', 'Routing configuration') }, { value: 'performance', label: text('模型表现', 'Model performance') }]} />}
     <fieldset disabled={busy || !mutable}><div hidden={!!plan && view !== 'configuration'}><section className="editor-section"><div className="editor-section-heading"><div><h3>{text('这份智能路由用来做什么', 'What this routing is for')}</h3><p>{text('Agent 根据用途选择适合任务的路由。', 'Your Agent uses this description to choose a route.')}</p></div></div><div className="plan-identity-fields"><label><span className="field-label">{text('名称', 'Name')}</span><input className="input" autoFocus={creating} required placeholder={text('名称，例如：代码实现', 'Name, e.g. Code implementation')} aria-invalid={!!nameError && (invalidFields || nameTouched || !!editor.display_name)} aria-describedby={nameError && (invalidFields || nameTouched || !!editor.display_name) ? "route-name-error" : undefined} value={editor.display_name} onChange={e => { setNameTouched(true); update({ display_name: e.target.value }); }} />{nameError && (invalidFields || nameTouched || !!editor.display_name) && <span id="route-name-error" className="oc-inline-error">{nameError}</span>}</label><label><span className="field-label">{editor.delegation_enabled ? text('使用场景', 'Purpose') : text('使用场景（选填）', 'Purpose (optional)')}</span><input className="input" required={editor.delegation_enabled} placeholder={editor.delegation_enabled ? text('使用场景：适合做什么，期望交付什么', 'Purpose: tasks and expected results') : text('使用场景（选填）', 'Purpose (optional)')} maxLength={512} aria-invalid={invalidFields && editor.delegation_enabled && !editor.purpose.trim()} aria-describedby={invalidFields && editor.delegation_enabled && !editor.purpose.trim() ? "route-purpose-error" : undefined} value={editor.purpose} onChange={e => update({ purpose: e.target.value })} />{invalidFields && editor.delegation_enabled && !editor.purpose.trim() && <span id="route-purpose-error" className="oc-inline-error">{text('请填写使用场景', 'Enter a purpose')}</span>}</label>
-    </div><div className="field plan-alias"><label><span className="field-label">{text('接入模型名', 'Connection model name')}</span><input className="input plan-alias-field" readOnly={!!plan} value={editor.custom_alias ?? options?.suggested_alias ?? ''} placeholder="hiroute-…" maxLength={64} aria-invalid={validationIssue?.field === 'alias'} onChange={e => update({ custom_alias: e.target.value })} /></label><span className="field-help">{text('在 Agent 中使用此名称调用这条智能路由。创建后保持稳定。', 'Use this name in an Agent to call the smart route. It remains stable after creation.')}</span>{validationIssue?.field === 'alias' && <span className="oc-inline-error">{validationIssue.message}</span>}{!plan && editor.custom_alias !== undefined && <button className="btn" type="button" onClick={() => update({ custom_alias: undefined })}>{text('恢复自动名称', 'Use automatic name')}</button>}</div></section>
+    </div><div className="field plan-alias"><label><span className="field-label">{text('对外模型名称（model）', 'Client-facing model name (model)')}</span><input ref={aliasField} className="input plan-alias-field" value={editor.custom_alias ?? plan?.model_alias ?? options?.suggested_alias ?? ''} placeholder="hiroute-…" maxLength={64} aria-invalid={validationIssue?.field === 'alias'} onChange={e => update({ custom_alias: e.target.value })} /></label>
+      {plan && editor.custom_alias !== undefined && editor.custom_alias !== plan.model_alias
+        ? <span className="field-help" role="status">{text(
+          `发布生效后，旧名称「${plan.model_alias}」将失效。请同步修改客户端的 model 参数。`,
+          `After publication, “${plan.model_alias}” will stop working. Update the model parameter in your clients.`,
+        )}</span>
+        : <span className="field-help">{text('客户端调用此路由时，将 model 参数设为这个名称。', 'Clients set the model parameter to this name when calling the route.')}</span>}
+      {validationIssue?.field === 'alias' && <span className="oc-inline-error">{validationIssue.message}</span>}{!plan && editor.custom_alias !== undefined && <button className="btn" type="button" onClick={() => update({ custom_alias: undefined })}>{text('恢复自动名称', 'Use automatic name')}</button>}</div></section>
+    </div></fieldset>
+    {onOpenModel && (!plan || view === 'configuration') && <MappingReview
+      plan={plan} editor={editor} alias={editor.custom_alias ?? plan?.model_alias ?? options?.suggested_alias ?? ''}
+      preview={dirty || !!draft || !plan} stale={!!plan && base.expected_head_revision !== plan.head.head_revision}
+      links={sourcesState === 'ready' ? links : new Map()} onOpenModel={onOpenModel} t={text} />}
+    <fieldset disabled={busy || !mutable}><div hidden={!!plan && view !== 'configuration'}>
     <section className="editor-section"><div className="editor-section-heading"><div><h3>{text('怎样使用模型', 'How to use models')}</h3></div></div>{optionsError && <div className="callout warn route-local-error" role="alert" data-error-code={optionsErrorCode}><UiIcon name="warning" /><span>{optionsError}</span><button className="btn" type="button" onClick={() => setOptionsRetry(value => value + 1)}>{text('重试', 'Retry')}</button></div>}{!optionsError && options && !options.candidates.some(candidate => candidate.routable) && <p className="field-help" role="status">{unavailable.length ? text('已接入的模型当前不可用于路由，请查看下方原因并在模型页面处理。', 'Connected models are currently unavailable for routing. Review the reasons below and update them on the Models page.') : text('还没有可用于路由的模型，请先在模型页面接入模型。', 'No routable models yet. Connect a model on the Models page.')}</p>}{!optionsError && unavailable.length > 0 && <Disclosure className="route-unavailable-models" language={language} label={text(`不可用模型（${unavailable.length}）`, `Unavailable models (${unavailable.length})`)}>{options?.unavailable_candidate_count && <p>{text(`共 ${options.unavailable_candidate_count} 个不可用模型，此处显示前 ${unavailable.length} 个。可在模型页面查看并处理全部接入。`, `${options.unavailable_candidate_count} models are unavailable; showing the first ${unavailable.length}. Review all connections on the Models page.`)}</p>}<ul>{unavailable.map(item => <li key={item.binding_id}><strong>{item.display_name}</strong> — {candidateUnavailableMessage(item.reason, language)}</li>)}</ul></Disclosure>}<div className="mode-switcher plan-mode-switcher">{(['fixed_model', 'smart_saving', 'custom_branches', 'free_first'] as Mode[]).map((m, i) => trialOnly && m !== 'smart_saving' ? null : <button className={`mode-card${editor.mode === m ? ' active' : ''}`} type="button" aria-pressed={editor.mode === m} key={m} onClick={() => changeMode(m)}><strong>{text(['固定模型', '按难度分流', '自定义分支', '免费优先'][i], ['Fixed model', 'Difficulty routing', 'Custom branches', 'Free first'][i])}</strong><span>{text(['按固定顺序依次尝试候选模型', '简单任务用常规组合，复杂任务用主力组合', '按自己的任务条件选择分支和模型', '先用免费模型，可选择主力兜底'][i], ['Try candidate models in a fixed order', 'Regular for simple tasks; primary for complex work', 'Choose branches and models by your task conditions', 'Use free models first, with optional primary fallback'][i])}</span></button>)}</div><RouteReasoningPolicy followRequest={!!editor.follow_request_reasoning} difficultyRouting={editor.mode === 'smart_saving'} language={language} onChange={follow_request_reasoning => { memory.reasoningPolicyChosen = true; update({ follow_request_reasoning }); }} /></section>
     {editor.mode === 'fixed_model' && <section className="editor-section"><div className="editor-section-heading"><div><h3>{text('固定模型顺序', 'Fixed model order')}</h3><p>{text('HiRoute 按此顺序尝试；不满足能力或暂时不可用的模型会被跳过。', 'HiRoute tries this order, skipping models that cannot satisfy the request or are temporarily unavailable.')}</p></div></div>{group(text('候选模型', 'Candidate models'), text('发布后保持此顺序', 'Keep this order after publication'), editor.candidates, candidates => update({ candidates }), { groupId: 'fixed' })}</section>}
     {editor.mode === 'smart_saving' && <>
@@ -516,28 +536,52 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
     {editor.mode === 'free_first' && <section className="editor-section"><div className="editor-section-heading"><div><h3>{text('免费候选', 'Free candidates')}</h3><p>{text('当前候选与顺序在发布后保持固定。', 'Candidates and order stay fixed after publication.')}</p></div><button className="btn" type="button" onClick={() => void useAllFree()}>{text('使用当前全部可用免费模型', 'Use all available free models')}</button></div><div className="free-lane">{group(text('免费模型', 'Free models'), text('固定顺序', 'Fixed order'), editor.free.candidates, candidates => update({ free: { ...editor.free, candidates } }), { free: true, preferred: 'low', groupId: 'free' })}</div><div className="editor-section-heading fallback-heading"><div><h3>{text('免费模型都不可用时', 'When all free models are unavailable')}</h3></div></div><div className="option-panel"><button type="button" className="option-row" aria-pressed={!editor.free.primary_fallback} onClick={() => update({ free: { ...editor.free, primary_fallback: false } })}><div><strong>{text('停止并提示，只使用免费模型', 'Stop and report; free models only')}</strong><span>{text('绝不会进入订阅或付费模型', 'Never use subscription or paid models')}</span></div><span className={`badge ${!editor.free.primary_fallback ? 'info' : ''} no-dot`}>{!editor.free.primary_fallback ? text('已选择', 'Selected') : text('选择', 'Choose')}</span></button><button type="button" className="option-row" aria-pressed={editor.free.primary_fallback} onClick={() => update({ free: { ...editor.free, primary_fallback: true } })}><div><strong>{text('继续使用主力模型', 'Continue with primary models')}</strong><span>{text('只有免费池全部不可用时才进入主力组合', 'Use primary only when the free pool is unavailable')}</span></div><span className={`badge ${editor.free.primary_fallback ? 'info' : ''} no-dot`}>{editor.free.primary_fallback ? text('已选择', 'Selected') : text('选择', 'Choose')}</span></button></div>{editor.free.primary_fallback && <div className="free-lane">{group(text('主力模型', 'Primary models'), text('免费池的兜底', 'Fallback for free pool'), editor.free.primary, primary => update({ free: { ...editor.free, primary } }), { preferred: 'high', primary: true, groupId: 'free-primary' })}</div>}</section>}
     <ProtectionSummary editor={editor} options={options} language={language} />
     <PlanRuntimeSettings limits={editor.limits} options={!optionsError && optionsKey === currentOptionsKey ? options : null} previewAgent={previewAgentId ? (target === 'codex' || target === 'claude' || target === 'dsh' ? target : 'other') : undefined} language={language} editingMemory={memory} onChange={limits => update({ limits })} />
+    </div></fieldset>
+    <fieldset disabled={allowLocalWorkers && (busy || !mutable)} hidden={!!plan && view !== 'configuration'}>
     <section className="editor-section">
       <Disclosure className="native-details plan-more-settings" label={text('更多设置', 'More settings')} language={language} defaultOpen={moreSettingsOpen} onOpenChange={setMoreSettingsOpen}>
-    <section className="editor-subsection" data-route-group="executor" hidden={trialOnly}><div className="editor-section-heading"><div><h3>{text('任务委派', 'Task delegation')}</h3><p>{text('关闭时只使用模型路由，不显示或检测本机执行环境。', 'When off, this plan only routes models and does not show or detect a local execution environment.')}</p></div></div><div className="option-panel"><button type="button" className="option-row" aria-pressed={editor.delegation_enabled} onClick={() => update({ delegation_enabled: !editor.delegation_enabled })}><div><strong>{text('允许委派任务给执行 Agent', 'Allow delegation to an execution agent')}</strong><span>{text('开启后需填写使用场景并选择执行 Agent。', 'When enabled, enter a purpose and choose an execution agent.')}</span></div><span className={`switch${editor.delegation_enabled ? ' on' : ''}`} aria-hidden="true" /></button></div>
-    {editor.delegation_enabled && <div className="field"><label className="field-label">{text('执行任务的 Agent', 'Task execution agent')}</label><p className="field-help">{text('每份计划选择一个执行 Agent，不做自动回退。', 'Choose one execution agent per plan; there is no automatic fallback.')}</p><div className="v3-executors">{([
+    <section className="editor-subsection" data-route-group="executor" hidden={trialOnly}><div className="editor-section-heading"><div><h3>{text('任务委派', 'Task delegation')}</h3><p>{allowLocalWorkers
+      ? text('关闭时只使用模型路由，不显示或检测本机执行环境。', 'When off, this plan only routes models and does not show or detect a local execution environment.')
+      : text('此管理控制台无法配置本机 Worker 委派。请在执行任务的工作站上配置。', 'This management Console cannot configure local Worker delegation. Set it up on the workstation that runs the tasks.')}</p></div></div><div className="option-panel"><button type="button" className="option-row" aria-pressed={editor.delegation_enabled} disabled={!allowLocalWorkers} onClick={() => update({ delegation_enabled: !editor.delegation_enabled })}><div><strong>{text('允许委派任务给执行 Agent', 'Allow delegation to an execution agent')}</strong><span>{text('开启后需填写使用场景并选择执行 Agent。', 'When enabled, enter a purpose and choose an execution agent.')}</span></div><span className={`switch${editor.delegation_enabled ? ' on' : ''}`} aria-hidden="true" /></button></div>
+    {(editor.delegation_enabled || !allowLocalWorkers) && <div className="field"><label className="field-label">{text('执行任务的 Agent', 'Task execution agent')}</label><p className="field-help">{allowLocalWorkers ? text('每份计划选择一个执行 Agent，不做自动回退。', 'Choose one execution agent per plan; there is no automatic fallback.') : text('选择一个执行 Agent 以查看其本机安装要求。', 'Select an execution agent to inspect its local installation requirements.')}</p><div className="v3-executors">{([
       ['codex_cli', 'Codex CLI', text('使用 Codex CLI 执行委派任务', 'Use Codex CLI for delegated tasks')],
       ['claude_code', 'Claude Code', text('使用 Claude Code 执行委派任务', 'Use Claude Code for delegated tasks')],
       ['deepseek_harness', 'DeepSeek Harness', text('原生 ACP 任务委派', 'Native ACP task delegation')],
       ['pi', 'Pi', text('使用 Pi 执行委派任务', 'Use Pi for delegated tasks')],
       ['qoder_cli', 'Qoder CLI', text('使用 Qoder CLI 执行委派任务', 'Use Qoder CLI for delegated tasks')],
       ['opencode', 'OpenCode', text('使用 OpenCode 执行委派任务', 'Use OpenCode for delegated tasks')],
-    ] as const).map(([value, title, description]) => <button className={`v3-executor${editor.work?.harness === value ? ' selected' : ''}`} type="button" key={value} aria-pressed={editor.work?.harness === value} onClick={() => { if (editor.work?.harness !== value) update({ work: { harness: value, protocol: value === 'claude_code' ? 'messages' : 'responses' } }); }}><BrandIcon kind={value === 'codex_cli' ? 'codex' : value === 'claude_code' ? 'claude-code' : value === 'pi' ? 'pi' : value === 'deepseek_harness' ? 'dsh' : value === 'opencode' ? 'opencode' : 'qoder'} label={`${title} logo`} /><div><strong>{title}</strong><span>{description}</span></div>{editor.work?.harness === value && <UiIcon name="check" />}</button>)}</div>{validationIssue?.group === 'executor' && <p className="oc-inline-error route-lane-error">{validationIssue.message}</p>}
-      {editor.work && (editor.work.harness === 'pi' || editor.work.harness === 'deepseek_harness' || editor.work.harness === 'qoder_cli' || editor.work.harness === 'opencode') && <AgentProtocolChoice name={editor.display_name || text('任务路由', 'Task route')} language={language} value={editor.work.protocol} advice={workerProtocolAdvice(editor, options)} onChange={protocol => update({ work: { ...editor.work!, protocol } })} />}
-{editor.work && <WorkerDependencies key={editor.work.harness} harness={editor.work.harness} language={language} active={active && moreSettingsOpen} onOperation={onOperation} />}
+    ] as const).map(([value, title, description]) => <button className={`v3-executor${workerHarness === value ? ' selected' : ''}`} type="button" key={value} aria-pressed={workerHarness === value} onClick={() => {
+      if (!allowLocalWorkers) {
+        setInspectedWorker(value);
+        setInspectedProtocol(editor.work?.harness === value ? editor.work.protocol : value === 'claude_code' ? 'messages' : 'responses');
+      }
+      else if (editor.work?.harness !== value) update({ work: { harness: value, protocol: value === 'claude_code' ? 'messages' : 'responses' } });
+    }}><BrandIcon kind={value === 'codex_cli' ? 'codex' : value === 'claude_code' ? 'claude-code' : value === 'pi' ? 'pi' : value === 'deepseek_harness' ? 'dsh' : value === 'opencode' ? 'opencode' : 'qoder'} label={`${title} logo`} /><div><strong>{title}</strong><span>{description}</span></div>{workerHarness === value && <UiIcon name="check" />}</button>)}</div>{validationIssue?.group === 'executor' && <p className="oc-inline-error route-lane-error">{validationIssue.message}</p>}
+      {workerHarness && (workerHarness === 'pi' || workerHarness === 'deepseek_harness' || workerHarness === 'qoder_cli' || workerHarness === 'opencode') && <AgentProtocolChoice name={editor.display_name || text('任务路由', 'Task route')} language={language} value={allowLocalWorkers ? editor.work!.protocol : inspectedProtocol} advice={workerProtocolAdvice(editor, options)} onChange={protocol => {
+        if (allowLocalWorkers) update({ work: { ...editor.work!, protocol } });
+        else setInspectedProtocol(protocol);
+      }} />}
+      {workerHarness && <WorkerDependencies key={`${workerHarness}:${allowLocalWorkers}`} harness={workerHarness} language={language} active={active && moreSettingsOpen} unavailableReason={workerUnavailableReason} onOperation={onOperation} />}
     </div>}</section>
       </Disclosure>
     </section>
+    </fieldset>
 
-    {plan && <section className="editor-section"><div className="editor-section-heading"><div><h3>{text('在哪里使用', 'Where it is used')}</h3><p>{text('在 Agent 页面调整模型路由。', 'Adjust model routing from the Agent page.')}</p></div></div>{usedBy.length ? <div className="agent-card-list">{usedBy.map(agent => <button className="agent-card" type="button" key={agent.id} onClick={() => onOpenAgent?.(agent.id)} disabled={!onOpenAgent}><BrandIcon kind={agent.brand} label={`${agent.name} logo`} /><div className="agent-main"><strong>{agent.name}</strong><span>{agent.isDefault ? text('主 Agent 默认使用', 'Default for main agent') : text('用于模型路由', 'Used for model routing')}</span></div><UiIcon name="chevronRight" /></button>)}</div> : usedByState === 'complete' ? <span className="muted plan-unused">{text('尚未被任何 Agent 用作模型路由', 'Not used by any agent for model routing yet')}</span> : null}{usedByState !== 'complete' && <p className="muted" role="status">{usedByState === 'loading' ? text('正在读取 Agent 关联…', 'Reading agent associations…') : usedByState === 'partial' ? text('部分 Agent 关联暂不可用。', 'Some agent associations are unavailable.') : text('暂时无法读取 Agent 关联。', 'Agent associations are temporarily unavailable.')}</p>}</section>}
+    <div hidden={!!plan && view !== 'configuration'}>
+    {plan && <section className="editor-section">
+      {usedByState === 'workstation' ? <Disclosure language={language} label={text('Agent 接入与映射', 'Agent integrations and mappings')}>
+        <p className="muted">{text('下方仅列出接入选项。请在 Agent 所在工作站查看或修改实际映射。', 'These are integration options. View or change actual mappings on the workstation running the Agent.')}</p>
+        <div className="agent-card-list">{agentPageEntries([]).filter(agent => agentSupportsModelRouting(agent.agent_id)).map(agent => <button className="agent-card" type="button" key={agent.agent_id} disabled={!onOpenAgent} onClick={() => onOpenAgent?.(agent.agent_id)}><BrandIcon kind={agentBrand(agent.agent_id)} label={`${agentDisplayName(agent.agent_id, language)} logo`} /><div className="agent-main"><strong>{agentDisplayName(agent.agent_id, language)}</strong><span>{text('查看接入与映射选项', 'View integration and mapping options')}</span></div><UiIcon name="chevronRight" /></button>)}</div>
+      </Disclosure> : <>
+        <div className="editor-section-heading"><div><h3>{text('在哪里使用', 'Where it is used')}</h3><p>{text('在 Agent 页面调整模型路由。', 'Adjust model routing from the Agent page.')}</p></div></div>
+        {usedBy.length ? <div className="agent-card-list">{usedBy.map(agent => <button className="agent-card" type="button" key={agent.id} onClick={() => onOpenAgent?.(agent.id)} disabled={!onOpenAgent}><BrandIcon kind={agent.brand} label={`${agent.name} logo`} /><div className="agent-main"><strong>{agent.name}</strong><span>{agent.isDefault ? text('主 Agent 默认使用', 'Default for main agent') : text('用于模型路由', 'Used for model routing')}</span></div><UiIcon name="chevronRight" /></button>)}</div> : usedByState === 'complete' ? <span className="muted plan-unused">{text('尚未被任何 Agent 用作模型路由', 'Not used by any agent for model routing yet')}</span> : null}
+        {usedByState !== 'complete' && <p className="muted" role="status">{usedByState === 'loading' ? text('正在读取 Agent 关联…', 'Reading agent associations…') : usedByState === 'partial' ? text('部分 Agent 关联暂不可用。', 'Some agent associations are unavailable.') : text('暂时无法读取 Agent 关联。', 'Agent associations are temporarily unavailable.')}</p>}
+      </>}
+    </section>}
 
-    {(base.expected_draft_revision !== null || plan) && !(trialOnly && trialBusy) && <div className="editor-actions editor-footer">{base.expected_draft_revision !== null && <button className="btn" type="button" onClick={() => void act('discard_draft')}>{text('丢弃草稿', 'Discard draft')}</button>}{plan && <Disclosure className="native-details" label={text('更多操作', 'More actions')} language={language}><button className="btn" type="button" onClick={() => void act(plan.head.status === 'disabled' ? 'enable' : 'disable')}>{plan.head.status === 'disabled' ? text('恢复调用', 'Enable') : text('停用路由', 'Disable')}</button><button className="btn btn-danger" type="button" onClick={() => void act('delete')}>{text('删除路由', 'Delete')}</button></Disclosure>}</div>}
-    </div></fieldset>
-    {plan && <section className="editor-section quality-performance-panel" hidden={view !== 'performance'} role="tabpanel" aria-label={text('模型表现', 'Model performance')}><PlanQuality planId={plan.agent_plan_id} planRevision={plan.agent_plan_revision} currentModels={activePlanQualityModels(plan, options?.candidates ?? [])} language={language} active={active && view === 'performance'} refreshVersion={refreshVersion} onOpenEvidence={onOpenSession} onOpenAgent={onOpenAgent} onDivision={canEdit && onCreateDraft ? branch => { if (saveAvailability.allowed) setDivisionBranch(branch); } : undefined} divisionBranches={divisionBranches} onThreshold={canEdit ? (branch, threshold) => {
+    {(base.expected_draft_revision !== null || plan) && !(trialOnly && trialBusy) && <div className="editor-actions editor-footer">{base.expected_draft_revision !== null && <button className="btn" type="button" disabled={busy || !mutable} onClick={() => void act('discard_draft')}>{text('丢弃草稿', 'Discard draft')}</button>}{plan && <Disclosure className="native-details" label={text('更多操作', 'More actions')} language={language}><button className="btn" type="button" disabled={busy || !mutable} onClick={() => void act(plan.head.status === 'disabled' ? 'enable' : 'disable')}>{plan.head.status === 'disabled' ? text('恢复调用', 'Enable') : text('停用路由', 'Disable')}</button><button className="btn btn-danger" type="button" disabled={busy || !mutable} onClick={() => void act('delete')}>{text('删除路由', 'Delete')}</button></Disclosure>}</div>}
+    </div>
+    {plan && <section className="editor-section quality-performance-panel" hidden={view !== 'performance'} role="tabpanel" aria-label={text('模型表现', 'Model performance')}><PlanQuality planId={plan.agent_plan_id} planRevision={plan.agent_plan_revision} currentModels={activePlanQualityModels(plan, options?.candidates ?? [])} language={language} active={active && view === 'performance'} refreshVersion={refreshVersion} onOpenEvidence={onOpenSession} onOpenAgent={onOpenAgent} onDivision={(canEdit || !allowLocalWorkers) && onCreateDraft ? branch => setDivisionBranch(branch) : undefined} divisionBranches={divisionBranches} onThreshold={canEdit ? (branch, threshold) => {
       if (!saveAvailability.allowed) return;
       if (editor.mode === 'smart_saving' && branch === 'smart_saving') update({ smart: { ...editor.smart, judgment: { ...editor.smart.judgment, degree: { ...editor.smart.judgment.degree, simple_threshold_millis: threshold } } } });
       else if (editor.branch_routing) update({ branch_routing: { ...editor.branch_routing, branches: editor.branch_routing.branches.map(item => {
@@ -547,7 +591,7 @@ const LoadedPlanEditor = forwardRef<PlanEditorHandle, PlanEditorProps & { initia
       }) } });
       setView('configuration');
     } : undefined} /></section>}
-    {plan && divisionBranch && onCreateDraft && <DivisionDraftDialog plan={plan} editor={initialEditor} branch={divisionBranch} options={options} language={language} onClose={() => setDivisionBranch(null)} onDraft={content => saveAvailability.allowed ? onCreateDraft(content) : Promise.resolve(false)} />}
+    {plan && divisionBranch && onCreateDraft && <DivisionDraftDialog plan={plan} editor={initialEditor} branch={divisionBranch} options={options} language={language} allowWorker={allowLocalWorkers} canDraft={canEdit} onClose={() => setDivisionBranch(null)} onDraft={content => saveAvailability.allowed ? onCreateDraft(content) : Promise.resolve(false)} />}
     {effort && <ReasoningDialog
       name={effort.name}
       native={effort.native}

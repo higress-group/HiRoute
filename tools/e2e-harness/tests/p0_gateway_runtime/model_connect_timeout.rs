@@ -37,7 +37,16 @@ fn slow_tls_uses_model_connect_budget_and_still_obeys_the_request_deadline() {
                 "request was rejected before its logical deadline"
             );
             assert!(started.elapsed() < Duration::from_secs(2));
-            assert!(bytes.is_empty() || bytes.starts_with(b"HTTP/1.1 504"));
+            assert!(
+                bytes.is_empty() || bytes.starts_with(b"HTTP/1.1 504"),
+                "overall={overall} budget={budget:?} elapsed={:?} response={:?}",
+                started.elapsed(),
+                String::from_utf8_lossy(&bytes),
+            );
+            assert!(
+                upstream.requests().is_empty(),
+                "request crossed the logical deadline before TLS completed"
+            );
             continue;
         }
         let response = fixture.request();

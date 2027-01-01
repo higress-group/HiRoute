@@ -56,6 +56,7 @@ export function useDesktopHome(observationActive: boolean) {
   const sequence = useRef(0);
   const activeDesktopRequest = useRef<string | null>(null);
   const activeAgentsRequest = useRef<string | null>(null);
+  const agentReadRole = useRef<string | null>(null);
   const invalidatedCatalog = useRef({ agents: false, compute: false });
   const [catalogInvalidation, setCatalogInvalidation] = useState(0);
   const startupSequence = useRef(0);
@@ -67,6 +68,7 @@ export function useDesktopHome(observationActive: boolean) {
 
   const invalidateService = useCallback((connectionLost = false) => {
     activeDesktopRequest.current = null;
+    agentReadRole.current = null;
     setService({
       requestId: null,
       targetKey: HOME_TARGET,
@@ -76,10 +78,45 @@ export function useDesktopHome(observationActive: boolean) {
     });
   }, []);
 
-  const refreshDesktop = useCallback(async () => {
+  const refreshAgents = useCallback(async () => {
+    if (agentReadRole.current === null) {
+      // Initial reads and overlapping refreshes wait for the current desktop snapshot.
+      invalidatedCatalog.current.agents = true;
+      return;
+    }
+    invalidatedCatalog.current.agents = false;
+    if (agentReadRole.current === 'management') return;
+
+    const request = requestId('agents');
+    activeAgentsRequest.current = request;
+    setAgents(current => beginDomainRead(current, request, HOME_TARGET));
+    try {
+      const snapshot = await invoke<AgentHomeSummary>('agent_home_summary');
+      if (activeAgentsRequest.current !== request) return;
+      setAgentDirectory(snapshot.agents);
+      setAgents(current => resolveDomainRead(
+        current,
+        request,
+        HOME_TARGET,
+        projectHomeAgentSummary(snapshot),
+      ));
+    } catch (error) {
+      if (activeAgentsRequest.current !== request) return;
+      setAgentDirectory(null);
+      setAgents(current => failDomainRead(
+        current,
+        request,
+        HOME_TARGET,
+        errorCode(error),
+      ));
+    }
+  }, [requestId]);
+
+  const refreshDesktop = useCallback(async (waitForAgents = false) => {
     const serviceRequest = requestId('service');
     const plansRequest = requestId('plans');
     activeDesktopRequest.current = serviceRequest;
+    agentReadRole.current = null;
     setService(current => beginDomainRead(
       current.read.status === 'error' ? { ...current, read: { status: 'loading' } } : current,
       serviceRequest,
@@ -89,6 +126,14 @@ export function useDesktopHome(observationActive: boolean) {
     try {
       const snapshot = await invoke<DesktopSnapshot>('desktop_snapshot');
       if (activeDesktopRequest.current !== serviceRequest) return;
+      const daemonRole = snapshot.service.daemon_role;
+      agentReadRole.current = daemonRole;
+      if (daemonRole === 'management') {
+        activeAgentsRequest.current = null;
+        invalidatedCatalog.current.agents = false;
+        setAgentDirectory(null);
+        setAgents(loading);
+      }
       startupSequence.current++;
       setStartup({ state: 'ready', recovery_available: false });
       setDesktopSnapshot(snapshot);
@@ -115,6 +160,10 @@ export function useDesktopHome(observationActive: boolean) {
           snapshot.service.revisions ? String(snapshot.service.revisions.target) : undefined,
         ));
       }
+      if (daemonRole !== 'management' && (activeAgentsRequest.current === null || invalidatedCatalog.current.agents)) {
+        const agentRefresh = refreshAgents();
+        if (waitForAgents) await agentRefresh;
+      }
     } catch (error) {
       if (activeDesktopRequest.current !== serviceRequest) return;
       const code = errorCode(error);
@@ -128,7 +177,7 @@ export function useDesktopHome(observationActive: boolean) {
         setStartup(report);
       }
     }
-  }, [requestId]);
+  }, [refreshAgents, requestId]);
 
   const refreshCompute = useCallback(async () => {
     invalidatedCatalog.current.compute = false;
@@ -153,39 +202,17 @@ export function useDesktopHome(observationActive: boolean) {
     }
   }, [requestId]);
 
-  const refreshAgents = useCallback(async () => {
-    const request = requestId('agents');
-    invalidatedCatalog.current.agents = false;
-    activeAgentsRequest.current = request;
-    setAgents(current => beginDomainRead(current, request, HOME_TARGET));
-    try {
-      const snapshot = await invoke<AgentHomeSummary>('agent_home_summary');
-      if (activeAgentsRequest.current !== request) return;
-      setAgentDirectory(snapshot.agents);
-      setAgents(current => resolveDomainRead(
-        current,
-        request,
-        HOME_TARGET,
-        projectHomeAgentSummary(snapshot),
-      ));
-    } catch (error) {
-      if (activeAgentsRequest.current === request) setAgentDirectory(null);
-      setAgents(current => failDomainRead(
-        current,
-        request,
-        HOME_TARGET,
-        errorCode(error),
-      ));
-    }
-  }, [requestId]);
-
   // A mutation invalidates background summaries; it does not synchronously
   // scan every Agent or subscription before the active editor can confirm.
   const invalidateCatalog = useCallback(() => {
-    invalidatedCatalog.current = { agents: true, compute: true };
-    activeAgentsRequest.current = requestId('agents');
-    setAgentDirectory(null);
-    setAgents(current => beginDomainRead(current, activeAgentsRequest.current!, HOME_TARGET));
+    const refreshAgentDirectory = agentReadRole.current !== 'management';
+    invalidatedCatalog.current = { agents: refreshAgentDirectory, compute: true };
+    if (refreshAgentDirectory) {
+      const agentsRequest = requestId('agents');
+      activeAgentsRequest.current = agentsRequest;
+      setAgentDirectory(null);
+      setAgents(current => beginDomainRead(current, agentsRequest, HOME_TARGET));
+    }
     const computeRequest = requestId('compute');
     setCompute(current => beginDomainRead(current, computeRequest, HOME_TARGET));
     setCatalogInvalidation(value => value + 1);
@@ -240,8 +267,10 @@ export function useDesktopHome(observationActive: boolean) {
     'value', valueRead, setValue, 'home_value', { period: 'seven_days', session_id: null, currency: null }, projectHomeValue,
   ), [refreshObservation]);
 
-  const refreshCatalog = useCallback(() => Promise.allSettled([refreshDesktop(), refreshCompute(), refreshAgents()]),
-    [refreshDesktop, refreshCompute, refreshAgents]);
+  const refreshCatalog = useCallback(() => {
+    invalidatedCatalog.current.agents = true;
+    return Promise.allSettled([refreshDesktop(true), refreshCompute()]);
+  }, [refreshDesktop, refreshCompute]);
 
   const refreshAll = useCallback(() => {
     void refreshActivity();

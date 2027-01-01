@@ -12,3 +12,7 @@
 .native-network-impact code { display: block; white-space: normal; }
 .native-network-impact ul { max-height: 160px; overflow: auto; }
 .native-network-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.connection-check-facts { display: grid; gap: 8px; margin-block: 8px; }
+.connection-check-facts > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.connection-check-facts dt { color: var(--text-muted); }
+.connection-check-facts dd { margin: 0; overflow-wrap: anywhere; }

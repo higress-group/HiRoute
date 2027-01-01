@@ -93,6 +93,8 @@ async fn optional_projection_capacity_falls_back_without_changing_input_or_sourc
             .classify_for_planner(
                 &strategy,
                 ClassificationRequest {
+                    spending_request_id: None,
+                    runtime_snapshot: None,
                     native_network: None,
                     admitted_network: None,
                     request: &request,

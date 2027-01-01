@@ -134,8 +134,7 @@ impl ProductionGatewayRuntime {
             .allocate_bound_stream_budget()
             .map_err(|_| ClassifierDiagnosticError::Resource)?;
         let replay = self
-            .replay
-            .as_ref()
+            .replay_manager()
             .ok_or(ClassifierDiagnosticError::Resource)?
             .begin_request(budget)
             .map_err(|_| ClassifierDiagnosticError::Resource)?;
@@ -166,6 +165,8 @@ impl ProductionGatewayRuntime {
                 deadline,
                 false,
                 CancellationToken::new(),
+                None,
+                None,
                 None,
                 None,
                 None,

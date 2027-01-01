@@ -17,6 +17,7 @@ export type AgentModelEditorProps = {
   language: 'zh' | 'en';
   disabled: boolean;
   invalid: boolean;
+  workstationReview?: boolean;
   codexMode: 'profile' | 'root';
   onCodexMode: (mode: 'profile' | 'root') => void;
   onChange: Dispatch<SetStateAction<AgentEditorValues>>;

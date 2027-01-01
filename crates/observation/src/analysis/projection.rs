@@ -7,19 +7,10 @@ use crate::{
 };
 use hiroute_domain::{
     CanonicalDigest, ExecutionPricingEvidenceV1, PriceBillingContextV1, PriceModelIdentityV1,
-    UsageSemanticsV1,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct PricingIdentity {
-    pub source_id: String,
-    pub source_digest: String,
-    pub model_id: String,
-    pub standard_tokens: bool,
-    pub semantics: UsageSemanticsV1,
-}
+pub(super) use super::comparison_projected::ApiComparisonPricingV1 as PricingIdentity;
 
 pub(super) fn model_key(model: &PriceModelIdentityV1) -> &str {
     match model {

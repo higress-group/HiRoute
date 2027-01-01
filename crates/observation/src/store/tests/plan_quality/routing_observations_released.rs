@@ -163,6 +163,7 @@ fn proven_released_format_keeps_mixed_upgrade_rates_and_safe_deletion_evidence()
                 &reader,
                 &ObservationFactsQueryV2 {
                     include_routing_observations: opt_in,
+                    include_failure_evidence: false,
                     request_id: envelope.correlation.request_id.clone(),
                     limit: 100,
                     cursor: None,
@@ -305,6 +306,7 @@ fn evidence_refresh_preserves_released_facts_cursor_and_flag_binding() {
     let (reader, _, now) = scoped(&events[0].0);
     let mut query = ObservationFactsQueryV2 {
         include_routing_observations: false,
+        include_failure_evidence: false,
         request_id: events[0].0.correlation.request_id.clone(),
         limit: 1,
         cursor: None,

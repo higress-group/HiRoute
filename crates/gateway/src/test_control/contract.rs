@@ -17,7 +17,7 @@ pub const RESPONSE_SCHEMA: &str = "hiroute.gateway.e2e-control-response/v1";
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ControlRequestEnvelope {
     schema_version: String,
@@ -25,7 +25,7 @@ pub(super) struct ControlRequestEnvelope {
     command: TestControlCommand,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum TestControlCommand {
     PublicationUpdate {
@@ -40,10 +40,18 @@ enum TestControlCommand {
 /// The command dispatcher is deliberately separate from the listener,
 /// authentication, and versioned envelope. PROCESS-22014 can add another
 /// typed command here and share this handle without opening a second socket.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct E2eControlHandle {
     publications: std::sync::Arc<GatewayPublicationInstaller>,
     runtime_state_faults: std::sync::Arc<RuntimeStateFaultControl>,
+}
+
+impl std::fmt::Debug for E2eControlHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("E2eControlHandle")
+            .finish_non_exhaustive()
+    }
 }
 
 impl E2eControlHandle {
@@ -112,10 +120,10 @@ impl E2eControlHandle {
         request_id: String,
         snapshot: GatewayPublicationSnapshotV3,
     ) -> ControlResponse {
+        let publications = &self.publications;
         let proposed_revision = snapshot.publication_revision;
-        let outcome = match self.publications.prepare(snapshot) {
-            Ok(GatewayPrepareOutcome::Prepared(prepared)) => self
-                .publications
+        let outcome = match publications.prepare(snapshot) {
+            Ok(GatewayPrepareOutcome::Prepared(prepared)) => publications
                 .publish(prepared)
                 .map(|active| ("PUBLICATION_APPLIED", active)),
             Ok(GatewayPrepareOutcome::Duplicate(active)) => {
@@ -139,7 +147,7 @@ impl E2eControlHandle {
                     Some("publication_update"),
                     code,
                     Some(proposed_revision),
-                    self.publications
+                    publications
                         .active()
                         .as_deref()
                         .map(ActivePublicationReceipt::from),

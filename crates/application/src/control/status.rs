@@ -1,23 +1,23 @@
 use hiroute_application_api::{LOCAL_CONTROL_SCHEMA_V2, SystemStatusV1};
 use hiroute_domain::WorkspaceId;
 
-use super::{AgentDiscoveryPort, ControlReadError, ControlStatePort};
+use super::{AgentDiscoveryPort, ControlReadError, ControlRole, ControlStatePort};
 
 pub fn system_status(
     control: &dyn ControlStatePort,
     discovery: &dyn AgentDiscoveryPort,
     workspace_id: &WorkspaceId,
     observation_available: bool,
-    role_all_ready: bool,
+    role: ControlRole,
 ) -> Result<SystemStatusV1, ControlReadError> {
     let snapshot = control.snapshot(workspace_id)?;
     let agents = discovery.discover()?;
     Ok(SystemStatusV1 {
         schema: "hiroute.system-status/v1".to_owned(),
-        daemon: if role_all_ready {
-            "role_all"
-        } else {
-            "control_only"
+        daemon: match role {
+            ControlRole::All => "role_all",
+            ControlRole::Management => "management",
+            ControlRole::ControlOnly => "control_only",
         }
         .to_owned(),
         local_control: format!(
@@ -35,7 +35,7 @@ pub fn system_status(
             "ready:{}_supported",
             agents.iter().filter(|agent| agent.supported).count()
         ),
-        gateway: if role_all_ready {
+        gateway: if role == ControlRole::All {
             "ready"
         } else {
             "unavailable:not_composed"

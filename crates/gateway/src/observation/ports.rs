@@ -28,6 +28,13 @@ impl ObservedCredentialResolver {
 
 #[async_trait]
 impl CredentialResolver for ObservedCredentialResolver {
+    fn decision_billing_price(
+        &self,
+        binding: &hiroute_domain::DecisionCredentialBindingV1,
+    ) -> Option<hiroute_domain::ExecutionPricingEvidenceV1> {
+        self.inner.decision_billing_price(binding)
+    }
+
     fn decision_spend_estimates(
         &self,
         binding: &hiroute_domain::DecisionCredentialBindingV1,

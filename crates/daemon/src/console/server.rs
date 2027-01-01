@@ -1,8 +1,10 @@
 use super::{
     assets::Assets,
     auth::{AuthError, LaunchTarget},
+    content_capture::ContentCapture,
     contexts::Contexts,
     control::{ConsoleControl, ConsoleEndpoint},
+    origin::ProxyOrigin,
     transport::Connections,
 };
 use hiroute_diagnostics::context::DiagnosticHandle;
@@ -32,6 +34,9 @@ pub(super) struct Server {
     pub diagnostic_runtime: Option<Arc<hiroute_diagnostics::runtime::DiagnosticRuntime>>,
     pub stop: CancellationToken,
     pub connections: Connections,
+    pub local_service_controls: bool,
+    pub content_capture: Option<ContentCapture>,
+    proxy_origins: Vec<ProxyOrigin>,
     runtime: tokio::runtime::Handle,
     running: AtomicBool,
     endpoints: Mutex<Endpoints>,
@@ -43,6 +48,11 @@ struct Endpoints {
     primary: Option<SocketAddr>,
     loopback: Option<SocketAddr>,
 }
+enum ConsoleRole {
+    Local,
+    Management(Vec<ProxyOrigin>, Option<Box<ContentCapture>>),
+}
+
 pub struct ConsoleService {
     pub(super) server: Arc<Server>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -57,6 +67,58 @@ impl ConsoleService {
         let control = Arc::new(ConsoleControl::open(&layout.data_root)?);
         role.set_console_control(control.clone())
             .map_err(|_| AuthError::Unavailable)?;
+        Self::start_with_client(
+            role.console_client(),
+            role.console_authority(),
+            control,
+            layout,
+            assets,
+            diagnostics,
+            ConsoleRole::Local,
+        )
+    }
+    pub(crate) fn start_management(
+        transport: crate::control::InProcessControl,
+        runtime: &crate::control::enterprise::EnterpriseRuntime,
+        control: Arc<ConsoleControl>,
+        layout: StandaloneLayout,
+        assets: PathBuf,
+        diagnostics: Option<Arc<hiroute_diagnostics::runtime::DiagnosticRuntime>>,
+    ) -> Result<Self, String> {
+        let capture = ContentCapture::new(
+            runtime,
+            Some(transport.daemon.clone()),
+            Some(transport.budgets.clone()),
+        );
+        let client = hiroute_client_core::Client::in_process("console", Arc::new(transport));
+        Self::start_with_client(
+            client,
+            runtime.authority(),
+            control,
+            layout,
+            assets,
+            diagnostics,
+            ConsoleRole::Management(ProxyOrigin::from_environment()?, Some(Box::new(capture))),
+        )
+        .map_err(|error| error.code().to_owned())
+    }
+    fn start_with_client(
+        client: hiroute_client_core::Client,
+        authority: Arc<dyn HostAuthority>,
+        control: Arc<ConsoleControl>,
+        layout: StandaloneLayout,
+        assets: PathBuf,
+        diagnostics: Option<Arc<hiroute_diagnostics::runtime::DiagnosticRuntime>>,
+        role: ConsoleRole,
+    ) -> Result<Self, AuthError> {
+        let (local_service_controls, proxy_origins, content_capture) = match role {
+            ConsoleRole::Local => (true, Vec::new(), None),
+            ConsoleRole::Management(origins, capture) => (false, origins, capture.map(|c| *c)),
+        };
+        let assets = Assets::load(&assets).ok();
+        if !local_service_controls && assets.is_none() {
+            return Err(AuthError::Unavailable);
+        }
         let store = ConsoleListenerStore::new(layout.gateway_config_root());
         let desired = store.read().map_err(|_| AuthError::Unavailable)?.desired;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -67,18 +129,21 @@ impl ConsoleService {
         let stop = CancellationToken::new();
         let server = Arc::new(Server {
             control: control.clone(),
-            client: role.console_client(),
-            authority: role.console_authority(),
+            client,
+            authority,
             diagnostics: diagnostics
                 .as_ref()
                 .map(|d| d.handle().clone())
                 .unwrap_or_else(DiagnosticHandle::noop),
-            assets: Assets::load(&assets).ok(),
+            assets,
             contexts: Contexts::default(),
             layout,
             diagnostic_runtime: diagnostics,
             stop: stop.clone(),
             connections: Connections::default(),
+            local_service_controls,
+            content_capture,
+            proxy_origins,
             runtime: runtime.handle().clone(),
             running: AtomicBool::new(true),
             endpoints: Mutex::new(Endpoints::default()),
@@ -87,15 +152,52 @@ impl ConsoleService {
         });
         control.set_endpoint(Arc::new(LiveEndpoint(Arc::downgrade(&server))))?;
         let state = server.clone();
-        let worker=std::thread::Builder::new().name("hiroute-console".into()).spawn(move||{
-            runtime.block_on(async {
-                let mut tick=tokio::time::interval(Duration::from_secs(30));
-                loop {tokio::select!{_ = stop.cancelled()=>break,_ = tick.tick()=>{for context in state.contexts.retire(&state.control.auth,false){tokio::spawn(async move{context.close().await;});}}}}
-                let mut closing=tokio::task::JoinSet::new();for context in state.contexts.retire(&state.control.auth,true){closing.spawn(async move{context.close().await;});}
-                let _=tokio::time::timeout(Duration::from_secs(35),async{while closing.join_next().await.is_some(){}}).await;
-            });
-            runtime.shutdown_timeout(Duration::from_secs(2));
-        }).map_err(|_|AuthError::Unavailable)?;
+        let worker = std::thread::Builder::new()
+            .name("hiroute-console".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    let mut tick = tokio::time::interval(Duration::from_secs(30));
+                    loop {
+                        tokio::select! {
+                            _ = stop.cancelled() => break,
+                            _ = tick.tick() => {
+                                let retiring = Arc::clone(&state);
+                                if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                                    retiring.contexts.retire(&retiring.control.auth, false)
+                                }).await {
+                                    for context in contexts {
+                                        tokio::spawn(async move { context.close().await; });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut closing = tokio::task::JoinSet::new();
+                    let retiring = Arc::clone(&state);
+                    if let Ok(contexts) = tokio::task::spawn_blocking(move || {
+                        retiring.contexts.retire(&retiring.control.auth, true)
+                    })
+                    .await
+                    {
+                        for context in contexts {
+                            closing.spawn(async move {
+                                context.close().await;
+                            });
+                        }
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(35), async {
+                        while closing.join_next().await.is_some() {}
+                    })
+                    .await;
+                });
+                if local_service_controls {
+                    runtime.shutdown_timeout(Duration::from_secs(2));
+                } else {
+                    // Management's backup receipt covers started blocking work too.
+                    drop(runtime);
+                }
+            })
+            .map_err(|_| AuthError::Unavailable)?;
         let service = Self {
             server,
             worker: Some(worker),
@@ -134,10 +236,37 @@ impl ConsoleService {
             }
             Err(_) => {
                 let _ = server.store.mark_failed();
+                if !local_service_controls {
+                    return Err(AuthError::ListenerUnavailable);
+                }
             }
         }
         Ok(service)
     }
+    pub(crate) fn attach_upstream_captures(
+        &self,
+        store: Arc<hiroute_management_storage::observation_query::PgObservationStore>,
+    ) {
+        if let Some(capture) = &self.server.content_capture {
+            let _ = capture.upstream_captures.set(store);
+        }
+    }
+
+    pub(crate) fn attach_managed_capture(&self, lifetime: CancellationToken) {
+        if let Some(capture) = &self.server.content_capture {
+            capture.attach(lifetime);
+        }
+    }
+
+    pub(crate) fn merge_test_gateway_origins(
+        &self,
+        origins: &std::collections::BTreeMap<String, String>,
+    ) {
+        if let Some(capture) = &self.server.content_capture {
+            capture.merge_test_gateway_origins(origins);
+        }
+    }
+
     pub fn shutdown(&mut self) {
         self.server.running.store(false, Ordering::Release);
         self.server.stop.cancel();
@@ -191,14 +320,18 @@ impl Server {
         }
         Ok(LaunchTarget::new(address, address.ip().is_loopback()))
     }
-    /// Advertisement is scoped to the established primary port, not a companion.
-    pub(super) fn advertised_on(&self, local: SocketAddr) -> Option<SocketAddr> {
-        let bound = self.endpoints.lock().ok()?;
-        let primary = bound.primary?;
-        (self.desired.mode == ConsoleListenerMode::Network
-            && primary.port() == local.port()
-            && (primary.ip().is_unspecified() || primary.ip() == local.ip()))
-        .then(|| self.desired.advertised_socket(primary))
+    /// Advertisement and proxy origins belong only to the established primary listener.
+    pub(super) fn origins_on(&self, local: SocketAddr) -> (Option<SocketAddr>, &[ProxyOrigin]) {
+        let primary = self.endpoints.lock().ok().and_then(|bound| bound.primary);
+        let Some(primary) = primary.filter(|primary| {
+            primary.port() == local.port()
+                && (primary.ip().is_unspecified() || primary.ip() == local.ip())
+        }) else {
+            return (None, &[]);
+        };
+        let advertised = (self.desired.mode == ConsoleListenerMode::Network)
+            .then(|| self.desired.advertised_socket(primary));
+        (advertised, &self.proxy_origins)
     }
 }
 impl Server {
@@ -228,3 +361,6 @@ impl Server {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+pub(crate) mod proxy_tests;

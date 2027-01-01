@@ -353,6 +353,7 @@ impl StoreInner {
         entry.history_partial = true;
         entry.current_segment = None;
         entry.referenced_segment = None;
+        entry.active.boundary.invalidate();
         entry.response_boundary = None;
         entry.tool_batch = None;
         entry.pending_tool_handoff = None;
@@ -386,16 +387,29 @@ impl StoreInner {
         budget: usize,
         protected: Option<&AgentTurnHistoryKey>,
     ) {
+        self.evict_to_budget_with_scope(budget, protected, None);
+    }
+
+    pub(super) fn evict_to_budget_with_scope(
+        &mut self,
+        budget: usize,
+        protected: Option<&AgentTurnHistoryKey>,
+        protected_scope: Option<&AgentTurnHistoryKey>,
+    ) {
         while self.accounted_bytes > budget {
+            let now = Instant::now();
             let victim = self
                 .entries
                 .iter()
                 .filter(|(key, entry)| {
                     protected.is_none_or(|protected| protected != *key)
+                        && protected_scope.is_none_or(|scope| &entry.scope != scope)
                         && entry.pending_request.is_none()
                         && entry.snapshot_pins == 0
                 })
-                .min_by_key(|(_, entry)| entry.last_access)
+                .min_by_key(|(_, entry)| {
+                    (std::cmp::Reverse(entry.idle_age(now)), entry.last_access)
+                })
                 .map(|(key, _)| key.clone());
             let Some(victim) = victim else {
                 break;

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { invoke } from '../../host/index.ts';
+import { hostCapabilities, invoke } from '../../host/index.ts';
 import { Disclosure, ProductPage, UiIcon } from '../../ui';
 import { requestEditorReplacement, useDiscardGuard } from '../../ui/discard-guard';
 import { ClassifierProtocolDialog } from '../ClassifierProtocolDialog';
@@ -26,8 +26,9 @@ import './decision-models.css';
 
 type Editing = { key: string; isNew: boolean; expected: number } & ({ kind: 'native'; draft: NativeDraft } | { kind: 'custom'; record: DecisionService });
 
-export function DecisionServicesPage({ language, active, mutable, tabs, intent, plans = [], drafts = [], sourceRefreshKey = 0, onOpenRoute, onReturn, returnLabel, onUse, onChanged, onManageSource }: {
+export function DecisionServicesPage({ language, active, mutable, tabs, intent, plans = [], drafts = [], sourceRefreshKey = 0, workstationModelTools = hostCapabilities().workstation_model_tools !== false, onOpenRoute, onReturn, returnLabel, onUse, onChanged, onManageSource }: {
   language: 'zh' | 'en'; active: boolean; mutable: boolean; tabs?: ReactNode; intent?: DecisionIntent | null;
+  workstationModelTools?: boolean;
   plans?: Plan[]; drafts?: Draft[]; onOpenRoute?(plan?: Plan, draft?: Draft): void;
   /** Changes after returning from API connection management; refreshes state without touching the draft. */
   sourceRefreshKey?: number;
@@ -73,7 +74,7 @@ export function DecisionServicesPage({ language, active, mutable, tabs, intent, 
     return next;
   }
   async function readNetwork(view: DecisionServiceView): Promise<NativeNetworkRoute | null> {
-    if (!recordSharedSource(view.service)) return null;
+    if (!workstationModelTools || !recordSharedSource(view.service)) return null;
     const key = testKey(view.service), sequence = (networkSequence.current[key] ?? 0) + 1;
     networkSequence.current[key] = sequence;
     networkFacts.current[key] = null;
@@ -294,7 +295,7 @@ export function DecisionServicesPage({ language, active, mutable, tabs, intent, 
   const rowText = { untested: t('本次尚未测试', 'Not tested this visit'), testing: t('正在测试…', 'Testing…'), passed: t('本次测试通过', 'Test passed this visit'), failed: t('本次测试失败', 'Test failed this visit'), stale: t('上次通过 · 已变化未重测', 'Passed earlier · changed, not retested'), unverified: t('上次通过 · 当前状态未能读取', 'Passed earlier · current state unreadable') };
   return <ProductPage title={t('模型', 'Models')} subtitle={t('管理已连接的模型与接入', 'Manage connected models and access')} tabs={tabs} flush className="routing-page decision-models-page" actions={
     <div className="decision-add-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false); }} onKeyDown={event => { if (event.key === 'Escape') setMenu(false); }}>
-      <button className="btn btn-primary" disabled={!mutable || busy || networkDirty} onClick={() => void add('system_one')}><UiIcon name="plus" />{t('添加决策模型', 'Add decision model')}</button><button className="btn" disabled={!mutable || busy || networkDirty} aria-label={t('更多添加方式', 'More connection types')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><UiIcon name="chevron" /></button>
+      <button className="btn btn-primary" disabled={(workstationModelTools && !mutable) || busy || networkDirty} onClick={() => void add('system_one')}><UiIcon name="plus" />{t('添加决策模型', 'Add decision model')}</button><button className="btn" disabled={(workstationModelTools && !mutable) || busy || networkDirty} aria-label={t('更多添加方式', 'More connection types')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><UiIcon name="chevron" /></button>
       {menu && <div className="decision-menu" role="menu"><button role="menuitem" disabled={networkDirty || busy} onClick={() => void add('custom')}>{t('接入自定义扩展', 'Connect custom extension')}</button><button role="menuitem" disabled={networkDirty || busy} onClick={() => void add('compatible')}>{t('其他兼容接入', 'Other compatible connection')}</button></div>}
     </div>
   }>
@@ -309,13 +310,13 @@ export function DecisionServicesPage({ language, active, mutable, tabs, intent, 
       </nav></aside>
       <section className="detail-pane"><div className="oc-model-back"><button className="btn btn-quiet" type="button" disabled={networkDirty} onClick={() => { useGeneration.current++; setShowList(true); }}><UiIcon name="arrowLeft" />{t('返回列表', 'Back to list')}</button></div>
         {editing ? editing.kind === 'native'
-          ? <DecisionModelForm key={editing.key} initial={editing.draft} saved={!editing.isNew} view={editingView} revision={editing.isNew ? 0 : editing.expected} sources={sources} language={language} mutable={mutable && !busy} onNetworkDirty={networkChanged} onRetrySources={async () => { await Promise.all([loadSources(), refresh()]); }} onManageSource={onManageSource ? manageSource : undefined} onSave={save} onCancel={cancelEdit} />
-          : <DecisionConnectionForm key={editing.key} initial={editing.record} saved={!editing.isNew} language={language} mutable={mutable && !busy} onSave={(service, secret, runTest) => save(service, secret, runTest, [])} onCancel={cancelEdit} onProtocol={() => setProtocol(true)} />
-          : selected ? <DecisionConnectionDetail key={testKey(selected.service)} view={selected} network={networks[testKey(selected.service)] ?? null} networkDirty={networkDirty} onNetworkDirty={networkChanged} onNetworkSaved={async () => { await Promise.all([refresh(), loadSources()]); }} language={language} mutable={mutable} busy={busy || selected.service.id === unverifiedSave?.id} state={rowState(selected)} result={tests[testKey(selected.service)]} savedBeforeTest={savedBeforeTest === testKey(selected.service)} plans={plans} drafts={drafts} onEdit={() => edit(selected)} onTest={() => void testSelected()} onRefresh={() => void Promise.all([refresh(), loadSources()]).catch(() => {})} onDelete={() => setRemoving(structuredClone(selected))} onProtocol={() => setProtocol(true)} onOpenRoute={onOpenRoute} onUse={onUse ? () => { useGeneration.current++; onUse(selected.service); } : undefined} onManageSource={onManageSource ? manageSource : undefined} />
+          ? <DecisionModelForm workstationModelTools={workstationModelTools} key={editing.key} initial={editing.draft} saved={!editing.isNew} view={editingView} revision={editing.isNew ? 0 : editing.expected} sources={sources} language={language} mutable={mutable && !busy} onNetworkDirty={networkChanged} onRetrySources={async () => { await Promise.all([loadSources(), refresh()]); }} onManageSource={onManageSource ? manageSource : undefined} onSave={save} onCancel={cancelEdit} />
+          : <DecisionConnectionForm workstationModelTools={workstationModelTools} key={editing.key} initial={editing.record} saved={!editing.isNew} language={language} mutable={mutable && !busy} onSave={(service, secret, runTest) => save(service, secret, runTest, [])} onCancel={cancelEdit} onProtocol={() => setProtocol(true)} />
+          : selected ? <DecisionConnectionDetail workstationModelTools={workstationModelTools} key={testKey(selected.service)} view={selected} network={networks[testKey(selected.service)] ?? null} networkDirty={networkDirty} onNetworkDirty={networkChanged} onNetworkSaved={async () => { await Promise.all([refresh(), loadSources()]); }} language={language} mutable={mutable} busy={busy || selected.service.id === unverifiedSave?.id} state={rowState(selected)} result={tests[testKey(selected.service)]} savedBeforeTest={savedBeforeTest === testKey(selected.service)} plans={plans} drafts={drafts} onEdit={() => edit(selected)} onTest={() => void testSelected()} onRefresh={() => void Promise.all([refresh(), loadSources()]).catch(() => {})} onDelete={() => setRemoving(structuredClone(selected))} onProtocol={() => setProtocol(true)} onOpenRoute={onOpenRoute} onUse={onUse ? () => { useGeneration.current++; onUse(selected.service); } : undefined} onManageSource={onManageSource ? manageSource : undefined} />
           : <div className="empty-state"><p>{t('选择连接查看详情，或添加决策模型。', 'Select a connection or add a decision model.')}</p></div>}
       </section>
     </div>
     <ClassifierProtocolDialog open={protocol} language={language} onClose={() => setProtocol(false)} />
-    {removing && <DecisionRemovalDialog target={removing} current={views.find(view => view.service.id === removing.service.id)} language={language} mutable={mutable && !networkDirty && factsCurrent} busy={busy} plans={plans} drafts={drafts} onConfirm={remove} onClose={() => { if (!busy) setRemoving(null); }} onTargetChanged={() => void refresh().catch(() => null)} onOpenRoute={onOpenRoute} />}
+    {removing && <DecisionRemovalDialog target={removing} current={views.find(view => view.service.id === removing.service.id)} language={language} mutable={mutable && !networkDirty && factsCurrent} previewSupported={workstationModelTools} busy={busy} plans={plans} drafts={drafts} onConfirm={remove} onClose={() => { if (!busy) setRemoving(null); }} onTargetChanged={() => void refresh().catch(() => null)} onOpenRoute={onOpenRoute} />}
   </ProductPage>;
 }

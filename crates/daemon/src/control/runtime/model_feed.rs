@@ -56,7 +56,10 @@ pub(super) fn start_retrieval(adapter: &Arc<LocalControlAdapter>) {
 
 use hiroute_application::model_feed::ModelFeedPort;
 use hiroute_application_api::*;
-use hiroute_domain::{ComputeManagementRepositoryPort, PlanVersionV1};
+use hiroute_domain::{
+    ComputeManagementRepositoryPort, ComputeManagementSourceV2, PlanVersionV1,
+    SourceDefaultPreferencesV1,
+};
 
 fn feed_error(reason: String) -> ErrorCode {
     if reason == "feed_preview_changed" {
@@ -66,20 +69,26 @@ fn feed_error(reason: String) -> ErrorCode {
     }
 }
 
-mod metadata;
+pub(super) mod metadata;
 mod removal;
 impl ModelFeedPort for LocalControlAdapter {
     fn list_model_metadata(
         &self,
         request: ListModelMetadataV1,
     ) -> Result<ModelMetadataPageV1, ErrorCode> {
-        metadata::list(self, request)
+        let catalog = self
+            .current_catalog()
+            .ok_or(ErrorCode::ChangePreviewStale)?;
+        metadata::page(&catalog, catalog.generation, request)
     }
     fn get_model_metadata(
         &self,
         request: GetModelMetadataV1,
     ) -> Result<ModelMetadataDetailV1, ErrorCode> {
-        metadata::get(self, request)
+        let catalog = self
+            .current_catalog()
+            .ok_or(ErrorCode::ChangePreviewStale)?;
+        metadata::detail(&catalog, catalog.generation, request)
     }
 
     fn feed_status(&self) -> Result<ModelFeedStatusV2, ErrorCode> {
@@ -283,7 +292,6 @@ fn reasoning(
 }
 
 fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResultV2, ErrorCode> {
-    use hiroute_integrations::model_feed::ModelFactOrigin;
     let catalog = adapter
         .current_catalog()
         .ok_or(ErrorCode::ChangePreviewStale)?;
@@ -321,9 +329,18 @@ fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResult
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     drop(stores);
+    let bindings = registered_bindings(&catalog, &management.sources, &preferences);
+    Ok(project_availability(&catalog, bindings, &versions))
+}
+
+pub(super) fn registered_bindings(
+    catalog: &TrustedReleaseCatalog,
+    sources: &[ComputeManagementSourceV2],
+    preferences: &BTreeMap<String, SourceDefaultPreferencesV1>,
+) -> BTreeMap<String, Vec<String>> {
     let mut bindings: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // Pure local admission: never probe a provider or refresh a subscription from this read.
-    for source in &management.sources {
+    // Qualify saved bindings without probing providers or refreshing subscriptions.
+    for source in sources {
         let mut selected = source.clone();
         for model in &source.models {
             selected.models = vec![model.clone()];
@@ -342,7 +359,7 @@ fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResult
                     .unwrap_or_default();
                 let candidate =
                     super::candidate_execution::materialize_registered_management_candidate(
-                        &fact, &catalog,
+                        &fact, catalog,
                     );
                 if let Some(candidate) = candidate {
                     bindings
@@ -353,6 +370,15 @@ fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResult
             }
         }
     }
+    bindings
+}
+
+pub(super) fn project_availability(
+    catalog: &TrustedReleaseCatalog,
+    mut bindings: BTreeMap<String, Vec<String>>,
+    versions: &[PlanVersionV1],
+) -> ModelAvailabilityResultV2 {
+    use hiroute_integrations::model_feed::ModelFactOrigin;
     let mut models = Vec::new();
     for model in &catalog.model_data().models {
         let id = &model.model_configuration_id;
@@ -421,7 +447,7 @@ fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResult
         });
     }
     let mut historical: BTreeMap<String, usize> = BTreeMap::new();
-    for version in &versions {
+    for version in versions {
         let ids = candidates(version)
             .map(|c| c.model_configuration_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
@@ -475,7 +501,7 @@ fn availability(adapter: &LocalControlAdapter) -> Result<ModelAvailabilityResult
             included_on: entry.included_on.clone(),
         })
         .collect();
-    Ok(ModelAvailabilityResultV2 { models, featured })
+    ModelAvailabilityResultV2 { models, featured }
 }
 
 #[cfg(test)]

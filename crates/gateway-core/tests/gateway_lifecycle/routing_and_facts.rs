@@ -77,7 +77,7 @@ impl ProviderRuntimePort for ConfirmPrecommitFailureProvider {
             .normalize_attempt_local_reply(state, reply, upstream_side_effects)
     }
 
-    fn finalize_attempt_facts(
+    async fn finalize_attempt_facts(
         &self,
         state: &mut Self::AttemptState,
         readiness: Option<&mut Self::Readiness>,
@@ -86,6 +86,7 @@ impl ProviderRuntimePort for ConfirmPrecommitFailureProvider {
     ) -> Result<ProviderClassificationFacts, Arc<str>> {
         self.0
             .finalize_attempt_facts(state, readiness, published_facts, completion)
+            .await
     }
 
     fn accepted_response_head(

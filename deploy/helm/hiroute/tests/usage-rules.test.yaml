@@ -1,0 +1,494 @@
+{
+  "rule_files": [
+    "rules.yaml"
+  ],
+  "evaluation_interval": "15s",
+  "tests": [
+    {
+      "name": "healthy idle gateway",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_oldest_batch_age_seconds{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_producer_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",channel=\"execution_fact\"}",
+          "values": "0+0x24"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageProducerDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "producer loss with healthy Direct delivery",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",unit=\"records\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_producer_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",channel=\"native_continuation\"}",
+          "values": "0 2+0x23"
+        },
+        {
+          "series": "hiroute_usage_producer_dropped_total{job=\"hiroute-usage-other\",instance=\"b\",channel=\"run_relation\"}",
+          "values": "0 1+0x23"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageProducerDropped",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "critical",
+                "instance": "a",
+                "channel": "native_continuation"
+              },
+              "exp_annotations": {
+                "summary": "Gateway lost usage records before Direct delivery",
+                "description": "Inspect producer queue pressure on this channel and reconcile with upstream evidence. Direct delivery can remain healthy."
+              }
+            }
+          ]
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "discarded observations",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",unit=\"records\"}",
+          "values": "0 1+0x23"
+        },
+        {
+          "series": "hiroute_usage_producer_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",channel=\"execution_fact\"}",
+          "values": "0+0x24"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "critical",
+                "instance": "a",
+                "unit": "records"
+              },
+              "exp_annotations": {
+                "summary": "Gateway discarded usage records",
+                "description": "Inspect the instance backlog and upstream evidence. Discarded memory cannot be replayed after restart."
+              }
+            }
+          ]
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageProducerDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "receiver rejected records",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_rejected_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0 1+0x23"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "critical",
+                "instance": "a"
+              },
+              "exp_annotations": {
+                "summary": "Management rejected Direct usage delivery",
+                "description": "Check workspace, process, configuration confirmation and Management receiver errors."
+              }
+            }
+          ]
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "sustained outstanding backlog",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "64+0x24"
+        },
+        {
+          "series": "hiroute_usage_oldest_batch_age_seconds{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "40+0x24"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "warning",
+                "instance": "a"
+              },
+              "exp_annotations": {
+                "summary": "Gateway usage backlog is not draining",
+                "description": "Check Management and PostgreSQL connectivity before replacing this Gateway process."
+              }
+            }
+          ]
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "short backlog waits for threshold",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "64+0x24"
+        },
+        {
+          "series": "hiroute_usage_oldest_batch_age_seconds{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x7 40+0x16"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "target scrape fails",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "warning",
+                "instance": "a"
+              },
+              "exp_annotations": {
+                "summary": "Direct usage monitoring is unavailable",
+                "description": "Check collector discovery permissions, Gateway metrics listener and network reachability. No targets is not evidence of an empty queue."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "HTTP succeeds but usage metrics missing",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "warning",
+                "instance": "a"
+              },
+              "exp_annotations": {
+                "summary": "Direct usage monitoring is unavailable",
+                "description": "Check collector discovery permissions, Gateway metrics listener and network reachability. No targets is not evidence of an empty queue."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "discovery loses every target",
+      "interval": "15s",
+      "input_series": [],
+      "alert_rule_test": [
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "3m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "job": "hiroute-usage-hiroute-system",
+                "severity": "warning"
+              },
+              "exp_annotations": {
+                "summary": "Direct usage monitoring is unavailable",
+                "description": "Check collector discovery permissions, Gateway metrics listener and network reachability. No targets is not evidence of an empty queue."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "counter restart is not a new discard",
+      "interval": "15s",
+      "input_series": [
+        {
+          "series": "up{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "1+0x24"
+        },
+        {
+          "series": "hiroute_usage_queue_bytes{job=\"hiroute-usage-hiroute-system\",instance=\"a\"}",
+          "values": "0+0x24"
+        },
+        {
+          "series": "hiroute_usage_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",unit=\"records\"}",
+          "values": "10 10 0+0x22"
+        },
+        {
+          "series": "hiroute_usage_producer_dropped_total{job=\"hiroute-usage-hiroute-system\",instance=\"a\",channel=\"execution_fact\"}",
+          "values": "10 10 0+0x22"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageProducerDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageRejected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageBacklog",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "1m",
+          "alertname": "HiRouteUsageScrapeUnavailable",
+          "exp_alerts": []
+        }
+      ]
+    }
+  ]
+}

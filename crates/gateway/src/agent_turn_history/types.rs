@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::server::core_runtime::profiles::BranchDecisionV1;
@@ -10,7 +10,7 @@ pub(crate) enum CurrentInputPosition {
     Window { first: usize, last: usize },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum VisibleContentPart {
     Text { text: String },
@@ -29,7 +29,7 @@ impl VisibleContentPart {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolStatus {
     Completed,
@@ -37,7 +37,7 @@ pub(crate) enum ToolStatus {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AgentTurnStatus {
     Completed,
@@ -46,7 +46,7 @@ pub(crate) enum AgentTurnStatus {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VisibleAgentTurn {
     #[serde(skip_serializing)]
@@ -141,13 +141,13 @@ impl AssessmentTarget {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PlanSnapshot {
     pub(crate) plan_id: String,
     pub(crate) plan_revision: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) enum ExecutionAttribution {
     Single {
         selected_branch_id: String,
@@ -165,6 +165,8 @@ pub(crate) struct AgentTurnTicket {
     pub(crate) capture_input_start: Option<usize>,
     /// Archive source identity; does not authorize execution continuity.
     pub(crate) capture_turn_anchor: String,
+    /// Position of the same input in a proved request prefix or native retry.
+    pub(crate) capture_inherited_input: Option<usize>,
     pub(crate) key: AgentTurnHistoryKey,
     pub(crate) entry_token: u64,
     pub(crate) revision: u64,
@@ -172,6 +174,8 @@ pub(crate) struct AgentTurnTicket {
     pub(crate) agent_turn_id: String,
     pub(crate) new_turn: bool,
     pub(crate) allow_affinity: bool,
+    /// Prior input length when this client replay proves the immediate delivered output.
+    pub(crate) proven_predecessor_message_count: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,7 +185,7 @@ pub(crate) struct TurnDecisionInputs {
     pub(crate) reselect_on_user_message: bool,
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub(crate) struct AgentTurnHistoryKey(pub(super) [u8; 32]);
 
 impl AgentTurnHistoryKey {
@@ -212,7 +216,7 @@ pub(crate) enum AgentTurnHistoryError {
     Integrity,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AcceptedExecution {
     pub(crate) branch_execution: Option<hiroute_domain::BranchExecutionV1>,
     pub(crate) model_configuration_id: String,
@@ -221,7 +225,7 @@ pub(crate) struct AcceptedExecution {
     pub(crate) request_id: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct CompletedAgentTurn {
     pub(crate) history_membership: Option<hiroute_domain::HistoryMembershipV1>,
     pub(crate) evaluation_scope: Option<hiroute_domain::StageEvaluationScopeV1>,

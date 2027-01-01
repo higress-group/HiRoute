@@ -99,6 +99,9 @@ impl PreparedHold<'_> {
         let Some(snapshot) = self.snapshot else {
             return HistoryContinuity::NoCheckpoint;
         };
+        if self.fingerprint_stamp != snapshot.fingerprint_stamp {
+            return HistoryContinuity::Rewritten;
+        }
         let same_turn = self.native.turn.is_some() && self.native.turn == snapshot.native.turn;
         let prefix_continues = self.measured.message_count >= snapshot.message_count
             && self.measured.semantic_prefix_digest == Some(snapshot.semantic_history_digest);

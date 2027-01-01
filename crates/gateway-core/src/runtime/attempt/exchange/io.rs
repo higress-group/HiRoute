@@ -148,6 +148,40 @@ impl<T: AttemptTransport> AttemptExchange<T> {
                     )?;
                     self.request_framing_reconciled = true;
                 }
+                if let Some(guard) = &self.request.send_guard {
+                    guard.check()?;
+                }
+                if let Some(commit) = &self.request.send_commit {
+                    let cancellation = self.cancellation.clone();
+                    let admission = tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => Err(AttemptError::Cancelled),
+                        result = tokio::time::timeout_at(
+                            tokio::time::Instant::from_std(self.attempt_deadline), commit.prepare(),
+                        ) => result.unwrap_or(Err(AttemptError::DeadlineExceeded)),
+                    };
+                    if let Err(error) = admission {
+                        commit.cancel_unsent();
+                        return Err(error);
+                    }
+                    let expired = if self.cancellation.is_cancelled() {
+                        Some(AttemptError::Cancelled)
+                    } else if Instant::now() >= self.attempt_deadline {
+                        Some(AttemptError::DeadlineExceeded)
+                    } else {
+                        None
+                    };
+                    if let Some(error) = expired {
+                        commit.cancel_unsent();
+                        return Err(error);
+                    }
+                    if let Some(guard) = &self.request.send_guard
+                        && let Err(error) = guard.check()
+                    {
+                        commit.cancel_unsent();
+                        return Err(error);
+                    }
+                }
                 self.upstream_request_fence.begin_write()?;
                 let request_write_deadline = self.ensure_request_write_deadline();
                 // This is the semantic exchange boundary: construction and

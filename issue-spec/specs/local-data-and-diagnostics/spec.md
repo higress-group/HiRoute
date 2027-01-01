@@ -533,6 +533,17 @@ retain their current contracts.
 
 HiRoute SHALL allow the local installation owner to save or disable one durable active-observation capacity threshold. The default threshold SHALL be 20 GB (20,000,000,000 bytes), including a fresh generation after old-history sealing. The owner may change it or explicitly disable capacity expiry; a disabled choice SHALL remain disabled across restart. Seven-day age retention remains independent. When enabled and exceeded, the existing lifecycle SHALL retire oldest eligible completed-request detail before seven days, preserving in-flight writes, live shared references, deletion/replay barriers, lawful non-content aggregates and recovery backups. Retained observations remain lossless; policy removals SHALL be distinct from representation savings and actual physical release. Accounting/reclamation SHALL use spaced bounded work, yielding and idle/failure/no-progress backoff rather than sustained high CPU or an unbounded catch-up loop. HiRoute SHALL report actual measured usage and pending/blocked release with its reason, without promising an instantaneous hard cap, reporting reusable pages as released, or dropping acknowledged writes. Changes/disabling affect uncommitted future retirement and do not restore already expired history.
 
+An explicit stopped-source import MAY continue an already committed capacity
+retirement only after proving its original request visibility barrier, absent live
+membership and a known source cleanup phase. The destination SHALL preserve the
+request/session scope and existing aggregate/deletion meaning, transfer only the
+remaining destination cleanup, and resume it through bounded ordinary maintenance.
+It MUST NOT select another request, repeat monetary archiving, reopen expired
+detail, weaken a stronger deletion obligation or modify the preserved source.
+Blob cleanup SHALL recheck actual destination references; live shared survivors
+and other workspaces remain protected. Unknown phases or incomplete barriers
+prevent acknowledgement rather than creating assumed-success receipts.
+
 #### Scenario: Default is 20 GB with independent age retention
 
 - **WHEN** the owner has not saved a capacity preference, including after a fresh-generation upgrade
@@ -562,6 +573,14 @@ HiRoute SHALL allow the local installation owner to save or disable one durable 
 
 - **WHEN** a bounded capacity pass resumes a retired request amid a large retained workspace, including a cleanup table with no remaining row for that request
 - **THEN** selection uses the exact workspace/request key rather than scanning unrelated session payloads, link evidence or native-root evidence; current-format reopen installs missing derived indexes without rewriting retained rows, changing the format or policy, extending the maintenance budget, or weakening shared-reference and replay barriers.
+
+#### Scenario: Import resumes an interrupted committed capacity retirement
+
+- **WHEN** a stopped source contains a known cleanup phase after logical request
+  retirement and its request tombstone and session scope remain provable
+- **THEN** destination mapping and retries preserve that identity and barrier,
+  resume bounded physical cleanup after reopening, keep shared live content and
+  existing aggregates, and do not replay source selection or financial archiving.
 
 #### Scenario: Physical release is reported honestly
 

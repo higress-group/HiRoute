@@ -162,7 +162,7 @@ try {
     await waitFor(client, `!document.querySelector('#mc-connection-form input[type=password]')`);
     await click('#mc-connection-form button', '手工维护模型');
     await waitFor(client, `Boolean(document.querySelector('#mc-manual-form'))`);
-    await field('模型 ID', 'local-test-model');
+    await field('上游模型名称（model）', 'local-test-model');
     await click('.modal-foot button', '检查并保存'); await waitFor(client, `!document.querySelector('.modal')`);
     const trace = await evaluate(client, 'window.connectionFlowTrace');
     assert.equal(trace.registered.length, 0); assert.equal(trace.saves.length, 1);

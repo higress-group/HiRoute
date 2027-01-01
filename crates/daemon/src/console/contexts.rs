@@ -1,4 +1,4 @@
-use super::auth::{AuthError, ConsoleAuth};
+use super::auth::{AuthError, ConsoleAuth, with_auth};
 use hiroute_client_core::Client;
 use hiroute_diagnostics::context::DiagnosticHandle;
 use hiroute_product_session::{
@@ -47,17 +47,26 @@ impl Context {
             diagnostics,
         }
     }
+    pub(super) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
     pub async fn command(
         &self,
         name: &str,
         args: serde_json::Value,
-        auth: &Mutex<ConsoleAuth>,
+        auth: &Arc<Mutex<ConsoleAuth>>,
     ) -> Result<serde_json::Value, hiroute_product_session::failure::DesktopFailure> {
+        // The synchronous confirmation callback must hand its worker slot back
+        // while the blocking pool checks and audits session expiry.
         let active = || {
-            self.active.load(Ordering::Acquire)
-                && auth
-                    .lock()
-                    .is_ok_and(|mut a| a.session_active(&self.session_id))
+            self.is_active()
+                && tokio::task::block_in_place(|| {
+                    let session_id = self.session_id.clone();
+                    tokio::runtime::Handle::current()
+                        .block_on(with_auth(auth, move |a| Ok(a.session_active(&session_id))))
+                        .is_ok_and(|active| active)
+                })
         };
         if !active() {
             return Err("CONSOLE_AUTH_REQUIRED".into());
@@ -96,24 +105,25 @@ struct Entry {
 }
 #[derive(Default)]
 pub(super) struct Contexts {
-    entries: Mutex<BTreeMap<(String, String), Entry>>,
+    entries: Mutex<BTreeMap<(String, String, String), Entry>>,
 }
 impl Contexts {
     pub fn acquire(
         &self,
         session: &str,
         context: &str,
+        workspace: &str,
         client: Client,
         authority: Arc<dyn HostAuthority>,
         diagnostics: DiagnosticHandle,
     ) -> Result<Arc<Context>, AuthError> {
         let mut entries = self.entries.lock().map_err(|_| AuthError::Unavailable)?;
-        let key = (session.to_owned(), context.to_owned());
+        let key = (session.to_owned(), context.to_owned(), workspace.to_owned());
         if let Some(entry) = entries.get_mut(&key) {
             entry.last = Instant::now();
             return Ok(entry.context.clone());
         }
-        if entries.len() >= 32 || entries.keys().filter(|(s, _)| s == session).count() >= 8 {
+        if entries.len() >= 64 || entries.keys().filter(|(s, _, _)| s == session).count() >= 16 {
             return Err(AuthError::Capacity);
         }
         let value = Arc::new(Context::new(
@@ -136,16 +146,21 @@ impl Contexts {
         let Ok(mut entries) = self.entries.lock() else {
             return vec![];
         };
-        let keys: Vec<_> = entries
-            .iter()
-            .filter(|(_, e)| {
-                all || e.last.elapsed() >= Duration::from_secs(30 * 60)
-                    || !auth
-                        .lock()
-                        .is_ok_and(|mut a| a.session_active(&e.context.session_id))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
+        let keys: Vec<_> = if all {
+            entries.keys().cloned().collect()
+        } else {
+            let mut auth_guard = auth.lock().ok();
+            entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.last.elapsed() >= Duration::from_secs(30 * 60)
+                        || !auth_guard
+                            .as_mut()
+                            .is_some_and(|a| a.session_active(&e.context.session_id))
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
         keys.into_iter()
             .filter_map(|key| entries.remove(&key))
             .map(|entry| {
@@ -190,6 +205,43 @@ mod tests {
             Ok(())
         }
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn command_checks_session_revocation_without_a_listener() {
+        let root = tempfile::tempdir().unwrap();
+        let mut auth = ConsoleAuth::open(root.path()).unwrap();
+        let target = super::super::auth::LaunchTarget::new("127.0.0.1:5838".parse().unwrap(), true);
+        let code = auth.create_launch(target.clone()).unwrap();
+        let peer = "127.0.0.1".parse().unwrap();
+        let exchange = auth.exchange_launch(&code, peer, &target.origin).unwrap();
+        let auth = Arc::new(Mutex::new(auth));
+        let context = Context::new(
+            exchange.session.id,
+            "1234567890abcdef".into(),
+            Client::new(
+                "test",
+                hiroute_client_core::LocalEndpoint::from_runtime_root(root.path()),
+            ),
+            Arc::new(Authority::default()),
+            DiagnosticHandle::noop(),
+        );
+        let command = || context.command("stop_observing", serde_json::json!({}), &auth);
+        assert!(command().await.is_ok());
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            format!("Bearer {}", exchange.bearer).parse().unwrap(),
+        );
+        with_auth(&auth, move |auth| auth.logout(&headers, peer))
+            .await
+            .unwrap();
+        assert!(matches!(
+            command().await,
+            Err(hiroute_product_session::failure::DesktopFailure::Native { code })
+                if code == "CONSOLE_AUTH_REQUIRED"
+        ));
+    }
+
     #[tokio::test]
     async fn idle_eviction_expires_confirmations_and_releases_only_owned_inputs() {
         let root = tempfile::tempdir().unwrap();
@@ -213,6 +265,7 @@ mod tests {
             .acquire(
                 &identity.id,
                 "1234567890abcdef",
+                "default",
                 client(),
                 authority.clone(),
                 DiagnosticHandle::noop(),
@@ -222,11 +275,23 @@ mod tests {
             .acquire(
                 &identity.id,
                 "abcdef1234567890",
+                "default",
                 client(),
                 authority.clone(),
                 DiagnosticHandle::noop(),
             )
             .unwrap();
+        let other_ws = contexts
+            .acquire(
+                &identity.id,
+                "1234567890abcdef",
+                "ws-secondary",
+                client(),
+                authority.clone(),
+                DiagnosticHandle::noop(),
+            )
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old, &other_ws));
         old.session
             .lock()
             .await
@@ -260,7 +325,7 @@ mod tests {
             .entries
             .lock()
             .unwrap()
-            .get_mut(&(identity.id.clone(), old.id.clone()))
+            .get_mut(&(identity.id.clone(), old.id.clone(), "default".into()))
             .unwrap()
             .last = Instant::now() - Duration::from_secs(1801);
         let expired = contexts.retire(&auth, false);

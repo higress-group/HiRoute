@@ -82,6 +82,7 @@ try {
     ['--trust-continuous', 'trust-continuous-active.mjs'],
     ['--trust-replay-stale', 'trust-replay-stale-active.mjs'],
     ['--routing-presentation', 'routing-presentation-active.mjs'],
+    ['--capture-storage', 'capture-storage-active.mjs'],
     ['--session-live-refresh', 'session-live-refresh-active.mjs'],
     ['--presentation', 'timeline-presentation-active.mjs'],
     ['--metadata', 'model-metadata-active.mjs'],

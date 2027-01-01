@@ -28,7 +28,7 @@ fn source_notifications_commit_with_peer_completion_and_rollback_with_it() {
         .execute("UPDATE content_instances_v2 SET state='installing'", [])
         .unwrap();
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 0);
+    assert_eq!(builder.cycle_until_idle(&store), 0);
     let mut peer = rusqlite::Connection::open(&store.activity_path).unwrap();
     {
         let tx = peer.transaction().unwrap();
@@ -37,10 +37,10 @@ fn source_notifications_commit_with_peer_completion_and_rollback_with_it() {
         // Drop rolls back both the liveness change and its notification.
     }
     assert_eq!(take_dirty(&store).unwrap(), None);
-    assert_eq!(builder.cycle(&store).unwrap(), 0);
+    assert_eq!(builder.cycle_until_idle(&store), 0);
     peer.execute("UPDATE content_instances_v2 SET state='complete'", [])
         .unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     assert_eq!(hits(&store), 1);
     assert_eq!(take_dirty(&store).unwrap(), None);
 }
@@ -56,13 +56,13 @@ fn blob_completion_after_its_reference_wakes_the_idle_builder() {
         .execute("UPDATE content_blobs_v2 SET state='installing'", [])
         .unwrap();
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 0);
+    assert_eq!(builder.cycle_until_idle(&store), 0);
     store
         .connection
         .lock()
         .execute("UPDATE content_blobs_v2 SET state='complete'", [])
         .unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     assert_eq!(hits(&store), 1);
 }
 
@@ -79,13 +79,13 @@ fn source_publication_after_a_complete_reference_notifies_without_a_revision_cha
     .unwrap();
     drop(db);
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 0);
+    assert_eq!(builder.cycle_until_idle(&store), 0);
     store
         .connection
         .lock()
         .execute("INSERT INTO content_blobs_v2 SELECT * FROM held_blob", [])
         .unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     assert_eq!(hits(&store), 1);
 }
 
@@ -96,7 +96,7 @@ fn deleting_a_derived_index_rechecks_the_live_source_and_restart_is_idempotent()
         let store = store(root.path());
         search_tests::source(&store, b"retained needle");
         let mut builder = TextIndexBuilder::new(&store).unwrap();
-        assert_eq!(builder.cycle(&store).unwrap(), 1);
+        assert_eq!(builder.cycle_until_idle(&store), 1);
         store
             .connection
             .lock()
@@ -105,13 +105,13 @@ fn deleting_a_derived_index_rechecks_the_live_source_and_restart_is_idempotent()
             DELETE FROM observation_text_index_v2;",
             )
             .unwrap();
-        assert_eq!(builder.cycle(&store).unwrap(), 1);
+        assert_eq!(builder.cycle_until_idle(&store), 1);
         assert_eq!(hits(&store), 1);
     }
     for _ in 0..2 {
         let store = store(root.path());
         let mut builder = TextIndexBuilder::new(&store).unwrap();
-        assert_eq!(builder.cycle(&store).unwrap(), 0);
+        assert_eq!(builder.cycle_until_idle(&store), 0);
         assert_eq!(hits(&store), 1);
         assert_eq!(take_dirty(&store).unwrap(), None);
     }
@@ -127,7 +127,7 @@ fn restart_recovers_a_notification_consumed_before_indexing() {
     }
     let store = store(root.path());
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     assert_eq!(hits(&store), 1);
 }
 
@@ -149,7 +149,7 @@ fn notifications_coalesce_at_the_earliest_source_and_ignore_already_indexed_refe
     assert_eq!(take_dirty(&store).unwrap(), Some(1));
     assert_eq!(take_dirty(&store).unwrap(), None);
     let mut builder = TextIndexBuilder::new(&store).unwrap();
-    assert_eq!(builder.cycle(&store).unwrap(), 1);
+    assert_eq!(builder.cycle_until_idle(&store), 1);
     store
         .connection
         .lock()

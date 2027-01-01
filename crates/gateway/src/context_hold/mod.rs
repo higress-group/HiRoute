@@ -1,8 +1,11 @@
 pub(crate) mod fingerprint;
 mod history;
 mod identity;
+mod previous;
 mod replay_json;
 mod routing;
+mod shared;
+pub(crate) mod shared_runtime;
 mod store;
 
 use std::time::Instant;
@@ -14,10 +17,12 @@ use crate::replay::ReplayStore;
 use crate::server::core_runtime::model_ir::ModelRequestIRV1;
 use crate::server::request_plan::{AuthorizedRequestPlan, IngressProtocol};
 
+pub(crate) use history::{
+    HistoryEvidence, branch_anchors_with_mode, observed_history_with_replay,
+    visible_history_with_mode,
+};
 #[cfg(test)]
-pub(crate) use history::visible_history;
-pub(crate) use history::{HistoryEvidence, visible_history_with_replay};
-pub(crate) use history::{branch_anchors, observed_history_with_replay};
+pub(crate) use history::{branch_anchors, visible_history, visible_history_with_replay};
 pub(crate) use replay_json::{
     CanonicalJsonReplayCursor, JsonFuel, JsonPumpStatus, write_canonical_json_with_replay,
 };
@@ -37,9 +42,11 @@ pub(crate) use routing::{
     NativeInput, NativeMessageWindow, NativeUserTurn, dsh_user_turns, native_input,
 };
 pub(crate) use store::{
-    ContextHoldKey, ContextHoldStore, HistoryContinuity, HoldCompletion, HoldTicket, PreparedHold,
+    ContextHoldKey, ContextHoldStore, HistoryContinuity, HoldCompleteOutcome, HoldCompletion,
+    HoldTicket, PreparedHold, ScopeKind,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct ContextRequest<'a, 'request> {
     pub(crate) ingress: IngressProtocol,
     pub(crate) headers: &'a HeaderMap,
@@ -73,12 +80,24 @@ pub(crate) fn context_document(document: &Value) -> Value {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_context<'request>(
     store: &ContextHoldStore,
     observation_key: &[u8; 32],
     authorized: &AuthorizedRequestPlan,
     input: ContextRequest<'_, 'request>,
     now: Instant,
+) -> PreparedContext<'request> {
+    prepare_context_inner(store, observation_key, authorized, input, now, false)
+}
+
+fn prepare_context_inner<'request>(
+    store: &ContextHoldStore,
+    observation_key: &[u8; 32],
+    authorized: &AuthorizedRequestPlan,
+    input: ContextRequest<'_, 'request>,
+    now: Instant,
+    shared_probe: bool,
 ) -> PreparedContext<'request> {
     let ContextRequest {
         ingress,
@@ -89,20 +108,28 @@ pub(crate) fn prepare_context<'request>(
         user_origin_unverified,
         replay,
     } = input;
-    let mut identity =
-        store
-            .digest_key()
-            .map_or_else(ContextIdentityFacts::request_scoped, |hold_key| {
-                identity_facts(
-                    authorized,
-                    ingress,
-                    headers,
-                    document,
-                    request,
-                    &hold_key,
-                    observation_key,
-                )
-            });
+    let mut identity = store.digest_key_for_request(authorized).map_or_else(
+        ContextIdentityFacts::request_scoped,
+        |hold_key| {
+            identity_facts(
+                authorized,
+                ingress,
+                headers,
+                document,
+                request,
+                &hold_key,
+                observation_key,
+            )
+        },
+    );
+    if let Some(snapshot) = authorized.request_snapshot() {
+        identity.prepare_enterprise_observation(
+            semantic_request.unwrap_or(request),
+            headers,
+            &snapshot.correlation_key(),
+            replay,
+        );
+    }
     if user_origin_unverified {
         identity.mark_routing_origin_unverified();
     }
@@ -110,14 +137,20 @@ pub(crate) fn prepare_context<'request>(
     // Known continuations/auxiliary calls must not reinterpret a synthetic User.
     // Unknown origin alone does not make a usable request unavailable.
     let mut native_user_unavailable = native.user_origin == routing::NativeUserOrigin::ExistingTurn;
-    let history = store.digest_key().and_then(|hold_key| {
-        let history = if request.native_only {
-            history::observed_history_with_replay(request, &hold_key, Some(replay))
-        } else {
-            visible_history_with_replay(request, &hold_key, Some(replay))
-        }?;
-        Some((history, hold_key))
-    });
+    let mode = authorized.request_snapshot().map_or_else(
+        crate::runtime_fingerprint::FingerprintMode::default,
+        |snapshot| snapshot.fingerprint_mode(),
+    );
+    let history = store
+        .digest_key_for_request(authorized)
+        .and_then(|hold_key| {
+            let history = if request.native_only {
+                history::observed_history_with_mode(request, &hold_key, Some(replay), &mode)
+            } else {
+                visible_history_with_mode(request, &hold_key, Some(replay), &mode)
+            }?;
+            Some((history, hold_key))
+        });
     // The retry fingerprint belongs to this immutable request. Keep it even
     // when the optional affinity checkpoint is busy or cannot be measured.
     let retry_setup = history
@@ -129,7 +162,7 @@ pub(crate) fn prepare_context<'request>(
         let mut prepared = store.prepare_request(key, &history, request, now)?;
         prepared.set_native(native);
         native_user_unavailable = prepared.native_user_unavailable();
-        if !prepared.history_can_capture() {
+        if !shared_probe && !prepared.history_can_capture() {
             return None;
         }
         prepared.set_history_key(ContextHoldKey::routing_history(

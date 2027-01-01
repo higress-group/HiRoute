@@ -150,6 +150,7 @@ mod tests {
         let store = FaultingRuntimeStateStore::new(inner.clone(), control.clone());
         let key = RuntimeStateKey::binding("test-binding");
         let next = RuntimeStateEntry {
+            fallback: None,
             generation: 1,
             health: RuntimeHealth::Disabled,
             probe_lease_until: None,

@@ -19,7 +19,7 @@ use hiroute_integrations::{
     ModelConnectionBaseKindV1, ModelConnectionTargetInputV1, NativeCandidateFactBasisV1,
     NativeCandidateFactValueV1, NativeConnectionProvenanceInputV1, NativeConnectionQualificationV1,
     NativeModelCapabilityDeclarationV1, NativeModelConnectionDraftV1, NativeModelDeclarationV1,
-    normalize_model_connection_target,
+    TrustedReleaseCatalog, normalize_model_connection_target,
 };
 
 impl LocalControlAdapter {
@@ -51,14 +51,6 @@ impl LocalControlAdapter {
         self.trusted_registered_draft_for_source(request, source.as_ref())
     }
 
-    pub(super) fn trusted_registered_draft_for_saved_source(
-        &self,
-        request: &RegisteredModelConnectionCheckRequestV1,
-        source: &ComputeManagementSourceV2,
-    ) -> Result<NativeModelConnectionDraftV1, ComputeManagementControlError> {
-        self.trusted_registered_draft_for_source(request, Some(source))
-    }
-
     fn trusted_registered_draft_for_source(
         &self,
         request: &RegisteredModelConnectionCheckRequestV1,
@@ -67,127 +59,7 @@ impl LocalControlAdapter {
         let catalog = self
             .current_catalog()
             .ok_or(ComputeManagementControlError::Unavailable)?;
-        let provenance = catalog
-            .compute_catalog_provenance()
-            .map_err(|_| ComputeManagementControlError::Corrupt)?;
-        let public = ComputeCatalogProvenanceViewV1 {
-            product_release: provenance.product_release.clone(),
-            catalog_binding_id: provenance.catalog_binding_id.clone(),
-            release_sequence: provenance.release_sequence,
-            connector_registry_digest: provenance.connector_registry_digest.clone(),
-            model_data_digest: provenance.model_data_digest.clone(),
-            cross_reference_digest: provenance.cross_reference_digest.clone(),
-        };
-        if public != request.expected_catalog {
-            return Err(ComputeManagementControlError::RegisteredCatalogChanged);
-        }
-        let resolved = catalog
-            .resolve_connection_option(&request.connection_option_id)
-            .map_err(|_| ComputeManagementControlError::RegisteredOptionUnavailable)?;
-        if resolved.option.origin == ConnectionOrigin::AgentSubscription
-            || resolved.connector.runtime_kind
-                != hiroute_domain::ConnectorRuntimeKind::BuiltinNative
-            || resolved.connector.authentication != AuthenticationKind::ProviderApiKey
-        {
-            return Err(ComputeManagementControlError::RegisteredOptionUnavailable);
-        }
-        let endpoint = select_registered_endpoint(&resolved, source)?;
-        let inventory_path = endpoint.inventory_path.clone();
-        let authentication = endpoint
-            .authentication_semantics
-            .clone()
-            .ok_or(ComputeManagementControlError::RegisteredOptionUnavailable)?;
-        let additional_native_endpoints = if let Some(source) = source {
-            if !super::registered_source_matches_current_option(source, &resolved) {
-                return Err(ComputeManagementControlError::RegisteredSourceMismatch);
-            }
-            source.additional_native_endpoints.clone()
-        } else {
-            registered_additional_endpoints(&resolved, endpoint)?
-        };
-        let model_data = catalog.model_data();
-        let native_reasoning = catalog.native_reasoning();
-        let mut models = model_data
-            .model_endpoint_capabilities
-            .iter()
-            .filter(|capability| {
-                capability.endpoint_profile_id == resolved.endpoint_profile.endpoint_profile_id
-                    && capability.endpoint_profile_revision == resolved.endpoint_profile.revision
-                    && capability.protocol_endpoint_id == endpoint.protocol_endpoint_id
-                    && capability.upstream_protocol == endpoint.protocol
-                    && capability.connector_id == resolved.connector.connector_id
-                    && capability.connector_revision == resolved.connector.revision
-            })
-            .map(|capability| {
-                let model = model_data
-                    .model(&capability.model_configuration_id)
-                    .ok_or(ComputeManagementControlError::Corrupt)?;
-                let reasoning = native_reasoning
-                    .iter()
-                    .find(|value| value.model_configuration_id == capability.model_configuration_id)
-                    .ok_or(ComputeManagementControlError::Corrupt)?;
-                Ok(NativeModelDeclarationV1 {
-                    upstream_model_id: capability.upstream_model_id.clone(),
-                    display_name: model.display_name.clone(),
-                    catalog_configuration_id: Some(model.model_configuration_id.clone()),
-                    membership: ComputeModelMembershipV2::Catalog,
-                    capabilities: capability_declaration(&catalog, capability, model, reasoning),
-                })
-            })
-            .collect::<Result<Vec<_>, ComputeManagementControlError>>()?;
-        for declaration in &request.models {
-            if declaration.catalog_configuration_id.is_some()
-                || declaration.membership != ComputeModelMembershipV2::UserDeclared
-            {
-                return Err(ComputeManagementControlError::Invalid);
-            }
-            // Exact built-in models retain server-owned facts. Additional IDs carry only
-            // source-local declarations and can never inherit prices or free qualification.
-            if !models
-                .iter()
-                .any(|model| model.upstream_model_id == declaration.upstream_model_id)
-            {
-                models.push(super::user_model(declaration.clone()));
-            }
-        }
-        models.sort_by(|left, right| left.upstream_model_id.cmp(&right.upstream_model_id));
-        Ok(NativeModelConnectionDraftV1 {
-            display_template_id: None,
-            inference_model_id: request.inference_model_id.clone(),
-            candidate_ref: request.candidate_ref.clone(),
-            lineage_ref: request.lineage_ref.clone(),
-            trusted_lineage_digest: None,
-            display_name: request
-                .display_name
-                .clone()
-                .unwrap_or_else(|| resolved.option.display_name.clone()),
-            existing_source_id: request.existing_source_id.clone(),
-            edit_revision: request.edit_revision,
-            check_id: request.check_id.clone(),
-            base_url: endpoint.base_url.clone(),
-            base_kind: ModelConnectionBaseKindV1::ApiRoot,
-            request_path_override: Some(endpoint.request_path.clone()),
-            inventory_path_override: inventory_path,
-            protocol: endpoint.protocol,
-            protocol_profile_id: endpoint.adapter_ref.clone(),
-            protocol_profile_revision: endpoint.adapter_revision,
-            protocol_header_semantics: super::registered_endpoint_header_semantics(endpoint),
-            authentication,
-            additional_native_endpoints,
-            provenance: NativeConnectionProvenanceInputV1::Registered {
-                connection_option_id: request.connection_option_id.clone(),
-                registry_version: catalog.registry().registry_version.clone(),
-                catalog_digest: provenance.cross_reference_digest,
-            },
-            qualification: NativeConnectionQualificationV1 {
-                free_access: None,
-                evidence_ref: None,
-            },
-            runtime_fallback_denied_model_ids: super::runtime_fallback_denied_model_ids(Some(
-                &catalog,
-            )),
-            models,
-        })
+        registered_draft(&catalog, request, source)
     }
 
     pub(super) fn validate_registered_source_edit(
@@ -211,7 +83,7 @@ impl LocalControlAdapter {
         if source.revision != expected_revision {
             return Err(ComputeManagementControlError::Conflict);
         }
-        self.validate_registered_source_identity(&source, draft)?;
+        Self::validate_registered_source_identity(&source, draft)?;
         let NativeConnectionProvenanceInputV1::Registered {
             connection_option_id,
             ..
@@ -237,7 +109,6 @@ impl LocalControlAdapter {
     }
 
     pub(super) fn validate_registered_source_identity(
-        &self,
         source: &hiroute_domain::ComputeManagementSourceV2,
         draft: &NativeModelConnectionDraftV1,
     ) -> Result<ComputeCandidateTargetV2, ComputeManagementControlError> {
@@ -290,6 +161,132 @@ impl LocalControlAdapter {
         }
         Ok(expected_target.clone())
     }
+}
+
+/// Pure trusted-catalog synthesis shared by local and enterprise composition.
+pub(in crate::control::runtime) fn registered_draft(
+    catalog: &TrustedReleaseCatalog,
+    request: &RegisteredModelConnectionCheckRequestV1,
+    source: Option<&ComputeManagementSourceV2>,
+) -> Result<NativeModelConnectionDraftV1, ComputeManagementControlError> {
+    let provenance = catalog
+        .compute_catalog_provenance()
+        .map_err(|_| ComputeManagementControlError::Corrupt)?;
+    let public = ComputeCatalogProvenanceViewV1 {
+        product_release: provenance.product_release.clone(),
+        catalog_binding_id: provenance.catalog_binding_id.clone(),
+        release_sequence: provenance.release_sequence,
+        connector_registry_digest: provenance.connector_registry_digest.clone(),
+        model_data_digest: provenance.model_data_digest.clone(),
+        cross_reference_digest: provenance.cross_reference_digest.clone(),
+    };
+    if public != request.expected_catalog {
+        return Err(ComputeManagementControlError::RegisteredCatalogChanged);
+    }
+    let resolved = catalog
+        .resolve_connection_option(&request.connection_option_id)
+        .map_err(|_| ComputeManagementControlError::RegisteredOptionUnavailable)?;
+    if resolved.option.origin == ConnectionOrigin::AgentSubscription
+        || resolved.connector.runtime_kind != hiroute_domain::ConnectorRuntimeKind::BuiltinNative
+        || resolved.connector.authentication != AuthenticationKind::ProviderApiKey
+    {
+        return Err(ComputeManagementControlError::RegisteredOptionUnavailable);
+    }
+    let endpoint = select_registered_endpoint(&resolved, source)?;
+    let inventory_path = endpoint.inventory_path.clone();
+    let authentication = endpoint
+        .authentication_semantics
+        .clone()
+        .ok_or(ComputeManagementControlError::RegisteredOptionUnavailable)?;
+    let additional_native_endpoints = if let Some(source) = source {
+        if !super::registered_source_matches_current_option(source, &resolved) {
+            return Err(ComputeManagementControlError::RegisteredSourceMismatch);
+        }
+        source.additional_native_endpoints.clone()
+    } else {
+        registered_additional_endpoints(&resolved, endpoint)?
+    };
+    let model_data = catalog.model_data();
+    let native_reasoning = catalog.native_reasoning();
+    let mut models = model_data
+        .model_endpoint_capabilities
+        .iter()
+        .filter(|capability| {
+            capability.endpoint_profile_id == resolved.endpoint_profile.endpoint_profile_id
+                && capability.endpoint_profile_revision == resolved.endpoint_profile.revision
+                && capability.protocol_endpoint_id == endpoint.protocol_endpoint_id
+                && capability.upstream_protocol == endpoint.protocol
+                && capability.connector_id == resolved.connector.connector_id
+                && capability.connector_revision == resolved.connector.revision
+        })
+        .map(|capability| {
+            let model = model_data
+                .model(&capability.model_configuration_id)
+                .ok_or(ComputeManagementControlError::Corrupt)?;
+            let reasoning = native_reasoning
+                .iter()
+                .find(|value| value.model_configuration_id == capability.model_configuration_id)
+                .ok_or(ComputeManagementControlError::Corrupt)?;
+            Ok(NativeModelDeclarationV1 {
+                upstream_model_id: capability.upstream_model_id.clone(),
+                display_name: model.display_name.clone(),
+                catalog_configuration_id: Some(model.model_configuration_id.clone()),
+                membership: ComputeModelMembershipV2::Catalog,
+                capabilities: capability_declaration(catalog, capability, model, reasoning),
+            })
+        })
+        .collect::<Result<Vec<_>, ComputeManagementControlError>>()?;
+    for declaration in &request.models {
+        if declaration.catalog_configuration_id.is_some()
+            || declaration.membership != ComputeModelMembershipV2::UserDeclared
+        {
+            return Err(ComputeManagementControlError::Invalid);
+        }
+        // Exact built-in models retain server-owned facts. Additional IDs carry only
+        // source-local declarations and can never inherit prices or free qualification.
+        if !models
+            .iter()
+            .any(|model| model.upstream_model_id == declaration.upstream_model_id)
+        {
+            models.push(super::user_model(declaration.clone()));
+        }
+    }
+    models.sort_by(|left, right| left.upstream_model_id.cmp(&right.upstream_model_id));
+    Ok(NativeModelConnectionDraftV1 {
+        display_template_id: None,
+        inference_model_id: request.inference_model_id.clone(),
+        candidate_ref: request.candidate_ref.clone(),
+        lineage_ref: request.lineage_ref.clone(),
+        trusted_lineage_digest: None,
+        display_name: request
+            .display_name
+            .clone()
+            .unwrap_or_else(|| resolved.option.display_name.clone()),
+        existing_source_id: request.existing_source_id.clone(),
+        edit_revision: request.edit_revision,
+        check_id: request.check_id.clone(),
+        base_url: endpoint.base_url.clone(),
+        base_kind: ModelConnectionBaseKindV1::ApiRoot,
+        request_path_override: Some(endpoint.request_path.clone()),
+        inventory_path_override: inventory_path,
+        protocol: endpoint.protocol,
+        protocol_profile_id: endpoint.adapter_ref.clone(),
+        protocol_profile_revision: endpoint.adapter_revision,
+        protocol_header_semantics: super::registered_endpoint_header_semantics(endpoint),
+        authentication,
+        additional_native_endpoints,
+        provenance: NativeConnectionProvenanceInputV1::Registered {
+            connection_option_id: request.connection_option_id.clone(),
+            registry_version: catalog.registry().registry_version.clone(),
+            catalog_digest: provenance.cross_reference_digest,
+        },
+        qualification: NativeConnectionQualificationV1 {
+            free_access: None,
+            evidence_ref: None,
+        },
+        runtime_fallback_denied_model_ids: super::runtime_fallback_denied_model_ids(Some(catalog)),
+        models,
+    })
 }
 
 pub(super) fn registered_additional_endpoints(

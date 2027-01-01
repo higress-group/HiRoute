@@ -574,3 +574,93 @@ async fn unresolved_authority_never_reaches_the_native_connector() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[derive(Debug, Default)]
+struct RawEntityObserver {
+    statuses: Mutex<Vec<u16>>,
+    bytes: Mutex<Vec<u8>>,
+    ends: AtomicUsize,
+}
+
+impl crate::runtime::attempt::AttemptResponseObserver for RawEntityObserver {
+    fn response_head(&self, status: u16) {
+        self.statuses.lock().unwrap().push(status);
+    }
+    fn response_body(&self, bytes: &[u8]) {
+        self.bytes.lock().unwrap().extend_from_slice(bytes);
+    }
+    fn response_end(&self) {
+        self.ends.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn raw_entity_observer_retains_exact_stream_and_error_bytes_once() {
+    for (status, body) in [
+        (200, b"data: { malformed }\n\ndata: [DONE]\n\n".as_slice()),
+        (503, b"upstream error\x00\xff".as_slice()),
+        (204, b"".as_slice()),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).await.unwrap();
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            for chunk in body.chunks(7) {
+                socket.write_all(chunk).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        let observer = Arc::new(RawEntityObserver::default());
+        let mut client =
+            PingoraClientSession::new(Arc::new(PingoraConnectorRegistry::default()), [0; 32]);
+        client.configure_response_observer(Some(observer.clone()));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            client
+                .connect(&plain_target(address, 778), address)
+                .await
+                .unwrap();
+            client
+                .write_request_head(&PreparedRequestHead {
+                    method: http::Method::POST,
+                    path_and_query: "/v1/responses".into(),
+                    headers: http::HeaderMap::from_iter([
+                        (http::header::HOST, address.to_string().parse().unwrap()),
+                        (http::header::CONTENT_LENGTH, "0".parse().unwrap()),
+                    ]),
+                })
+                .await
+                .unwrap();
+            client.finish_request_body().await.unwrap();
+            assert!(matches!(
+                client.read_response_head().await.unwrap(),
+                TransportPrecommitEvent::ResponseHead { .. }
+            ));
+            let mut received = Vec::new();
+            while let Some(chunk) = client.read_response_body().await.unwrap() {
+                received.extend_from_slice(&chunk);
+            }
+            assert_eq!(received, body);
+            assert_eq!(*observer.statuses.lock().unwrap(), [status]);
+            assert_eq!(*observer.bytes.lock().unwrap(), body);
+            assert_eq!(observer.ends.load(Ordering::Relaxed), 1);
+            client.cancel_reset().await;
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
+}

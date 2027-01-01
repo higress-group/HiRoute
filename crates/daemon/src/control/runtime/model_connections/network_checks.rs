@@ -1,8 +1,10 @@
 //! Keep legacy check carriers while binding all Native checks to a pinned network policy.
 use super::*;
+use crate::control::runtime::enterprise_config::provider::saved_check::checked_destination;
 use hiroute_application_api::{ModelConnectionCheckViewV2, NativeNetworkEditV1};
 use hiroute_domain::NativeNetworkPolicyV1;
 use hiroute_integrations::NativeModelConnectionNetworkContextV1;
+use std::{collections::BTreeMap, sync::Mutex};
 impl LocalControlAdapter {
     pub(super) fn native_network_check_context(
         &self,
@@ -40,19 +42,12 @@ impl LocalControlAdapter {
         if check_id.trim().is_empty() {
             return Err(ComputeManagementControlError::Invalid);
         }
-        let cancellation = ModelConnectionProbeCancellationV1::default();
-        {
-            let mut cancellations = self
-                .model_connection_cancellations
-                .lock()
-                .map_err(|_| ComputeManagementControlError::Unavailable)?;
-            if cancellations.len() >= 256 || cancellations.contains_key(&check_id) {
-                return Err(ComputeManagementControlError::Conflict);
-            }
-            cancellations.insert(check_id.clone(), cancellation.clone());
-        }
+        let check = ModelConnectionCancellationSlot::register(
+            &self.model_connection_cancellations,
+            &check_id,
+        )?;
 
-        let checked = (|| {
+        {
             let mut spending = None;
             let expected_source_revision = request.draft.expected_source_revision;
             let mut draft = trusted_draft(
@@ -81,11 +76,20 @@ impl LocalControlAdapter {
                     return Err(ComputeManagementControlError::Conflict);
                 }
                 draft.trusted_lineage_digest = Some(source.lineage_digest.clone());
-                if request.input_candidate.is_some()
-                    || draft.authentication == GatewayAuthenticationSemanticsV1::None
+                let saved = if request.input_candidate.is_some()
+                    || (source.authentication == GatewayAuthenticationSemanticsV1::None
+                        && draft.authentication == GatewayAuthenticationSemanticsV1::None)
                 {
                     None
-                } else if let Some(key) = source.enabled_credentials().next() {
+                } else {
+                    let destination = checked_destination(&source, &draft)?
+                        .ok_or(ComputeManagementControlError::ActionRequired)?;
+                    source
+                        .enabled_credentials()
+                        .next()
+                        .map(|key| (key, destination))
+                };
+                if let Some((key, destination)) = saved {
                     stores
                         .control()
                         .validate_current_key_budgets(source_id)
@@ -106,10 +110,6 @@ impl LocalControlAdapter {
                         format!("source/{}", source.source_id),
                     )
                     .map_err(|_| ComputeManagementControlError::Corrupt)?;
-                    let destination = source
-                        .target
-                        .credential_destination()
-                        .map_err(|_| ComputeManagementControlError::Corrupt)?;
                     let secret = stores
                         .secrets()
                         .resolve_secret(
@@ -200,7 +200,7 @@ impl LocalControlAdapter {
                 .check_with_network_before_inference(
                     draft,
                     credential,
-                    &cancellation,
+                    &check.cancellation,
                     context,
                     || {
                         spending
@@ -209,12 +209,7 @@ impl LocalControlAdapter {
                     },
                 )
                 .map_err(map_check_error)
-        })();
-        self.model_connection_cancellations
-            .lock()
-            .map_err(|_| ComputeManagementControlError::Unavailable)?
-            .remove(&check_id);
-        checked
+        }
     }
     pub(super) fn check_registered_model_connection_network(
         &self,
@@ -225,18 +220,11 @@ impl LocalControlAdapter {
             return Err(ComputeManagementControlError::Invalid);
         }
         let check_id = request.check_id.clone();
-        let cancellation = ModelConnectionProbeCancellationV1::default();
+        let check = ModelConnectionCancellationSlot::register(
+            &self.model_connection_cancellations,
+            &check_id,
+        )?;
         {
-            let mut cancellations = self
-                .model_connection_cancellations
-                .lock()
-                .map_err(|_| ComputeManagementControlError::Unavailable)?;
-            if cancellations.len() >= 256 || cancellations.contains_key(&check_id) {
-                return Err(ComputeManagementControlError::Conflict);
-            }
-            cancellations.insert(check_id.clone(), cancellation.clone());
-        }
-        let checked = (|| {
             let mut draft = self.trusted_registered_draft(&request)?;
             self.validate_registered_source_edit(&request, &draft)?;
             let candidate = &request.input_candidate;
@@ -271,16 +259,11 @@ impl LocalControlAdapter {
                         input_slot: candidate.candidate_ref.clone(),
                         secret: &secret,
                     },
-                    &cancellation,
+                    &check.cancellation,
                     context,
                 )
                 .map_err(map_check_error)
-        })();
-        self.model_connection_cancellations
-            .lock()
-            .map_err(|_| ComputeManagementControlError::Unavailable)?
-            .remove(&check_id);
-        checked
+        }
     }
     pub(super) fn check_saved_model_connection_network(
         &self,
@@ -291,20 +274,14 @@ impl LocalControlAdapter {
             return Err(ComputeManagementControlError::Invalid);
         }
         let check_id = request.check_id.clone();
-        let cancellation = ModelConnectionProbeCancellationV1::default();
+        let check = ModelConnectionCancellationSlot::register(
+            &self.model_connection_cancellations,
+            &check_id,
+        )?;
         {
-            let mut cancellations = self
-                .model_connection_cancellations
-                .lock()
-                .map_err(|_| ComputeManagementControlError::Unavailable)?;
-            if cancellations.len() >= 256 || cancellations.contains_key(&check_id) {
-                return Err(ComputeManagementControlError::Conflict);
-            }
-            cancellations.insert(check_id.clone(), cancellation.clone());
-        }
-        let checked = (|| {
             let prepared = self.prepare_saved_model_connection(&request)?;
-            self.model_connections
+            let _saved_candidate = self
+                .model_connections
                 .restore_saved_candidate_ref(&prepared.candidate)
                 .map_err(|_| ComputeManagementControlError::Corrupt)?;
             let credential = match prepared.credential.as_ref() {
@@ -318,14 +295,45 @@ impl LocalControlAdapter {
             let context =
                 self.native_network_check_context(Some(&request.source_id), network_edit.clone())?;
             self.model_connections
-                .check_with_network(prepared.draft, credential, &cancellation, context)
+                .check_with_network(prepared.draft, credential, &check.cancellation, context)
                 .map_err(map_check_error)
-        })();
-        self.model_connection_cancellations
+        }
+    }
+}
+
+struct ModelConnectionCancellationSlot<'a> {
+    cancellations: &'a Mutex<BTreeMap<String, ModelConnectionProbeCancellationV1>>,
+    check_id: &'a str,
+    cancellation: ModelConnectionProbeCancellationV1,
+}
+
+impl<'a> ModelConnectionCancellationSlot<'a> {
+    fn register(
+        cancellations: &'a Mutex<BTreeMap<String, ModelConnectionProbeCancellationV1>>,
+        check_id: &'a str,
+    ) -> Result<Self, ComputeManagementControlError> {
+        let mut active = cancellations
             .lock()
-            .map_err(|_| ComputeManagementControlError::Unavailable)?
-            .remove(&check_id);
-        checked
+            .map_err(|_| ComputeManagementControlError::Unavailable)?;
+        if active.len() >= 256 || active.contains_key(check_id) {
+            return Err(ComputeManagementControlError::Conflict);
+        }
+        let cancellation = ModelConnectionProbeCancellationV1::default();
+        active.insert(check_id.to_owned(), cancellation.clone());
+        Ok(Self {
+            cancellations,
+            check_id,
+            cancellation,
+        })
+    }
+}
+
+impl Drop for ModelConnectionCancellationSlot<'_> {
+    fn drop(&mut self) {
+        self.cancellations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(self.check_id);
     }
 }
 
@@ -367,5 +375,26 @@ impl Drop for UnpricedProbeSpend<'_> {
             };
             let _ = stores.control().settle_key_spend(&self.id, &settlement);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_slot_is_released_during_unwind() {
+        let cancellations = Mutex::default();
+        let _other =
+            ModelConnectionCancellationSlot::register(&cancellations, "check/other").unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let _slot =
+                ModelConnectionCancellationSlot::register(&cancellations, "check/panic").unwrap();
+            panic!("probe panicked");
+        });
+        assert!(result.is_err());
+        let active = cancellations.lock().unwrap();
+        assert!(!active.contains_key("check/panic"));
+        assert!(active.contains_key("check/other"));
     }
 }

@@ -101,127 +101,17 @@ pub(super) fn settle_one(
             })?
             .collect::<Result<Vec<_>, _>>()?
     };
-    let truncated = inputs.len() > 256;
-    let mut record = ValuationRecordV2 {
-        algorithm: VALUATION_ALGORITHM.into(),
-        input_revision: revision,
-        input_digest: digest.clone(),
-        supersedes: previous.map(|(revision, _)| revision),
-        terminal_observed: terminal,
-        facts_partial: partial || truncated,
-        unknown_attempt_count: u64::from(truncated),
-        attempts: vec![],
-        amounts: vec![],
-        reference_comparison: None,
-    };
-    let mut reference_input = None;
-    for (pricing, usage, ordinal) in inputs.into_iter().take(256) {
-        let pricing = match pricing
-            .map(|json| serde_json::from_str::<ExecutionPricingEvidenceV1>(&json))
-            .transpose()
-        {
-            Ok(value) => value,
-            Err(_) => {
-                record.unknown_attempt_count += 1;
-                record.facts_partial = true;
-                continue;
-            }
-        };
-        let Some(pricing) = pricing else {
-            record.unknown_attempt_count += 1;
-            continue;
-        };
-        let Some(_) = &pricing.quote else {
-            record.unknown_attempt_count += 1;
-            continue;
-        };
-        let raw = match usage
-            .map(|json| serde_json::from_str::<RawUsage>(&json))
-            .transpose()
-        {
-            Ok(value) => value.unwrap_or_default(),
-            Err(_) => {
-                record.unknown_attempt_count += 1;
-                record.facts_partial = true;
-                continue;
-            }
-        };
-        let usage = normalize(&pricing, &raw);
-        if accepted_ordinal == Some(ordinal) {
-            reference_input = pricing
-                .reference_quote
-                .clone()
-                .map(|reference| (reference, usage.clone()));
-        }
-        match value_recorded_attempt(&pricing, &raw) {
-            Ok(attempt) => record.attempts.push(attempt),
-            Err(_) => {
-                record.unknown_attempt_count += 1;
-                record.facts_partial = true;
-            }
-        }
-    }
-    if record
-        .attempts
-        .iter()
-        .any(|attempt| attempt.algorithm == EQUAL_RATE_VALUATION_ALGORITHM)
-    {
-        record.algorithm = EQUAL_RATE_VALUATION_ALGORITHM.into();
-    }
-    let mut groups: BTreeMap<(String, PriceValuationKindV1), ValuationAmountV2> = BTreeMap::new();
-    let mut overflowed = std::collections::BTreeSet::new();
-    for attempt in &record.attempts {
-        let key = (attempt.currency.clone(), attempt.valuation_kind);
-        let group = groups
-            .entry((attempt.currency.clone(), attempt.valuation_kind))
-            .or_insert_with(|| ValuationAmountV2 {
-                currency: attempt.currency.clone(),
-                valuation_kind: attempt.valuation_kind,
-                known_sum_micros: None,
-                coverage: MetricCoverage::Complete,
-                missing_attempt_count: record.unknown_attempt_count,
-            });
-        if (attempt.algorithm == EQUAL_RATE_VALUATION_ALGORITHM
-            && attempt.known_sum_micros.is_none())
-            || attempt.components.iter().any(|component| {
-                component.missing == Some(ValuationMissingReason::ArithmeticOverflow)
-            })
-        {
-            overflowed.insert(key.clone());
-        }
-        if !overflowed.contains(&key)
-            && let Some(amount) = attempt.known_sum_micros
-        {
-            group.known_sum_micros = group
-                .known_sum_micros
-                .unwrap_or(0)
-                .checked_add(amount)
-                .filter(|sum| *sum <= i64::MAX as u64);
-            if group.known_sum_micros.is_none() {
-                overflowed.insert(key.clone());
-            }
-        }
-        if overflowed.contains(&key) {
-            group.known_sum_micros = None;
-        }
-        if attempt.coverage != MetricCoverage::Complete {
-            group.missing_attempt_count += 1;
-        }
-        if group.known_sum_micros.is_none() {
-            group.coverage = MetricCoverage::Unknown;
-        } else if group.missing_attempt_count > 0 || record.facts_partial || !terminal {
-            group.coverage = MetricCoverage::Partial;
-        }
-    }
-    record.amounts = groups.into_values().collect();
-    if let Some((reference, usage)) = reference_input {
-        record.reference_comparison = Some(compare_reference(
-            &reference,
-            &usage,
-            &record.attempts,
-            terminal && !record.facts_partial && record.unknown_attempt_count == 0,
-        )?);
-    }
+    let record = super::value_frozen_request(
+        super::FrozenValuationInputV1 {
+            input_revision: revision,
+            input_digest: digest.clone(),
+            terminal,
+            partial,
+            accepted_ordinal,
+            attempts: inputs,
+        },
+        previous.map(|(revision, _)| revision),
+    )?;
     let body = serde_json::to_string(&record).map_err(|_| ValuationError::InvalidEvidence)?;
     transaction.execute("INSERT INTO valuation_records_v2(workspace_id,request_id,revision,input_digest,body_json) VALUES(?1,?2,?3,?4,?5)",
         params![workspace,request,revision,digest,body])?;
@@ -277,4 +167,60 @@ pub(crate) fn normalize_semantics(
             ..UsageBucketsV2::default()
         },
     }
+}
+
+/// Aggregate immutable attempt valuations with the same overflow/unknown rules
+/// for both storage adapters. Missing usage never becomes zero cost.
+pub fn aggregate_projected_amounts(
+    attempts: &[AttemptValuationV2],
+    unknown_attempt_count: u64,
+    facts_partial: bool,
+    terminal: bool,
+) -> Vec<ValuationAmountV2> {
+    let mut groups: BTreeMap<(String, PriceValuationKindV1), ValuationAmountV2> = BTreeMap::new();
+    let mut overflowed = std::collections::BTreeSet::new();
+    for attempt in attempts {
+        let key = (attempt.currency.clone(), attempt.valuation_kind);
+        let group = groups
+            .entry((attempt.currency.clone(), attempt.valuation_kind))
+            .or_insert_with(|| ValuationAmountV2 {
+                currency: attempt.currency.clone(),
+                valuation_kind: attempt.valuation_kind,
+                known_sum_micros: None,
+                coverage: MetricCoverage::Complete,
+                missing_attempt_count: unknown_attempt_count,
+            });
+        if (attempt.algorithm == EQUAL_RATE_VALUATION_ALGORITHM
+            && attempt.known_sum_micros.is_none())
+            || attempt.components.iter().any(|component| {
+                component.missing == Some(ValuationMissingReason::ArithmeticOverflow)
+            })
+        {
+            overflowed.insert(key.clone());
+        }
+        if !overflowed.contains(&key)
+            && let Some(amount) = attempt.known_sum_micros
+        {
+            group.known_sum_micros = group
+                .known_sum_micros
+                .unwrap_or(0)
+                .checked_add(amount)
+                .filter(|sum| *sum <= i64::MAX as u64);
+            if group.known_sum_micros.is_none() {
+                overflowed.insert(key.clone());
+            }
+        }
+        if overflowed.contains(&key) {
+            group.known_sum_micros = None;
+        }
+        if attempt.coverage != MetricCoverage::Complete {
+            group.missing_attempt_count += 1;
+        }
+        if group.known_sum_micros.is_none() {
+            group.coverage = MetricCoverage::Unknown;
+        } else if group.missing_attempt_count > 0 || facts_partial || !terminal {
+            group.coverage = MetricCoverage::Partial;
+        }
+    }
+    groups.into_values().collect()
 }

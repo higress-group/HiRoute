@@ -7,6 +7,16 @@ import type { OpenDecisionConnection } from '../decision-services/presentation';
 
 export type TrialReviewHandle = { currentEditor(): Editor | undefined };
 
+export function TrialReviewActions({ language, onBack, onPublish, disabled, label }: {
+  language: 'zh' | 'en'; onBack?(): void; onPublish?(): void; disabled?: boolean; label?: string;
+}) {
+  const zh = language === 'zh';
+  return <div className="actions trial-review-actions">
+    <button className="btn" type="button" disabled={!onBack} onClick={onBack}>{zh ? '返回设置' : 'Back to setup'}</button>
+    <button className="btn btn-primary" type="button" disabled={disabled || !onPublish} onClick={onPublish}>{label ?? (zh ? '保存并发布路由' : 'Save and publish route')}</button>
+  </div>;
+}
+
 export const TrialReview = forwardRef<TrialReviewHandle, {
   editor: Editor; language: 'zh' | 'en'; mutable: boolean; snapshot: DesktopSnapshot | null; operation: DesktopOperation | null;
   previewAgentId: string;
@@ -72,10 +82,10 @@ export const TrialReview = forwardRef<TrialReviewHandle, {
         if (value) complete(value, action, identity);
         else if (!settled.current.has(`${action}/${identity.draftId}/${identity.targetDraftRevision ?? identity.targetHeadRevision}`)) { setPhase('confirming'); setPending(current => ({ action, identity, operationId: submitted?.operation_id ?? current?.operationId ?? null, priorOperations: current?.priorOperations ?? [] })); }
       }} /></fieldset>
-    <div className="actions trial-review-actions"><button className="btn" type="button" disabled={busy || !!pending || !!draft} onClick={() => { const current = handle.current?.currentEditor(); if (current) onBack(current); }}>{t('返回设置', 'Back to setup')}</button><button className="btn btn-primary" disabled={!mutable || !ready || busy || !!pending || phase === 'publishing'} onClick={() => {
+    <TrialReviewActions language={language} onBack={busy || pending || draft ? undefined : () => { const current = handle.current?.currentEditor(); if (current) onBack(current); }} disabled={!mutable || !ready || busy || !!pending || phase === 'publishing'} onPublish={() => {
       setError(''); setOwnedIds([]); autoPublish.current = !draft;
       void (draft ? handle.current?.publish() : handle.current?.saveDraft());
-    }}>{['saving', 'publishing', 'confirming'].includes(phase) ? t('正在保存并发布…', 'Saving and publishing…') : draft ? t('发布并继续', 'Publish and continue') : t('保存并发布路由', 'Save and publish route')}</button></div>
+    }} label={['saving', 'publishing', 'confirming'].includes(phase) ? t('正在保存并发布…', 'Saving and publishing…') : draft ? t('发布并继续', 'Publish and continue') : undefined} />
     <div className="trial-publication-status" aria-live="polite">{error ? <p className="oc-inline-error" role="alert">{error}</p> : phase === 'saving' ? <span role="status">{t('正在保存草稿。', 'Saving the draft.')}</span> : phase === 'publishing' ? <span role="status">{t('正在发布路由。', 'Publishing the route.')}</span> : phase === 'confirming' ? <span role="status">{pending?.action === 'save_draft' ? t('正在确认草稿保存结果。', 'Confirming the draft save.') : t('正在确认发布结果。', 'Confirming the publication result.')}</span> : null}{pending && !busy && <button className="btn btn-quiet" onClick={() => void refresh().catch(() => setError(t('暂时无法核实，请稍后刷新。', 'Unable to verify yet. Refresh shortly.')))}>{t('刷新结果', 'Refresh result')}</button>}</div>
   </section>;
 });

@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "owner": "enterprise-management",
+  "postgresql": {
+    "qualified_version": "16.16",
+    "supported_major": 16,
+    "minimum_version_num": 160016,
+    "maximum_version_num_exclusive": 170000,
+    "image": "postgres@sha256:bd7ee7ad632fed07440771fdf4e3d244c8cc383126787f34bdacdac5a7bce891",
+    "qualified_server_platform": "darwin/arm64",
+    "image_platform": "linux/arm64",
+    "image_qualification": "Immutable image identity and postgres --version verified; full container lifecycle is a T97 gate (local Docker virtual disk full)."
+  },
+  "driver": {
+    "tokio-postgres": "0.7.19",
+    "deadpool-postgres": "0.15.0",
+    "tokio-postgres-rustls": "0.14.0",
+    "rustls": "0.23.43"
+  },
+  "tls": "required, configured CA, host-name verification, no system-root fallback",
+  "identity": "separate database, operator-owned provisioning, schema-owner migration role and runtime DML role",
+  "gateway_postgres_access": false
+}
